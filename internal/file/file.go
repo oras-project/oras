@@ -47,9 +47,8 @@ func PrepareManifestContent(path string) ([]byte, error) {
 }
 
 // PrepareBlobContent prepares the content descriptor for blob from the file
-// path or stdin. Use the input digest and size if they are provided. Will
-// return error if the content is from stdin but the content digest and size
-// are missing.
+// path or stdin. Use the input digest and size if they are provided. For stdin,
+// a missing size is -1 and a missing digest is empty.
 func PrepareBlobContent(path string, mediaType string, digestString string, size int64) (desc ocispec.Descriptor, rc io.ReadCloser, err error) {
 	if path == "" {
 		return ocispec.Descriptor{}, nil, errors.New("missing file name")
@@ -64,15 +63,10 @@ func PrepareBlobContent(path string, mediaType string, digestString string, size
 		}
 	}
 
-	// prepares the content descriptor from stdin
+	// prepares the content descriptor from stdin. The size (-1 when unknown)
+	// and the digest (empty when unknown) are left for the caller to compute
+	// while pushing, see content.UnsafePusher.
 	if path == "-" {
-		// throw err if size or digest is not provided.
-		if size < 0 {
-			return ocispec.Descriptor{}, nil, errors.New("content size must be provided if it is read from stdin")
-		}
-		if blobDigest == "" {
-			return ocispec.Descriptor{}, nil, errors.New("content digest must be provided if it is read from stdin")
-		}
 		return ocispec.Descriptor{
 			MediaType: mediaType,
 			Digest:    blobDigest,

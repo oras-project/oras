@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/onsi/gomega/gbytes"
+	"github.com/opencontainers/go-digest"
 	"oras.land/oras/test/e2e/internal/testdata/feature"
 	"oras.land/oras/test/e2e/internal/testdata/foobar"
 	. "oras.land/oras/test/e2e/internal/utils"
@@ -79,12 +80,45 @@ var _ = Describe("ORAS beginners:", func() {
 					MatchErrKeyWords("Error: `-` read file from input and `--identity-token-stdin` read identity token from input cannot be both used").Exec()
 			})
 
-			It("should fail to push a blob from stdin but no blob size provided", func() {
+			It("should push a blob from stdin without a size, verifying the digest in the reference", func() {
 				repo := fmt.Sprintf(repoFmt, "push", "no-size")
 				ORAS("blob", "push", RegistryRef(ZOTHost, repo, pushDigest), "-").
 					WithInput(strings.NewReader(pushContent)).
+					MatchKeyWords("Digest: " + pushDigest).Exec()
+				ORAS("blob", "fetch", RegistryRef(ZOTHost, repo, pushDigest), "--output", "-").
+					MatchContent(pushContent).Exec()
+			})
+
+			It("should push a blob from stdin without a size or digest", func() {
+				repo := fmt.Sprintf(repoFmt, "push", "no-size-no-digest")
+				ORAS("blob", "push", RegistryRef(ZOTHost, repo, ""), "-").
+					WithInput(strings.NewReader(pushContent)).
+					MatchKeyWords("Digest: " + pushDigest).Exec()
+				ORAS("blob", "fetch", RegistryRef(ZOTHost, repo, pushDigest), "--output", "-").
+					MatchContent(pushContent).Exec()
+			})
+
+			It("should report an existing blob pushed from stdin with a digest but no size", func() {
+				repo := fmt.Sprintf(repoFmt, "push", "no-size-exists")
+				// Content of its own, so the first push really uploads it.
+				content := fmt.Sprintf("exists %d", GinkgoRandomSeed())
+				contentDigest := digest.FromString(content).String()
+				ORAS("blob", "push", RegistryRef(ZOTHost, repo, ""), "-").
+					WithInput(strings.NewReader(content)).
+					MatchKeyWords("Uploaded", "Digest: "+contentDigest).Exec()
+				ORAS("blob", "push", RegistryRef(ZOTHost, repo, contentDigest), "-").
+					WithInput(strings.NewReader(content)).
+					MatchKeyWords("Exists", "Digest: "+contentDigest).Exec()
+			})
+
+			It("should fail to push a blob from stdin without a size if the content does not match the digest", func() {
+				repo := fmt.Sprintf(repoFmt, "push", "no-size-wrong-digest")
+				// A digest no registry has, so the content has to be read and verified.
+				missingDigest := digest.FromString(fmt.Sprintf("never pushed %d", GinkgoRandomSeed())).String()
+				ORAS("blob", "push", RegistryRef(ZOTHost, repo, missingDigest), "-").
+					WithInput(strings.NewReader("other-content")).
 					ExpectFailure().
-					MatchErrKeyWords("Error: `--size` must be provided if the blob is read from stdin").Exec()
+					MatchErrKeyWords("does not match the digest", missingDigest).Exec()
 			})
 
 			It("should fail to push a blob from stdin if invalid blob size provided", func() {
