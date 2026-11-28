@@ -91,7 +91,7 @@ var _ = Describe("ORAS beginners:", func() {
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
 			dst := RegistryRef(ZOTHost, cpTestRepo("deprecated-shorthand"), foobar.Digest)
 			ORAS("cp", "-r", src, dst).
-				MatchErrKeyWords("Flag shorthand -r has been deprecated, use --include-referrers instead").
+				MatchErrKeyWords("Flag --recursive has been deprecated, use --include-referrers instead").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				Exec()
 			CompareRef(src, dst)
