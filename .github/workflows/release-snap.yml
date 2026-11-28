@@ -24,6 +24,9 @@ on:
         description: 'check for stable release'
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   release-snap:
     strategy:
@@ -40,11 +43,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: extract version
         id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           # The store token can only release to stable. candidate, beta and
           # edge are closed and follow stable, so pre-releases aren't published.
           echo "release=stable" >> $GITHUB_OUTPUT
-          echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          echo "version=${INPUT_VERSION}" >> $GITHUB_OUTPUT
       - name: make snapcraft
         run: |
           sed -i 's/{VERSION}/${{ steps.version.outputs.version }}/g' snapcraft.yaml

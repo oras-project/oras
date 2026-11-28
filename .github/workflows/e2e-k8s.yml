@@ -23,6 +23,9 @@ on:
       - main
       - release-*
 
+permissions:
+  contents: read
+
 jobs:
   e2e-k8s:
     runs-on: ubuntu-latest

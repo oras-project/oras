@@ -25,6 +25,9 @@ on:
   schedule:
     - cron: '43 12 * * 6'
 
+permissions:
+  contents: read
+
 jobs:
   analyze:
     name: Analyze
