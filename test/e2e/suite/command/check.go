@@ -215,7 +215,7 @@ var _ = Describe("Common registry users:", func() {
 		It("should verify one platform of a multi-platform artifact in a registry", func() {
 			repo := checkTestRepo("platform")
 			root := PrepareTempOCI(ImageRepo)
-			ORAS("cp", "-r", Flags.FromLayout, LayoutRef(root, ma.Tag), RegistryRef(ZOTHost, repo, ma.Tag)).Exec()
+			ORAS("cp", "--include-referrers", Flags.FromLayout, LayoutRef(root, ma.Tag), RegistryRef(ZOTHost, repo, ma.Tag)).Exec()
 
 			ORAS("check", RegistryRef(ZOTHost, repo, ma.Tag)).
 				MatchKeyWords("Checked 8 nodes: 8 verified, 0 failed").Exec()

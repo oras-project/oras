@@ -109,16 +109,16 @@ tar -xf backend.tar
 oras push foo.example.com/app/backend:v1.0.1 ./extracted
 ```
 
-At first glance, this appears to work. The image is pushed back to the registry. But when the image consumers try to pull and run the image, they encounter errors. The image referrers also lost when pulling and running the image. This is because `oras pull/push` only handles raw artifacts, not the full OCI image required for runnable images. Bob should be using `oras copy --recursive` with `--to-oci-layout` and `--from-oci-layout` to properly export and import an image with referrers in OCI image layout format:
+At first glance, this appears to work. The image is pushed back to the registry. But when the image consumers try to pull and run the image, they encounter errors. The image referrers also lost when pulling and running the image. This is because `oras pull/push` only handles raw artifacts, not the full OCI image required for runnable images. Bob should be using `oras copy --include-referrers` with `--to-oci-layout` and `--from-oci-layout` to properly export and import an image with referrers in OCI image layout format:
 
 ```console
-oras copy --recursive --to-oci-layout registry.example.com/app/backend:v1.0.0 ./image-backup:v1.0.0 
+oras copy --include-referrers --to-oci-layout registry.example.com/app/backend:v1.0.0 ./image-backup:v1.0.0
 ```
 
 To restore from an OCI image layout to an image:
 
 ```console
-oras copy --recursive --from-oci-layout ./image-backup:v1.0.0 registry.example.com/app/backend:v1.0.0
+oras copy --include-referrers --from-oci-layout ./image-backup:v1.0.0 registry.example.com/app/backend:v1.0.0
 ```
 
 Lack of clarity and built-in commands for standardized, reliable image backup and restore causes user confusion and broken workflows. OCI image layout is not widely adopted by users. This pattern is reported repeatedly by users tracked in [GitHub Issue #1160](https://github.com/oras-project/oras/issues/1160), [GitHub Issue #1353](https://github.com/oras-project/oras/issues/1353), [GitHub Issue #1366](https://github.com/oras-project/oras/issues/1366).

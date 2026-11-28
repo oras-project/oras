@@ -49,7 +49,8 @@ var _ = Describe("ORAS beginners:", func() {
 			out := ORAS("cp", "--help").MatchKeyWords("Copy", ExampleDesc).Exec().Out
 			Expect(out).Should(gbytes.Say("--from-distribution-spec string\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
 			Expect(out).Should(gbytes.Say("--from-oci-layout-path string\\s+%s", regexp.QuoteMeta(feature.Experimental.Mark)))
-			Expect(out).Should(gbytes.Say("-r, --recursive(\\[=true\\|false\\])?\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
+			Expect(out).Should(gbytes.Say("--include-referrers(\\[=true\\|false\\])?\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
+			Expect(out).ShouldNot(gbytes.Say("--recursive"))
 			Expect(out).Should(gbytes.Say("--to-distribution-spec string\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
 			Expect(out).Should(gbytes.Say("--to-oci-layout-path string\\s+%s", regexp.QuoteMeta(feature.Experimental.Mark)))
 		})
@@ -83,6 +84,28 @@ var _ = Describe("ORAS beginners:", func() {
 			// should not print status output for unnamed blobs
 			gomega.Expect(out).ShouldNot(gbytes.Say("application/vnd.oci.empty.v1+json"))
 			gomega.Expect(out).ShouldNot(gbytes.Say("application/vnd.oci.image.manifest.v1+json"))
+		})
+
+		It("should show deprecation message for -r and copy referrers", func() {
+			stateKeys := append(append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageReferrerConfigStateKeys[0]), foobar.ImageReferrersStateKeys...)
+			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+			dst := RegistryRef(ZOTHost, cpTestRepo("deprecated-shorthand"), foobar.Digest)
+			ORAS("cp", "-r", src, dst).
+				MatchErrKeyWords("Flag --recursive has been deprecated, use --include-referrers instead").
+				MatchStatus(stateKeys, true, len(stateKeys)).
+				Exec()
+			CompareRef(src, dst)
+		})
+
+		It("should show deprecation message for --recursive and copy referrers", func() {
+			stateKeys := append(append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageReferrerConfigStateKeys[0]), foobar.ImageReferrersStateKeys...)
+			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+			dst := RegistryRef(ZOTHost, cpTestRepo("deprecated-recursive"), foobar.Digest)
+			ORAS("cp", "--recursive", src, dst).
+				MatchErrKeyWords("Flag --recursive has been deprecated, use --include-referrers instead").
+				MatchStatus(stateKeys, true, len(stateKeys)).
+				Exec()
+			CompareRef(src, dst)
 		})
 
 		It("should fail when no reference provided", func() {
@@ -221,7 +244,7 @@ var _ = Describe("1.1 registry users:", func() {
 			stateKeys := append(append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageReferrerConfigStateKeys[0]), foobar.ImageReferrersStateKeys...)
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
 			dst := RegistryRef(ZOTHost, cpTestRepo("referrers"), foobar.Digest)
-			ORAS("cp", "-r", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
+			ORAS("cp", "--include-referrers", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
 			CompareRef(src, dst)
 		})
 
@@ -230,7 +253,7 @@ var _ = Describe("1.1 registry users:", func() {
 			src := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
 			dstRepo := cpTestRepo("index-referrers")
 			dst := RegistryRef(ZOTHost, dstRepo, "copiedTag")
-			ORAS("cp", src, dst, "-r").
+			ORAS("cp", src, dst, "--include-referrers").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.Digest).
 				Exec()
@@ -249,7 +272,7 @@ var _ = Describe("1.1 registry users:", func() {
 			dstRepo := cpTestRepo("index-referrers-concurrent")
 			dst := RegistryRef(ZOTHost, dstRepo, "copiedTag")
 			// test
-			ORAS("cp", src, dst, "-r", "--concurrency", "1").
+			ORAS("cp", src, dst, "--include-referrers", "--concurrency", "1").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.Digest).
 				Exec()
@@ -277,7 +300,7 @@ var _ = Describe("1.1 registry users:", func() {
 				{Digest: "553c18eccc8b", Name: "application/vnd.oci.image.index.v1+json"},
 			}
 			// test
-			ORAS("cp", src, dst, "-r").
+			ORAS("cp", src, dst, "--include-referrers").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				Exec()
 			// validate that the index is copied
@@ -296,7 +319,7 @@ var _ = Describe("1.1 registry users:", func() {
 			dstRepo := cpTestRepo("empty-index")
 			dst := RegistryRef(ZOTHost, dstRepo, "copiedTag")
 			// test
-			ORAS("cp", src, dst, "-r", "--concurrency", "1").Exec()
+			ORAS("cp", src, dst, "--include-referrers", "--concurrency", "1").Exec()
 			// validate
 			CompareRef(RegistryRef(ZOTHost, ImageRepo, ma.EmptyTag), dst)
 		})
@@ -306,7 +329,7 @@ var _ = Describe("1.1 registry users:", func() {
 			src := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
 			dstRepo := cpTestRepo("index-referrers-digest")
 			dst := RegistryRef(ZOTHost, dstRepo, ma.Digest)
-			ORAS("cp", src, dst, "-r").
+			ORAS("cp", src, dst, "--include-referrers").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.Digest).
 				Exec()
@@ -346,7 +369,7 @@ var _ = Describe("1.1 registry users:", func() {
 			dstRepo := cpTestRepo("platform-referrers")
 			dst := RegistryRef(ZOTHost, dstRepo, "copiedTag")
 			digest := ma.LinuxAMD64.Digest.String()
-			ORAS("cp", src, dst, "-r", "--platform", "linux/amd64").
+			ORAS("cp", src, dst, "--include-referrers", "--platform", "linux/amd64").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + digest).
 				Exec()
@@ -364,7 +387,7 @@ var _ = Describe("1.1 registry users:", func() {
 			dstRepo := cpTestRepo("platform-referrers-no-tag")
 			dst := RegistryRef(ZOTHost, dstRepo, "")
 			digest := ma.LinuxAMD64.Digest.String()
-			ORAS("cp", src, dst, "-r", "--platform", "linux/amd64").
+			ORAS("cp", src, dst, "--include-referrers", "--platform", "linux/amd64").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + digest).
 				Exec()
@@ -469,7 +492,7 @@ var _ = Describe("OCI spec 1.0 registry users:", func() {
 			stateKeys := append(append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageReferrerConfigStateKeys[0]), foobar.ImageReferrersStateKeys...)
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.SignatureImageReferrer.Digest.String())
 			dst := RegistryRef(FallbackHost, repo, "")
-			ORAS("cp", "-r", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
+			ORAS("cp", "--include-referrers", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
 			CompareRef(src, RegistryRef(FallbackHost, repo, foobar.SignatureImageReferrer.Digest.String()))
 			ORAS("discover", "-o", "tree", RegistryRef(FallbackHost, repo, foobar.Digest)).
 				WithDescription("discover referrer via subject").MatchKeyWords(foobar.SignatureImageReferrer.Digest.String(), foobar.SBOMImageReferrer.Digest.String()).Exec()
@@ -479,7 +502,7 @@ var _ = Describe("OCI spec 1.0 registry users:", func() {
 			stateKeys := append(append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageReferrerConfigStateKeys[0]), foobar.ImageReferrersStateKeys...)
 			src := RegistryRef(FallbackHost, ArtifactRepo, foobar.SBOMImageReferrer.Digest.String())
 			dst := RegistryRef(ZOTHost, repo, "")
-			ORAS("cp", "-r", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
+			ORAS("cp", "--include-referrers", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
 			CompareRef(src, RegistryRef(ZOTHost, repo, foobar.SBOMImageReferrer.Digest.String()))
 			ORAS("discover", "-o", "tree", RegistryRef(ZOTHost, repo, foobar.Digest)).
 				WithDescription("discover referrer via subject").MatchKeyWords(foobar.SignatureImageReferrer.Digest.String(), foobar.SBOMImageReferrer.Digest.String()).Exec()
@@ -520,10 +543,10 @@ var _ = Describe("OCI spec 1.0 registry users:", func() {
 			dstRepo := cpTestRepo("platform-referrer-from-layout")
 			dst := RegistryRef(FallbackHost, dstRepo, "copied")
 			// prepare
-			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "-r").Exec()
-			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "-r", "--platform", "linux/amd64").Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "--include-referrers").Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "--include-referrers", "--platform", "linux/amd64").Exec()
 			// test
-			ORAS("cp", src, Flags.FromLayout, dst, "-r", "--platform", "linux/amd64").
+			ORAS("cp", src, Flags.FromLayout, dst, "--include-referrers", "--platform", "linux/amd64").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.LinuxAMD64.Digest.String()).
 				Exec()
@@ -647,7 +670,7 @@ var _ = Describe("OCI layout users:", func() {
 			dst := LayoutRef(GinkgoT().TempDir(), "copied")
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
 			// test
-			ORAS("cp", "-r", src, dst, Flags.ToLayout).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
+			ORAS("cp", "--include-referrers", src, dst, Flags.ToLayout).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
 			// validate
 			srcManifest := ORAS("manifest", "fetch", src).WithDescription("fetch from source to validate").Exec().Out.Contents()
 			dstManifest := ORAS("manifest", "fetch", dst, Flags.Layout).WithDescription("fetch from destination to validate").Exec().Out.Contents()
@@ -659,7 +682,7 @@ var _ = Describe("OCI layout users:", func() {
 			toDir := GinkgoT().TempDir()
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Digest)
 			// test
-			ORAS("cp", "-r", src, toDir, Flags.ToLayout).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
+			ORAS("cp", "--include-referrers", src, toDir, Flags.ToLayout).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
 			// validate
 			srcManifest := ORAS("manifest", "fetch", src).WithDescription("fetch from source to validate").Exec().Out.Contents()
 			dstManifest := ORAS("manifest", "fetch", LayoutRef(toDir, foobar.Digest), Flags.Layout).WithDescription("fetch from destination to validate").Exec().Out.Contents()
@@ -672,7 +695,7 @@ var _ = Describe("OCI layout users:", func() {
 			toDir := GinkgoT().TempDir()
 			dst := LayoutRef(toDir, "copied")
 			// test
-			ORAS("cp", src, Flags.ToLayout, dst, "-r").
+			ORAS("cp", src, Flags.ToLayout, dst, "--include-referrers").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.Digest).
 				Exec()
@@ -699,9 +722,9 @@ var _ = Describe("OCI layout users:", func() {
 			src := LayoutRef(fromDir, ma.Tag)
 			dst := RegistryRef(ZOTHost, cpTestRepo("recursive-from-layout"), "copied")
 			// prepare
-			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "-r").Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "--include-referrers").Exec()
 			// test
-			ORAS("cp", src, Flags.FromLayout, dst, "-r").
+			ORAS("cp", src, Flags.FromLayout, dst, "--include-referrers").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.Digest).
 				Exec()
@@ -729,10 +752,10 @@ var _ = Describe("OCI layout users:", func() {
 			dstRepo := cpTestRepo("platform-referrer-from-layout")
 			dst := RegistryRef(ZOTHost, dstRepo, "copied")
 			// prepare
-			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "-r").Exec()
-			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "-r", "--platform", "linux/amd64").Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "--include-referrers").Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "--include-referrers", "--platform", "linux/amd64").Exec()
 			// test
-			ORAS("cp", src, Flags.FromLayout, dst, "-r", "--platform", "linux/amd64").
+			ORAS("cp", src, Flags.FromLayout, dst, "--include-referrers", "--platform", "linux/amd64").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.LinuxAMD64.Digest.String()).
 				Exec()
@@ -757,9 +780,9 @@ var _ = Describe("OCI layout users:", func() {
 			src := LayoutRef(fromDir, ma.Tag)
 			dst := LayoutRef(toDir, "copiedIndex")
 			// prepare
-			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "-r").Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag), src, Flags.ToLayout, "--include-referrers").Exec()
 			// test
-			ORAS("cp", src, Flags.FromLayout, dst, Flags.ToLayout, "-r").Exec()
+			ORAS("cp", src, Flags.FromLayout, dst, Flags.ToLayout, "--include-referrers").Exec()
 			// validate
 			// verify that the index "multi" is copied
 			srcManifest := ORAS("manifest", "fetch", src, Flags.Layout).WithDescription("fetch from source to validate").Exec().Out.Contents()
@@ -781,7 +804,7 @@ var _ = Describe("OCI layout users:", func() {
 			toDir := GinkgoT().TempDir()
 			dst := LayoutRef(toDir, "copied")
 			// test
-			ORAS("cp", src, Flags.ToLayout, dst, "-r", "--platform", "linux/amd64").
+			ORAS("cp", src, Flags.ToLayout, dst, "--include-referrers", "--platform", "linux/amd64").
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("Digest: " + ma.LinuxAMD64.Digest.String()).
 				Exec()
@@ -893,7 +916,7 @@ var _ = Describe("OCI image spec v1.1.0-rc2 artifact users:", func() {
 		digest := foobar.SBOMArtifactReferrer.Digest.String()
 		src := RegistryRef(Host, ArtifactRepo, digest)
 		dst := RegistryRef(Host, cpTestRepo("referrers"), digest)
-		ORAS("cp", "-r", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
+		ORAS("cp", "--include-referrers", src, dst).MatchStatus(stateKeys, true, len(stateKeys)).Exec()
 		CompareRef(src, dst)
 	})
 })

@@ -92,10 +92,10 @@ Example - Upload an artifact from an OCI layout tar archive:
   oras cp --from-oci-layout ./to-upload.tar:v1 localhost:5000/net-monitor:v1
 
 Example - Copy an artifact and its referrers:
-  oras cp -r localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
+  oras cp --include-referrers localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
 Example - Copy an artifact and referrers using specific methods for the Referrers API:
-  oras cp -r --from-distribution-spec v1.1-referrers-api --to-distribution-spec v1.1-referrers-tag \
+  oras cp --include-referrers --from-distribution-spec v1.1-referrers-api --to-distribution-spec v1.1-referrers-tag \
     localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
 Example - Copy certain platform of an artifact:
@@ -134,7 +134,9 @@ Example - Copy a multi-arch image to a destination that may be partially populat
 			return runCopy(cmd, &opts)
 		},
 	}
-	cmd.Flags().BoolVarP(&opts.recursive, "recursive", "r", false, "[Preview] recursively copy the artifact and its referrer artifacts")
+	cmd.Flags().BoolVar(&opts.recursive, "include-referrers", false, "[Preview] copy the artifact and its referrers (e.g., attestations, SBOMs)")
+	cmd.Flags().BoolVarP(&opts.recursive, "recursive", "r", false, "copy the artifact and its referrer artifacts")
+	_ = cmd.Flags().MarkDeprecated("recursive", "use --include-referrers instead")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")

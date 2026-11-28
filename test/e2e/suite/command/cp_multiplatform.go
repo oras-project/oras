@@ -89,13 +89,13 @@ var _ = Describe("Multi-platform copy users:", func() {
 				Exec()
 		})
 
-		It("should copy multiple platforms of image with recursive flag", func() {
+		It("should copy multiple platforms of image with include-referrers flag", func() {
 			src := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
-			dstRepo := cpMultiPlatformTestRepo("multi-platform-recursive")
-			dst := RegistryRef(ZOTHost, dstRepo, "copiedMultiRecursive")
+			dstRepo := cpMultiPlatformTestRepo("multi-platform-include-referrers")
+			dst := RegistryRef(ZOTHost, dstRepo, "copiedMultiIncludeReferrers")
 
 			// Copy multiple platforms with referrers: linux/amd64 and linux/arm64
-			ORAS("cp", src, dst, "-r", "--platform", "linux/amd64,linux/arm64").
+			ORAS("cp", src, dst, "--include-referrers", "--platform", "linux/amd64,linux/arm64").
 				MatchErrKeyWords("referrers of the source index are not copied").
 				Exec()
 
