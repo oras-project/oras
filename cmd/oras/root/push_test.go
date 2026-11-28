@@ -31,6 +31,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	oraserrors "oras.land/oras/cmd/oras/internal/errors"
@@ -853,6 +854,42 @@ func Test_runPushRecursive_ociLayout(t *testing.T) {
 	}
 	if _, err := os.Stat(exportPath); err != nil {
 		t.Errorf("expected exported manifest at %q: %v", exportPath, err)
+	}
+}
+
+func Test_runPushRecursive_ociLayoutPathExtraTags(t *testing.T) {
+	srcDir := newRecursiveTestDir(t)
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	repo := "localhost:5000/team/app"
+
+	if err := runPushCmd(t,
+		"--oci-layout-path", layoutDir,
+		"--recursive",
+		"--disable-path-validation",
+		repo+":v1,v2",
+		srcDir,
+	); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	ctx := context.Background()
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatalf("failed to open pushed layout: %v", err)
+	}
+	want, err := store.Resolve(ctx, repo+":v1")
+	if err != nil {
+		t.Fatalf("failed to resolve %q: %v", repo+":v1", err)
+	}
+	got, err := store.Resolve(ctx, repo+":v2")
+	if err != nil {
+		t.Fatalf("failed to resolve %q: %v", repo+":v2", err)
+	}
+	if got.Digest != want.Digest {
+		t.Errorf("%q resolves to %s, want %s", repo+":v2", got.Digest, want.Digest)
+	}
+	if _, err := store.Resolve(ctx, "v2"); !stderrors.Is(err, errdef.ErrNotFound) {
+		t.Errorf("bare v2 lookup = %v, want %v", err, errdef.ErrNotFound)
 	}
 }
 

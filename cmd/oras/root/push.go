@@ -588,7 +588,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		tagBytesNOpts := oras.DefaultTagBytesNOptions
 		tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
-		tagDst := listener.NewTagListener(originalDst, nil, metadataHandler.OnTagged)
+		tagDst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), metadataHandler.OnTagged)
 		if _, err = oras.TagBytesN(ctx, tagDst, result.Root.MediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
 			return err
 		}
