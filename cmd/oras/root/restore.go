@@ -577,7 +577,10 @@ func selectRestoreRefs(patterns []includePattern, srcRefs, tags []string) (selec
 			continue
 		}
 		description := fmt.Sprintf("%q", p.raw)
-		if name := p.repositoryPart[strings.LastIndex(p.repositoryPart, "/")+1:]; !strings.Contains(name, "*") {
+		repoOnly := includePattern{repositoryPart: p.repositoryPart, repository: p.repository}
+		if p.tag != nil && slices.ContainsFunc(srcRefs, func(srcRef string) bool { return repoOnly.matches(srcRef, "") }) {
+			description += " (the repository exists, but no tag matches)"
+		} else if name := p.repositoryPart[strings.LastIndex(p.repositoryPart, "/")+1:]; !strings.Contains(name, "*") {
 			var suggestions []string
 			for _, repoPath := range repoPaths {
 				if repoPath[strings.LastIndex(repoPath, "/")+1:] == name && !slices.Contains(suggestions, fmt.Sprintf("%q", repoPath)) {

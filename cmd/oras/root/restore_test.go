@@ -845,6 +845,20 @@ func Test_selectRestoreRefs(t *testing.T) {
 		}
 	})
 
+	t.Run("existing repository with an unmatched tag", func(t *testing.T) {
+		_, _, err := selectRestoreRefs(parse(t, "library/alpine:9.9", "other/alpine:9.9"), srcRefs, tags)
+		if err == nil {
+			t.Fatal("expected an error for patterns that match nothing")
+		}
+		if want := `"library/alpine:9.9" (the repository exists, but no tag matches)`; !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+		// a pattern naming a repository that does not exist still gets a suggestion
+		if want := `"other/alpine:9.9" (did you mean "library/alpine"?)`; !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	})
+
 	t.Run("no suggestion when the last component contains '*'", func(t *testing.T) {
 		_, _, err := selectRestoreRefs(parse(t, "other/alp*"), srcRefs, tags)
 		if err == nil {
