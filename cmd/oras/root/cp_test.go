@@ -2017,6 +2017,47 @@ func Test_copyCmd_rejectsInvalidPlatform(t *testing.T) {
 	}
 }
 
+func Test_copyCmd_includeReferrersFlags(t *testing.T) {
+	cmd := copyCmd()
+	// The new flag is the primary, non-deprecated flag.
+	includeReferrers := cmd.Flags().Lookup("include-referrers")
+	if includeReferrers == nil {
+		t.Fatal("--include-referrers flag is not registered")
+	}
+	if includeReferrers.Deprecated != "" {
+		t.Errorf("--include-referrers flag is deprecated: %q", includeReferrers.Deprecated)
+	}
+	// The old flag remains as a deprecated alias with the -r shorthand.
+	recursive := cmd.Flags().Lookup("recursive")
+	if recursive == nil {
+		t.Fatal("--recursive flag is not registered")
+	}
+	if recursive.Deprecated == "" {
+		t.Error("--recursive flag is not deprecated")
+	}
+	if recursive.Shorthand != "r" {
+		t.Errorf("--recursive shorthand = %q, want %q", recursive.Shorthand, "r")
+	}
+	// Both flags control the same option.
+	if err := cmd.Flags().Parse([]string{"--include-referrers"}); err != nil {
+		t.Fatalf("failed to parse --include-referrers: %v", err)
+	}
+	got, err := cmd.Flags().GetBool("include-referrers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got {
+		t.Error("--include-referrers did not set the option")
+	}
+	recursiveGot, err := cmd.Flags().GetBool("recursive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recursiveGot {
+		t.Error("--recursive does not share the option set by --include-referrers")
+	}
+}
+
 func Test_copyCmd_platformSelection(t *testing.T) {
 	for _, tt := range []struct {
 		name              string

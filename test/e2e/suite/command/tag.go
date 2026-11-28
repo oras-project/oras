@@ -96,7 +96,7 @@ var _ = Describe("1.1 registry users:", func() {
 		It("should tag a referrer without tag schema", func() {
 			// parepare:
 			repo := fmt.Sprintf("command/tag/%d/referrers", GinkgoRandomSeed())
-			ORAS("cp", "-r", RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag), "--to-distribution-spec", "v1.1-referrers-api", RegistryRef(ZOTHost, repo, foobar.Tag)).Exec()
+			ORAS("cp", "--include-referrers", RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag), "--to-distribution-spec", "v1.1-referrers-api", RegistryRef(ZOTHost, repo, foobar.Tag)).Exec()
 			// test
 			referrerDigest := foobar.SBOMImageReferrer.Digest.String()
 			tagAndValidate(ZOTHost, repo, referrerDigest, referrerDigest, "tagged-referrer")
@@ -115,7 +115,7 @@ var _ = Describe("1.0 registry users:", func() {
 		It("should tag a referrer without tag schema", func() {
 			// prepare: copy to the fallback registry
 			repo := fmt.Sprintf("command/tag/%d/referrers", GinkgoRandomSeed())
-			ORAS("cp", "-r", RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag), "--to-distribution-spec", "v1.1-referrers-api", RegistryRef(FallbackHost, repo, foobar.Tag)).Exec()
+			ORAS("cp", "--include-referrers", RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag), "--to-distribution-spec", "v1.1-referrers-api", RegistryRef(FallbackHost, repo, foobar.Tag)).Exec()
 			// test
 			referrerDigest := foobar.SBOMImageReferrer.Digest.String()
 			tagAndValidate(FallbackHost, repo, referrerDigest, referrerDigest, "tagged-referrer")

@@ -438,7 +438,7 @@ var _ = Describe("ORAS users:", func() {
 			// Prepare test repo with multiple tags for backup
 			testSrcRepo := restoreTestRepo("backup-all-tags-referrers-src")
 			for _, tag := range srcTags {
-				ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, tag), RegistryRef(ZOTHost, testSrcRepo, tag), "-r").
+				ORAS("cp", RegistryRef(ZOTHost, ArtifactRepo, tag), RegistryRef(ZOTHost, testSrcRepo, tag), "--include-referrers").
 					WithDescription("copying tag to test repo").
 					Exec()
 			}
