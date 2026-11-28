@@ -56,6 +56,12 @@ func Test_doParse(t *testing.T) {
 		{"numeric file name and media type", args{`1:\a`, "b"}, `1`, `\a`},
 		{"non-windows file name and media type", args{`ab:\c`, ""}, `ab`, `\c`},
 		{"non-windows file name and media type, default type ignored", args{`1:\a`, "b"}, `1`, `\a`},
+		// Forward-slash drive paths (e.g. from Git Bash path rewriting)
+		{"windows forward-slash path and default type", args{`a:/b`, "c"}, `a:/b`, "c"},
+		{"windows forward-slash path and media type", args{`a:/b:c`, "d"}, `a:/b`, "c"},
+		{"windows forward-slash path and empty media type", args{`a:/b:`, "c"}, `a:/b`, ""},
+		{"windows forward-slash long path and default type", args{`c:/tmp/layout`, "d"}, `c:/tmp/layout`, "d"},
+		{"windows forward-slash long path and media type", args{`c:/tmp/layout:mediatype`, "d"}, `c:/tmp/layout`, "mediatype"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -84,6 +90,8 @@ func TestParse(t *testing.T) {
 	}{
 		{"valid file name", args{`c:\some-folder\test`, ""}, `c:\some-folder\test`, "", false},
 		{"valid file name and media type", args{`c:\some-folder\test`, "type"}, `c:\some-folder\test`, "type", false},
+		{"valid forward-slash path", args{`c:/tmp/layout`, ""}, `c:/tmp/layout`, "", false},
+		{"valid forward-slash path and media type", args{`c:/tmp/layout`, "type"}, `c:/tmp/layout`, "type", false},
 		{"no input", args{"", ""}, "", "", true},
 		{"empty file name", args{":", ""}, "", "", true},
 		{"reserved character1 in file name", args{"<", "a"}, "", "", true},

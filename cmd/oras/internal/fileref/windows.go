@@ -38,8 +38,10 @@ func Parse(reference string, defaultMetadata string) (filePath, metadata string,
 
 func doParse(reference string, defaultMetadata string) (filePath, metadata string) {
 	i := strings.LastIndex(reference, ":")
-	if i < 0 || (i == 1 && len(reference) > 2 && unicode.IsLetter(rune(reference[0])) && reference[2] == '\\') {
-		// Relative file path with disk prefix is NOT supported, e.g. `c:file1`
+	if i < 0 || (i == 1 && len(reference) > 2 && unicode.IsLetter(rune(reference[0])) && (reference[2] == '\\' || reference[2] == '/')) {
+		// No metadata separator, or the only colon belongs to a drive letter
+		// (e.g. `C:\path` or `C:/path`), so the reference is a plain file path.
+		// Relative file path with disk prefix is NOT supported, e.g. `c:file1`.
 		return reference, defaultMetadata
 	}
 	return reference[:i], reference[i+1:]
