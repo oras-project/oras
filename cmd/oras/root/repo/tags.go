@@ -152,7 +152,12 @@ func showTags(cmd *cobra.Command, opts *showTagsOptions) error {
 }
 
 func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget, opts *showTagsOptions, targetPrefix, targetDigest string, handler metadata.RepoTagsHandler) error {
-	err := finder.Tags(ctx, opts.last, func(tags []string) error {
+	last := opts.last
+	if targetPrefix != "" && last != "" {
+		// tags in an OCI layout are stored with the repository prefix
+		last = targetPrefix + last
+	}
+	err := finder.Tags(ctx, last, func(tags []string) error {
 		for _, tag := range tags {
 			// if --oci-layout-path is used with a repository path, filter the
 			// tags under the repository.

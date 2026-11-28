@@ -134,6 +134,47 @@ func Test_showTags_ociLayoutPathWithBareDigest(t *testing.T) {
 	}
 }
 
+func Test_showTags_ociLayoutPathWithLast(t *testing.T) {
+	root, digest := newScopedTagsTestLayout(t)
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "repository",
+			args: []string{"example.com/repo", "--last", "v1"},
+			want: "v2\n",
+		},
+		{
+			name: "tag reference",
+			args: []string{"example.com/repo:v1", "--last", "v1"},
+			want: "v2\n",
+		},
+		{
+			name: "digest reference",
+			args: []string{"example.com/repo@" + digest, "--last", "v1"},
+			want: "v2\n",
+		},
+		{
+			name: "bare digest",
+			args: []string{digest, "--last", "example.com/repo:v1"},
+			want: "example.com/repo:v2\nother.com/other:v9\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runShowTags(t, append([]string{"--oci-layout-path", root}, tt.args...)...)
+			if err != nil {
+				t.Fatalf("repo tags error = %v", err)
+			}
+			if out != tt.want {
+				t.Errorf("repo tags output = %q, want %q", out, tt.want)
+			}
+		})
+	}
+}
+
 func Test_showTags_ociLayoutPathWithRepository(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
