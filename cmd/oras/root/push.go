@@ -568,13 +568,21 @@ func doPushCommand(
 
 	copyOptions := oras.DefaultCopyOptions
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
+	isStdinLayer := func(desc ocispec.Descriptor) bool {
+		return hasStdin && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle]
+	}
 	copyOptions.OnCopySkipped = func(ctx context.Context, desc ocispec.Descriptor) error {
-		if stdinUploaded && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle] {
+		if stdinUploaded && isStdinLayer(desc) {
 			return nil
 		}
 		return statusHandler.OnCopySkipped(ctx, desc)
 	}
-	copyOptions.PreCopy = statusHandler.PreCopy
+	copyOptions.PreCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
+		if isStdinLayer(desc) {
+			return oras.SkipNode
+		}
+		return statusHandler.PreCopy(ctx, desc)
+	}
 	copyOptions.PostCopy = statusHandler.PostCopy
 	copyWithScopeHint := func(root ocispec.Descriptor) error {
 		if tag := opts.Reference; tag == "" {

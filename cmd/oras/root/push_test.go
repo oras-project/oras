@@ -1738,3 +1738,39 @@ func Test_doPushCommand_stdin_sizeExceedsLimit(t *testing.T) {
 		t.Fatalf("got error %v, want ErrSizeExceedsLimit", err)
 	}
 }
+
+func Test_pushCmd_stdin_force(t *testing.T) {
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	content := "forced stdin payload"
+
+	if err := runPushCmdWithStdin(t, strings.NewReader(content),
+		"--oci-layout",
+		"--force",
+		"--stdin-name", "forced.txt",
+		layoutDir+":v1",
+		"-",
+	); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatalf("failed to open layout: %v", err)
+	}
+	desc, err := store.Resolve(context.Background(), "v1")
+	if err != nil {
+		t.Fatalf("failed to resolve tag: %v", err)
+	}
+	rc, err := store.Fetch(context.Background(), desc)
+	if err != nil {
+		t.Fatalf("failed to fetch manifest: %v", err)
+	}
+	defer rc.Close()
+	var manifest ocispec.Manifest
+	if err := json.NewDecoder(rc).Decode(&manifest); err != nil {
+		t.Fatalf("failed to decode manifest: %v", err)
+	}
+	if len(manifest.Layers) != 1 || manifest.Layers[0].Digest != digest.FromString(content) {
+		t.Fatalf("unexpected layers: %+v", manifest.Layers)
+	}
+}
