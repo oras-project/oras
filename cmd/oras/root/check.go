@@ -36,7 +36,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
-	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -660,7 +660,7 @@ func splitRegistryCheckReference(raw string) (string, []string, error) {
 		if strings.Contains(tag, "@") || isDigestReference(tag) {
 			return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
 		}
-		if err := (registry.Reference{Reference: tag}).ValidateReferenceAsTag(); err != nil {
+		if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
 			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, raw, err)
 		}
 	}
@@ -701,7 +701,8 @@ func layoutDigestReference(raw string) (string, bool, error) {
 	after := raw[idx+1:]
 	head, _, more := strings.Cut(after, ",")
 	if _, err := digest.Parse(head); err != nil {
-		return "", false, nil
+		// A path can contain @ without being a digest reference.
+		return "", false, nil //nolint:nilerr // not a digest, so this is not an error
 	}
 	if more {
 		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
