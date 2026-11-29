@@ -21,8 +21,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -30,6 +33,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -37,6 +41,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -44,6 +49,7 @@ import (
 	"oras.land/oras/internal/dir"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
+	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/registryutil"
 )
 
@@ -62,6 +68,10 @@ type pushOptions struct {
 	manifestConfigRef string
 	artifactType      string
 	force             bool
+	stdinName         string
+	stdinMediaType    string
+	hasStdin          bool
+	stdin             io.Reader
 	// Deprecated: verbose is deprecated and will be removed in the future.
 	verbose bool
 }
@@ -138,6 +148,12 @@ Example - [Experimental] Push a directory recursively with hierarchical manifest
 
 Example - [Experimental] Push a directory recursively with custom max blobs per manifest:
   oras push --recursive --max-blobs-per-manifest 500 localhost:5000/hello:v1 ./mydir
+
+Example - Push content streamed from stdin (up to 4 GiB) with name "data.json" and custom media type:
+  cat data.json | oras push localhost:5000/hello:v1 - --stdin-name data.json --stdin-media-type application/json
+
+Example - Push content streamed from stdin alongside local files:
+  tar -cz dir | oras push localhost:5000/hello:v1 - --stdin-name dir.tar.gz hi.txt
 `,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination for pushing"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -145,6 +161,26 @@ Example - [Experimental] Push a directory recursively with custom max blobs per 
 			opts.RawReference = refs[0]
 			opts.extraRefs = refs[1:]
 			opts.FileRefs = args[1:]
+			stdinCount := 0
+			for _, ref := range opts.FileRefs {
+				if ref == "-" {
+					stdinCount++
+				} else if strings.HasPrefix(ref, "-:") {
+					return &oerrors.Error{
+						Err:            fmt.Errorf("invalid stdin reference %q", ref),
+						Recommendation: `use "-" with --stdin-media-type to set the media type for stdin`,
+					}
+				}
+			}
+			if stdinCount > 1 {
+				return errors.New(`stdin ("-") can only be specified once`)
+			}
+			opts.hasStdin = stdinCount == 1
+			if opts.hasStdin {
+				if err := option.CheckStdinConflict(cmd.Flags()); err != nil {
+					return err
+				}
+			}
 			// For recursive push the argument is a root directory path, not a
 			// file-as-artifact path. The directory path is never stored as an
 			// annotation title, so the absolute-path check is irrelevant.
@@ -206,6 +242,38 @@ Example - [Experimental] Push a directory recursively with custom max blobs per 
 				return errors.New("--max-blobs-per-manifest requires --recursive")
 			}
 
+			if opts.hasStdin {
+				if opts.Recursive.Recursive {
+					return errors.New(`stdin ("-") cannot be used with --recursive`)
+				}
+				if opts.stdinName == "" {
+					if annos, ok := opts.Annotations["-"]; ok {
+						opts.stdinName = annos[ocispec.AnnotationTitle]
+					}
+				}
+				if opts.stdinName == "" {
+					return &oerrors.Error{
+						Err:            errors.New(`stdin input ("-") requires a name`),
+						Recommendation: `specify a name via --stdin-name or set "org.opencontainers.image.title" for "-" in --annotation-file`,
+					}
+				}
+				if !opts.PathValidationDisabled && filepath.IsAbs(opts.stdinName) {
+					return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
+				}
+				if opts.stdinMediaType != "" {
+					if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
+						return fmt.Errorf("invalid --stdin-media-type: %w", err)
+					}
+				}
+			} else {
+				if cmd.Flags().Changed("stdin-name") {
+					return errors.New(`--stdin-name requires "-" as a file argument`)
+				}
+				if cmd.Flags().Changed("stdin-media-type") {
+					return errors.New(`--stdin-media-type requires "-" as a file argument`)
+				}
+			}
+
 			// Recursive push has some restrictions
 			if opts.Recursive.Recursive {
 				if opts.manifestConfigRef != "" {
@@ -248,6 +316,8 @@ Example - [Experimental] Push a directory recursively with custom max blobs per 
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "`path` of image config file")
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
+	cmd.Flags().StringVar(&opts.stdinName, "stdin-name", "", `name (org.opencontainers.image.title) for content read from stdin ("-")`)
+	cmd.Flags().StringVar(&opts.stdinMediaType, "stdin-media-type", "", `media type for content read from stdin ("-") (default "application/vnd.oci.image.layer.v1.tar")`)
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.Concurrency.Concurrency = 5
@@ -316,6 +386,7 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	if err != nil {
 		return err
 	}
+	opts.stdin = cmd.InOrStdin()
 	return doPushCommand(
 		ctx, opts, packOpts, store, memoryStore, union,
 		statusHandler, metadataHandler,
@@ -323,6 +394,91 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 			return opts.NewTarget(opts.Common, logger)
 		},
 	)
+}
+
+func splitStdinFileRef(fileRefs []string) (regularRefs []string, stdinIdx int) {
+	stdinIdx = -1
+	regularRefs = make([]string, 0, len(fileRefs))
+	for i, ref := range fileRefs {
+		if ref == "-" {
+			stdinIdx = i
+			continue
+		}
+		regularRefs = append(regularRefs, ref)
+	}
+	return regularRefs, stdinIdx
+}
+
+func pushStdin(
+	ctx context.Context,
+	opts *pushOptions,
+	unsafeTarget oras.GraphTarget,
+	trackedDst oras.GraphTarget,
+	statusHandler status.PushHandler,
+) (ocispec.Descriptor, bool, error) {
+	unsafePusher, ok := unsafeTarget.(content.UnsafePusher)
+	if !ok {
+		return ocispec.Descriptor{}, false, &oerrors.Error{
+			Err:            errors.New("destination does not support streamed uploads from stdin"),
+			Recommendation: "write the input to a temporary file and push that file instead",
+		}
+	}
+
+	stdinName := opts.stdinName
+	if stdinName == "" {
+		if annos, ok := opts.Annotations["-"]; ok {
+			stdinName = annos[ocispec.AnnotationTitle]
+		}
+	}
+	mediaType := opts.stdinMediaType
+	if mediaType == "" {
+		mediaType = ocispec.MediaTypeImageLayer
+	}
+	annotations := maps.Clone(opts.Annotations["-"])
+	if annotations == nil {
+		annotations = make(map[string]string, 1)
+	}
+	annotations[ocispec.AnnotationTitle] = stdinName
+
+	if err := statusHandler.OnFileLoading(stdinName); err != nil {
+		return ocispec.Descriptor{}, false, err
+	}
+
+	stdin := opts.stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	expected := ocispec.Descriptor{
+		MediaType:   mediaType,
+		Size:        -1,
+		Annotations: annotations,
+	}
+	desc, err := unsafePusher.UnsafePush(ctx, expected, stdin)
+	if err != nil {
+		if errors.Is(err, errdef.ErrAlreadyExists) {
+			return desc, false, nil
+		}
+		if errors.Is(err, errdef.ErrSizeExceedsLimit) {
+			return ocispec.Descriptor{}, false, &oerrors.Error{
+				Err:            err,
+				Recommendation: "streamed uploads from stdin are limited to 4 GiB; write the input to a file and push that file instead",
+			}
+		}
+		return ocispec.Descriptor{}, false, &oerrors.Error{
+			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
+			Recommendation: "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead",
+		}
+	}
+
+	if tracked, ok := trackedDst.(track.GraphTarget); ok {
+		if err := tracked.Report(desc, progress.StateTransmitted); err != nil {
+			return ocispec.Descriptor{}, false, err
+		}
+	}
+	if err := statusHandler.PostCopy(ctx, desc); err != nil {
+		return ocispec.Descriptor{}, false, err
+	}
+	return desc, true, nil
 }
 
 func doPushCommand(
@@ -336,10 +492,50 @@ func doPushCommand(
 	metadataHandler metadata.PushHandler,
 	newTarget func() (oras.GraphTarget, error),
 ) error {
-	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler)
+	regularRefs, stdinIdx := splitStdinFileRef(opts.FileRefs)
+	hasStdin := stdinIdx >= 0
+
+	var descs []ocispec.Descriptor
+	if len(regularRefs) > 0 || !hasStdin {
+		var err error
+		descs, err = loadFiles(ctx, store, opts.Annotations, regularRefs, statusHandler)
+		if err != nil {
+			return err
+		}
+	}
+
+	// prepare push
+	originalDst, err := newTarget()
 	if err != nil {
 		return err
 	}
+	// Keep the unwrapped destination for scope hinting and UnsafePush;
+	// WithScopeHint relies on a concrete *remote.Repository type assertion and
+	// UnsafePush is not implemented by the TraversingTarget or track wrappers.
+	scopeHintDst := originalDst
+	if opts.force {
+		originalDst = &contentutil.TraversingTarget{GraphTarget: originalDst}
+	}
+	dst, stopTrack, err := statusHandler.TrackTarget(originalDst)
+	if err != nil {
+		return err
+	}
+
+	// add both pull and push scope hints for dst repository
+	// to save potential push-scope token requests during push/copy
+	ctx = registryutil.WithScopeHint(ctx, scopeHintDst, auth.ActionPull, auth.ActionPush)
+
+	var stdinDesc ocispec.Descriptor
+	var stdinUploaded bool
+	if hasStdin {
+		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts, scopeHintDst, dst, statusHandler)
+		if err != nil {
+			_ = stopTrack()
+			return err
+		}
+		descs = slices.Insert(descs, stdinIdx, stdinDesc)
+	}
+
 	packOpts.Layers = descs
 	pack := func() (ocispec.Descriptor, error) {
 		root, err := oras.PackManifest(ctx, memoryStore, opts.PackVersion, opts.artifactType, packOpts)
@@ -352,32 +548,17 @@ func doPushCommand(
 		return root, nil
 	}
 
-	// prepare push
-	originalDst, err := newTarget()
-	if err != nil {
-		return err
-	}
-	// Keep the unwrapped destination for scope hinting; WithScopeHint relies
-	// on a concrete *remote.Repository type assertion and would silently
-	// skip the hint if passed the TraversingTarget wrapper.
-	scopeHintDst := originalDst
-	if opts.force {
-		originalDst = &contentutil.TraversingTarget{GraphTarget: originalDst}
-	}
-	dst, stopTrack, err := statusHandler.TrackTarget(originalDst)
-	if err != nil {
-		return err
-	}
 	copyOptions := oras.DefaultCopyOptions
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
-	copyOptions.OnCopySkipped = statusHandler.OnCopySkipped
+	copyOptions.OnCopySkipped = func(ctx context.Context, desc ocispec.Descriptor) error {
+		if stdinUploaded && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle] {
+			return nil
+		}
+		return statusHandler.OnCopySkipped(ctx, desc)
+	}
 	copyOptions.PreCopy = statusHandler.PreCopy
 	copyOptions.PostCopy = statusHandler.PostCopy
 	copyWithScopeHint := func(root ocispec.Descriptor) error {
-		// add both pull and push scope hints for dst repository
-		// to save potential push-scope token requests during copy
-		ctx = registryutil.WithScopeHint(ctx, scopeHintDst, auth.ActionPull, auth.ActionPush)
-
 		if tag := opts.Reference; tag == "" {
 			err = oras.CopyGraph(ctx, union, dst, root, copyOptions.CopyGraphOptions)
 		} else {
