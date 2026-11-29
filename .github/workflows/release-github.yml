@@ -28,6 +28,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,11 +47,41 @@ jobs:
           echo "${GPG_PRIVATE_KEY}" | gpg --batch --import
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      - name: Write release notes from the bump PR
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # release-tag.yml tags the commit a "bump: tag and release ORAS CLI vX.Y.Z"
+          # PR was squash-merged as. That PR's description is the release notes.
+          # A hand-pushed tag without such a PR, or an empty description, keeps
+          # GoReleaser's default changelog.
+          args="release --clean"
+          sha=$(git rev-parse "${TAG}^{commit}")
+          notes="${RUNNER_TEMP}/release-notes.md"
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" | jq -r \
+            --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" \
+            --arg title "bump: tag and release ORAS CLI ${TAG}" '
+            [.[] | select(
+              .merged_at != null and
+              .merge_commit_sha == $sha and
+              .head.repo.full_name == $repo and
+              .title == $title and
+              any(.labels[]; .name == "release")
+            )] | first | .body // ""' > "$notes"
+          if [[ -n "$(tr -d '[:space:]' < "$notes")" ]]; then
+            echo "Using the bump PR description as the release notes"
+            args="${args} --release-notes ${notes}"
+          else
+            echo "No bump PR description found; using GoReleaser's default changelog"
+          fi
+          echo "args=${args}" >> "$GITHUB_OUTPUT"
       - name: run goreleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: '~> v2'
-          args: release --clean
+          args: ${{ steps.notes.outputs.args }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}

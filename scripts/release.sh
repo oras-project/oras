@@ -250,60 +250,32 @@ do_prep() {
     run git commit -s -m "bump: tag and release ORAS CLI v${version}"
     run git push "${REMOTE}" "$branch"
 
+    # The "release" label makes release-tag.yml tag the merge commit. The PR
+    # description is published as the release notes, so it starts empty:
+    # reviewers write notes into it, or GoReleaser's default changelog is used.
     info "Creating pull request..."
     local pr_url
     if [ "$DRY_RUN" = true ]; then
         pr_url="https://github.com/${REPO}/pull/DRY-RUN"
-        info "[DRY-RUN] Would create PR"
+        info "[DRY-RUN] Would create PR with the 'release' label"
     else
         pr_url=$(gh pr create \
             --repo "$REPO" \
             --title "bump: tag and release ORAS CLI v${version}" \
-            --body "$(cat <<EOF
-## Release v${version}
-
-This PR bumps the version to v${version} for the upcoming release.
-
-### Checklist
-- [ ] Version updated in \`internal/version/version.go\`
-- [ ] CI checks pass
-- [ ] Vote called in the ORAS Slack channel
-- [ ] Super-majority of approval from ORAS maintainers
-EOF
-)" \
+            --body "" \
+            --label release \
             --head "$branch" \
             --base "$base_branch")
     fi
     success "PR created: ${pr_url}"
 
-    # Get the commit SHA
-    local sha
-    sha=$(git rev-parse HEAD)
     echo ""
-    success "Release commit SHA: ${sha}"
-
-    # Print Slack vote template
-    echo ""
-    warn "Copy the following message to the Slack #oras-maintainers channel to call for a vote:"
-    echo ""
-    echo -e "${CYAN}---${NC}"
-    cat <<EOF
-:ballot_box: *[VOTE] Release ORAS CLI v${version}*
-
-Hi everyone, I'd like to call a vote for the release of ORAS CLI v${version}.
-
-*Release PR:* ${pr_url}
-*Release commit:* \`${sha}\`
-
-Please review the PR and vote:
-  :+1: — approve
-  :-1: — request changes (please provide a reason)
-
-A super-majority of approval from ORAS maintainers is required before the PR can be merged.
-EOF
-    echo -e "${CYAN}---${NC}"
-    echo ""
-    warn "After the vote passes and the PR is merged, run:"
+    if [ "$base_branch" = "main" ]; then
+        warn "After the PR is approved and merged, release-tag.yml tags the merge commit as v${version}."
+        warn "If that workflow fails, tag by hand:"
+    else
+        warn "release-tag.yml only tags merges into 'main'. After the PR is merged, tag it by hand:"
+    fi
     echo "  scripts/release.sh tag ${version} <merged-commit-sha>"
 }
 
@@ -608,19 +580,7 @@ do_publish() {
     echo ""
     warn "Post-release steps (manual):"
     echo "  1. Update oras-www docs if needed"
-    echo "  2. Announce in Slack #oras:"
-    echo ""
-    echo -e "${CYAN}---${NC}"
-    cat <<EOF
-:tada: *ORAS CLI v${version} Released!*
-
-We're excited to announce the release of ORAS CLI v${version}!
-
-*Release:* https://github.com/${REPO}/releases/tag/v${version}
-
-Thank you to all contributors!
-EOF
-    echo -e "${CYAN}---${NC}"
+    echo "  2. Announce the release in Slack #oras"
 }
 
 ###############################################################################
@@ -631,8 +591,8 @@ usage() {
 Usage: scripts/release.sh [--dry-run] <phase> <version> [args...]
 
 Phases:
-  prep <version>              Bump version, create PR, print vote template
-  tag <version> <commit-sha>  Create and push signed tag
+  prep <version>              Bump version, open the labelled release PR
+  tag <version> <commit-sha>  Create and push signed tag (fallback for release-tag.yml)
   validate [version]          Wait for CI, download and verify artifacts (default: version from version.go)
   publish [version]           Verify signatures, publish release (default: version from version.go)
 
