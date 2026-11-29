@@ -29,18 +29,14 @@ permissions:
 jobs:
   e2e-k8s:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        go-version: ['1.26']
-      fail-fast: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Go ${{ matrix.go-version }}
+      - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go-version }}
+          go-version: '1.26'
           check-latest: true
 
       - name: Create k8s KinD Cluster
@@ -85,7 +81,7 @@ jobs:
         if: ${{ !cancelled() && steps.coverage.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-coverage-go${{ matrix.go-version }}
+          name: e2e-coverage
           path: test/e2e/coverage.txt
           if-no-files-found: error
 
@@ -98,7 +94,7 @@ jobs:
           fail_ci_if_error: true
           files: test/e2e/coverage.txt
           disable_search: true
-          name: e2e-go${{ matrix.go-version }}
+          name: e2e
 
       - name: Show Registry Logs on Failure
         if: failure()
