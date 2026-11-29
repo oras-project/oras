@@ -297,11 +297,11 @@ failed Pods, whose coverage is partial. Data remains on the node until the KinD
 cluster is deleted; each new Pod uses a separate directory.
 
 The `e2e-k8s` workflow uploads `test/e2e/coverage.txt` as the
-`e2e-coverage-go<version>` artifact, including partial coverage when tests fail
+`e2e-coverage` artifact, including partial coverage when tests fail
 but collection succeeds. A collection failure, including a report without
 non-zero `cmd/oras/...` coverage, fails the job even when the tests pass.
 
-The workflow also uploads that profile to Codecov as `e2e-go<version>`;
+The workflow also uploads that profile to Codecov as `e2e`;
 the `build` workflow uploads unit coverage as `unit-go<version>`.
 Both upload steps fail their workflow job on upload errors.
 Codecov waits for two processed uploads before publishing coverage statuses and the PR
