@@ -433,9 +433,11 @@ var _ = Describe("ORAS users:", func() {
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-platform")
 			srcRef := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
 
-			ORAS("backup", "--output", outDir, "--platform", "linux/amd64", srcRef).
+			session := ORAS("backup", "--output", outDir, "--platform", "linux/amd64", srcRef).
 				MatchKeyWords("Successfully backed up 1 tag(s)").
 				Exec()
+			// without --include-referrers, the index's referrers are neither listed nor warned about
+			Expect(string(session.Err.Contents())).NotTo(ContainSubstring("multi-platform index"))
 
 			verifyBackupDirectoryStructure(outDir)
 			// the stored tag points at the linux/amd64 manifest, not the index
@@ -450,6 +452,7 @@ var _ = Describe("ORAS users:", func() {
 
 			ORAS("backup", "--output", outDir, "--platform", "linux/amd64", Flags.IncludeReferrers, srcRef).
 				MatchKeyWords("Successfully backed up 1 tag(s)").
+				MatchErrKeyWords("referrer(s)", "of the multi-platform index are not backed up with --platform", ma.LinuxAMD64.Digest.String()).
 				Exec()
 
 			verifyBackupDirectoryStructure(outDir)
