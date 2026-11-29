@@ -39,7 +39,7 @@ header:
     - '**/testdata/**'
     - '**/*.svg'
 
-  comment: on-failure
+
 
 dependency:
   files:
