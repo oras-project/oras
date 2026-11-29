@@ -86,6 +86,7 @@ func TestParse(t *testing.T) {
 	}{
 		{"valid file name", args{`c:\some-folder\test`, ""}, `c:\some-folder\test`, "", false},
 		{"valid file name and media type", args{`c:\some-folder\test`, "type"}, `c:\some-folder\test`, "type", false},
+		{"stdin reference", args{"-", ""}, "-", "", false},
 		{"no input", args{"", ""}, "", "", true},
 		{"empty file name", args{":", ""}, "", "", true},
 		{"reserved character1 in file name", args{"<", "a"}, "", "", true},

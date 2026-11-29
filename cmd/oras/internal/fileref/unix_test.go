@@ -69,6 +69,7 @@ func TestParse(t *testing.T) {
 	}{
 
 		{"no input", args{"", ""}, "", "", true},
+		{"stdin reference", args{"-", ""}, "-", "", false},
 		{"empty file name and media type", args{":", ""}, "", "", true},
 		{"empty file name with media type", args{":a", "b"}, "", "", true},
 	}
