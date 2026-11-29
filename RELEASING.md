@@ -26,13 +26,13 @@ scripts/release.sh prep VERSION
 
 The script validates the version and release branch, updates `internal/version/version.go`, creates a signed-off (DCO) release-preparation commit, pushes a branch, and opens a pull request titled `bump: tag and release ORAS CLI vVERSION` with the `release` label.
 
-The pull request description starts empty and is published word for word as the release notes. Write the notes into it during review, or leave it empty to use GoReleaser's default changelog. Call the release vote in Slack `#oras-maintainers` by hand; the pull request must pass CI and receive the required maintainer super-majority approval before merging.
+The pull request description starts empty and is published word for word as the release notes. Write the notes into it during review, or leave it empty to use GoReleaser's default changelog. Call the release vote in Slack `#oras-maintainers` by hand; the pull request must pass CI and be approved on its latest commit by [maintainers](MAINTAINERS.md) before merging: 2 approvals for a patch release, 4 for a minor or major release. Pre-releases have no approval threshold.
 
 Releases for the current series and new minor versions are prepared from `main`. Patch releases for older series must use their corresponding `release-X.Y` branch. Set `ORAS_MAIN_RELEASE_VERSION` to override the release series detected for `main` when necessary.
 
 ### 2. Tag the release
 
-Merging the labelled pull request into `main` tags the release. The [`release-tag`](.github/workflows/release-tag.yml) workflow finds the merged pull request, checks that its title and `internal/version/version.go` agree on the version and that `BuildMetadata` is empty, and pushes a `vVERSION` tag signed with the ORAS project release key. The tag is pushed with the `oras-project-release-bot` GitHub App token from the `release` Environment, since only the App can bypass the tag ruleset and a tag pushed with `GITHUB_TOKEN` would not start the release workflows.
+Merging the labelled pull request into `main` tags the release. The [`release-tag`](.github/workflows/release-tag.yml) workflow finds the merged pull request, checks that its title and `internal/version/version.go` agree on the version, that `BuildMetadata` is empty, and, for a stable release, that enough maintainers approved the pull request's head commit, and pushes a `vVERSION` tag signed with the ORAS project release key. The tag is pushed with the `oras-project-release-bot` GitHub App token from the `release` Environment, since only the App can bypass the tag ruleset and a tag pushed with `GITHUB_TOKEN` would not start the release workflows.
 
 A merged pull request cannot be replayed, so if the workflow fails, or the release was merged into a `release-X.Y` branch, tag the merged commit by hand:
 
