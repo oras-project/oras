@@ -298,3 +298,17 @@ func NewRepoListHandler(out io.Writer, format option.Format, registry, namespace
 	}
 	return handler, nil
 }
+
+// NewCheckHandler returns a metadata handler for check command.
+func NewCheckHandler(printer *output.Printer, format option.Format) (metadata.CheckHandler, error) {
+	switch format.Type {
+	case option.FormatTypeText.Name:
+		return text.NewCheckHandler(printer), nil
+	case option.FormatTypeJSON.Name:
+		return json.NewCheckHandler(printer), nil
+	case option.FormatTypeGoTemplate.Name:
+		return template.NewCheckHandler(printer, format.Template), nil
+	default:
+		return nil, errors.UnsupportedFormatTypeError(format.Type)
+	}
+}

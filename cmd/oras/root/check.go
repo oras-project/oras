@@ -29,7 +29,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -40,9 +39,11 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
+	"oras.land/oras/cmd/oras/internal/display"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
-	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 )
@@ -56,6 +57,7 @@ type checkOptions struct {
 	option.Common
 	option.Platform
 	option.Target
+	option.Format
 
 	concurrency int
 }
@@ -97,6 +99,12 @@ Example - Check a whole OCI image layout directory or tar archive:
 
 Example - Check the image for one platform of a multi-platform artifact:
   oras check --platform linux/arm64 localhost:5000/hello-world:v1
+
+Example - [Experimental] Check an artifact and print the result in JSON:
+  oras check --format json localhost:5000/hello-world:v1
+
+Example - [Experimental] Check an artifact and print whether it passed, using the given Go template:
+  oras check --format go-template --template "{{.ok}}" localhost:5000/hello-world:v1
 `,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if opts.Path != "" {
@@ -117,18 +125,27 @@ Example - Check the image for one platform of a multi-platform artifact:
 	}
 
 	cmd.Flags().IntVarP(&opts.concurrency, "concurrency", "", defaultCheckConcurrency, "number of blobs checked at the same time; 0 or less uses the default")
+	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
 }
 
 func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	isLayout := opts.Type == option.TargetTypeOCILayout
+	handler, err := display.NewCheckHandler(opts.Printer, opts.Format)
+	if err != nil {
+		return err
+	}
+	out := checkOutput{handler: handler}
+	if opts.Format.Type == option.FormatTypeText.Name {
+		out.status = opts.Printer.PrintStatus
+	}
+	isLayout := opts.Target.Type == option.TargetTypeOCILayout
 	if isLayout && opts.Reference == "" && (!opts.IsOCILayout || opts.Path == opts.RawReference) {
 		if opts.Platform.Platform != nil {
 			return errors.New("--platform cannot be used when checking a whole OCI image layout")
 		}
-		return doCheckWholeLayout(ctx, opts.Path, opts.concurrency, opts.Printer)
+		return doCheckWholeLayout(ctx, opts.Path, opts.concurrency, out)
 	}
 	if err := opts.EnsureReferenceNotEmpty(cmd, true); err != nil {
 		return err
@@ -151,7 +168,14 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = opts.Platform.Platform
-	return doCheck(ctx, src, opts.Reference, resolveOpts, isLayout, opts.concurrency, opts.Printer)
+	return doCheck(ctx, src, opts.Path, opts.Reference, resolveOpts, isLayout, opts.concurrency, out)
+}
+
+// checkOutput is where a check reports each node and its result.
+type checkOutput struct {
+	// status prints the status of each node as it is checked; nil prints none.
+	status  func(desc ocispec.Descriptor, status string) error
+	handler metadata.CheckHandler
 }
 
 // checkClass is the kind of problem found in a node.
@@ -164,6 +188,20 @@ const (
 	classInvalid
 	classUnchecked
 )
+
+// modelName is the class as the formatted output names it.
+func (c checkClass) modelName() string {
+	switch c {
+	case classMissing:
+		return model.CheckClassMissing
+	case classCorrupt:
+		return model.CheckClassCorrupt
+	case classInvalid:
+		return model.CheckClassInvalid
+	default:
+		return model.CheckClassUnableToCheck
+	}
+}
 
 func (c checkClass) String() string {
 	switch c {
@@ -189,22 +227,16 @@ type checkFinding struct {
 	err   error
 }
 
-func (f checkFinding) label() string {
-	switch {
-	case f.desc.Digest != "" && f.desc.MediaType != "":
-		return f.desc.MediaType + " " + f.desc.Digest.String()
-	case f.desc.Digest != "":
-		return f.desc.Digest.String()
-	default:
-		return f.path
-	}
-}
-
 // checker holds the state shared by the concurrent callbacks of one check.
 type checker struct {
 	root     ocispec.Descriptor
 	isLayout bool
-	printer  *output.Printer
+	out      checkOutput
+	// repository and reference name the artifact that was asked for; layoutPath
+	// is set instead when a whole layout is checked.
+	repository string
+	reference  string
+	layoutPath string
 
 	mu sync.Mutex
 	// bySubject and byOther record how each digest was reached: through a
@@ -217,19 +249,21 @@ type checker struct {
 	foreign map[digest.Digest]bool
 }
 
-func doCheck(ctx context.Context, src oras.ReadOnlyTarget, reference string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, printer *output.Printer) error {
+func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository, reference string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
 	root, err := oras.Resolve(ctx, src, reference, resolveOpts)
 	if err != nil {
 		return fmt.Errorf("failed to resolve %q: %w", reference, err)
 	}
 
 	c := &checker{
-		root:      root,
-		isLayout:  isLayout,
-		printer:   printer,
-		bySubject: make(map[digest.Digest]bool),
-		byOther:   map[digest.Digest]bool{root.Digest: true},
-		foreign:   make(map[digest.Digest]bool),
+		root:       root,
+		isLayout:   isLayout,
+		out:        out,
+		repository: repository,
+		reference:  reference,
+		bySubject:  make(map[digest.Digest]bool),
+		byOther:    map[digest.Digest]bool{root.Digest: true},
+		foreign:    make(map[digest.Digest]bool),
 	}
 	if concurrency <= 0 {
 		concurrency = defaultCheckConcurrency
@@ -242,18 +276,29 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, reference string, res
 			if verifyErr != nil {
 				status = "Failed"
 			}
-			return printer.PrintStatus(desc, status)
+			return c.printStatus(desc, status)
 		},
 	})
-	// A walk that stopped early returns an error and no summary, because the
-	// report is then incomplete and must not be read as a pass.
+	// A walk that stopped early is reported as incomplete and returns an error,
+	// so it is never read as a pass.
 	if err != nil {
+		if renderErr := c.summarize(report, false); renderErr != nil {
+			return renderErr
+		}
 		return fmt.Errorf("check stopped before it finished: %w", err)
 	}
-	return c.summarize(report)
+	return c.summarize(report, true)
 }
 
-func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int, printer *output.Printer) error {
+// printStatus prints the status of a node, if the output shows it.
+func (c *checker) printStatus(desc ocispec.Descriptor, status string) error {
+	if c.out.status == nil {
+		return nil
+	}
+	return c.out.status(desc, status)
+}
+
+func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int, out checkOutput) error {
 	info, err := os.Stat(layoutPath)
 	if err != nil {
 		return fmt.Errorf("invalid argument %q: %w", layoutPath, err)
@@ -261,21 +306,30 @@ func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int,
 	if concurrency <= 0 {
 		concurrency = defaultCheckConcurrency
 	}
-	if info.IsDir() {
-		return doCheckLayoutDir(ctx, layoutPath, concurrency, printer)
+	c := &checker{
+		isLayout:   true,
+		out:        out,
+		layoutPath: layoutPath,
+		bySubject:  make(map[digest.Digest]bool),
+		byOther:    make(map[digest.Digest]bool),
+		foreign:    make(map[digest.Digest]bool),
 	}
-	return doCheckLayoutTar(ctx, layoutPath, concurrency, printer)
+	if info.IsDir() {
+		return c.checkLayoutDir(ctx, concurrency)
+	}
+	return c.checkLayoutTar(ctx, concurrency)
 }
 
-// doCheckLayoutDir verifies a whole OCI image layout directory by combining
+// checkLayoutDir verifies a whole OCI image layout directory by combining
 // oci.Verify (which sweeps blobs/, layout files and reachability) with the
 // manifest graph walk on every entry in index.json.
-func doCheckLayoutDir(ctx context.Context, layoutPath string, concurrency int, printer *output.Printer) error {
+func (c *checker) checkLayoutDir(ctx context.Context, concurrency int) error {
+	layoutPath := c.layoutPath
 	fsys := os.DirFS(layoutPath)
 	ociReport, err := oci.Verify(ctx, fsys, oci.VerifyOptions{Concurrency: concurrency})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("check stopped before it finished: %w", err)
+			return c.stopped(layoutWalkResult{}, err)
 		}
 		return fmt.Errorf("%q is not an OCI image layout: %w", layoutPath, err)
 	}
@@ -295,14 +349,6 @@ func doCheckLayoutDir(ctx context.Context, layoutPath string, concurrency int, p
 		}
 	}
 
-	c := &checker{
-		isLayout:  true,
-		printer:   printer,
-		bySubject: make(map[digest.Digest]bool),
-		byOther:   make(map[digest.Digest]bool),
-		foreign:   make(map[digest.Digest]bool),
-	}
-
 	var (
 		walkResult             layoutWalkResult
 		walkInvalidIndexDigest bool
@@ -318,7 +364,7 @@ func doCheckLayoutDir(ctx context.Context, layoutPath string, concurrency int, p
 			storage := oci.NewStorageFromFS(fsys)
 			walkResult, err = c.walkLayoutManifests(ctx, storage, index.Manifests, verifiedSet, concurrency)
 			if err != nil {
-				return err
+				return c.stopped(walkResult, err)
 			}
 		}
 	}
@@ -345,7 +391,7 @@ func doCheckLayoutDir(ctx context.Context, layoutPath string, concurrency int, p
 				err:   entry.Reason,
 			})
 			if !walkResult.printedFailed[dgst] {
-				if err := printer.PrintStatus(ocispec.Descriptor{Digest: dgst}, "Failed"); err != nil {
+				if err := c.printStatus(ocispec.Descriptor{Digest: dgst}, "Failed"); err != nil {
 					return err
 				}
 			}
@@ -419,7 +465,7 @@ func doCheckLayoutDir(ctx context.Context, layoutPath string, concurrency int, p
 		return unprintedVerified[i] < unprintedVerified[j]
 	})
 	for _, dgst := range unprintedVerified {
-		if err := printer.PrintStatus(ocispec.Descriptor{Digest: dgst}, "Verified"); err != nil {
+		if err := c.printStatus(ocispec.Descriptor{Digest: dgst}, "Verified"); err != nil {
 			return err
 		}
 	}
@@ -434,35 +480,40 @@ func doCheckLayoutDir(ctx context.Context, layoutPath string, concurrency int, p
 
 	sortFindings(failures)
 	sortFindings(warnings)
-	return c.printSummary(len(verifiedDigests), failures, warnings, leftovers, unreferenced, false)
+	return c.finish(true, len(verifiedDigests), failures, warnings, leftovers, &unreferenced)
 }
 
-// doCheckLayoutTar verifies every entry in index.json of an OCI image layout
+// checkLayoutTar verifies every entry in index.json of an OCI image layout
 // tar archive without extracting it.
-func doCheckLayoutTar(ctx context.Context, layoutPath string, concurrency int, printer *output.Printer) error {
-	layout, err := newCheckLayout(layoutPath)
+func (c *checker) checkLayoutTar(ctx context.Context, concurrency int) error {
+	layout, err := newCheckLayout(c.layoutPath)
 	if err != nil {
 		return err
 	}
 
-	c := &checker{
-		isLayout:  true,
-		printer:   printer,
-		bySubject: make(map[digest.Digest]bool),
-		byOther:   make(map[digest.Digest]bool),
-		foreign:   make(map[digest.Digest]bool),
-	}
 	walkResult, err := c.walkLayoutManifests(ctx, layout, layout.manifests, oras.NewVerifiedSet(), concurrency)
 	if err != nil {
-		return err
+		return c.stopped(walkResult, err)
 	}
-	if f := checkTarOCILayout(layoutPath); f != nil {
+	if f := checkTarOCILayout(c.layoutPath); f != nil {
 		walkResult.failures = append(walkResult.failures, *f)
 	}
 
 	sortFindings(walkResult.failures)
 	sortFindings(walkResult.warnings)
-	return c.printSummary(len(walkResult.verified), walkResult.failures, walkResult.warnings, nil, 0, true)
+	// Unreferenced blobs are not checked in a tar archive, so their count is nil.
+	return c.finish(true, len(walkResult.verified), walkResult.failures, walkResult.warnings, nil, nil)
+}
+
+// stopped reports what a layout walk checked before it stopped, as an
+// incomplete result, and returns why it stopped.
+func (c *checker) stopped(walkResult layoutWalkResult, stopErr error) error {
+	sortFindings(walkResult.failures)
+	sortFindings(walkResult.warnings)
+	if err := c.finish(false, len(walkResult.verified), walkResult.failures, walkResult.warnings, nil, nil); err != nil {
+		return err
+	}
+	return fmt.Errorf("check stopped before it finished: %w", stopErr)
 }
 
 func checkTarOCILayout(layoutPath string) *checkFinding {
@@ -497,7 +548,8 @@ type layoutWalkResult struct {
 }
 
 // walkLayoutManifests walks every descriptor in manifests, sharing verifiedSet
-// across calls so shared leaf blobs are not read more than once.
+// across calls so shared leaf blobs are not read more than once. A walk that
+// stops early returns what it checked so far with the error.
 func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyStorage, manifests []ocispec.Descriptor, verifiedSet *oras.VerifiedSet, concurrency int) (layoutWalkResult, error) {
 	result := layoutWalkResult{
 		verified:        make(map[digest.Digest]bool),
@@ -529,7 +581,7 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 			if desc.Digest != "" {
 				result.printedFailed[desc.Digest] = true
 			}
-			return c.printer.PrintStatus(desc, "Failed")
+			return c.printStatus(desc, "Failed")
 		}
 		if desc.Digest != "" && (result.printedVerified[desc.Digest] || result.printedFailed[desc.Digest]) {
 			return nil
@@ -537,9 +589,10 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 		if desc.Digest != "" {
 			result.printedVerified[desc.Digest] = true
 		}
-		return c.printer.PrintStatus(desc, "Verified")
+		return c.printStatus(desc, "Verified")
 	}
 
+	var stopErr error
 	for _, root := range manifests {
 		report, err := oras.VerifyGraph(ctx, src, root, oras.VerifyGraphOptions{
 			Concurrency:    concurrency,
@@ -552,20 +605,23 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 				return printOnce(desc, false)
 			},
 		})
+		if report != nil {
+			for _, desc := range report.Verified {
+				if desc.Digest != "" {
+					result.verified[desc.Digest] = true
+				}
+			}
+			for _, desc := range report.Skipped {
+				if desc.Digest != "" {
+					result.verified[desc.Digest] = true
+				}
+			}
+			rawFailed = append(rawFailed, report.Failed...)
+		}
 		if err != nil {
-			return layoutWalkResult{}, fmt.Errorf("check stopped before it finished: %w", err)
+			stopErr = err
+			break
 		}
-		for _, desc := range report.Verified {
-			if desc.Digest != "" {
-				result.verified[desc.Digest] = true
-			}
-		}
-		for _, desc := range report.Skipped {
-			if desc.Digest != "" {
-				result.verified[desc.Digest] = true
-			}
-		}
-		rawFailed = append(rawFailed, report.Failed...)
 	}
 
 	seenWarnings := make(map[digest.Digest]bool)
@@ -589,7 +645,7 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 	for dgst := range result.failedDigests {
 		delete(result.verified, dgst)
 	}
-	return result, nil
+	return result, stopErr
 }
 
 // blobPathDigest extracts the digest from a layout blob path of the form
@@ -656,25 +712,33 @@ func (c *checker) findSuccessors(ctx context.Context, fetcher content.Fetcher, d
 	return successors, nil
 }
 
-// summarize prints the result in a stable order and returns an error if any
-// node failed.
-func (c *checker) summarize(report *oras.VerifyGraphReport) error {
+// summarize reports the result of an artifact walk in a stable order and returns
+// an error if any node failed.
+func (c *checker) summarize(report *oras.VerifyGraphReport, complete bool) error {
 	var failures []checkFinding
 	var warnings []checkFinding
-	for _, failed := range report.Failed {
-		finding := checkFinding{desc: failed.Descriptor, class: c.classify(failed.Err), err: failed.Err}
-		if c.isAbsentSubject(finding) {
-			warnings = append(warnings, finding)
-			continue
+	verified := 0
+	if report != nil {
+		verified = len(report.Verified)
+		for _, failed := range report.Failed {
+			finding := checkFinding{desc: failed.Descriptor, class: c.classify(failed.Err), err: failed.Err}
+			if c.isAbsentSubject(finding) {
+				warnings = append(warnings, finding)
+				continue
+			}
+			failures = append(failures, finding)
 		}
-		failures = append(failures, finding)
 	}
 	sortFindings(failures)
 	sortFindings(warnings)
-	return c.printSummary(len(report.Verified), failures, warnings, nil, 0, false)
+	return c.finish(complete, verified, failures, warnings, nil, nil)
 }
 
-func (c *checker) printSummary(verified int, failures, warnings []checkFinding, leftovers []oci.LayoutFinding, unreferenced int, isTar bool) error {
+// finish renders the result of a check and returns an error if anything failed.
+// A check that did not complete is rendered as such and returns nil, so that the
+// caller returns why it stopped. unreferenced is nil when unreferenced blobs are
+// not checked.
+func (c *checker) finish(complete bool, verified int, failures, warnings []checkFinding, leftovers []oci.LayoutFinding, unreferenced *int) error {
 	var nodeFailures, layoutProblems []checkFinding
 	for _, f := range failures {
 		if f.desc.Digest != "" {
@@ -683,76 +747,92 @@ func (c *checker) printSummary(verified int, failures, warnings []checkFinding, 
 			layoutProblems = append(layoutProblems, f)
 		}
 	}
-
-	// An absent subject is not a node of the target, so it is not counted.
-	total := verified + len(nodeFailures)
-	if err := c.printer.Println(fmt.Sprintf("Checked %d nodes: %d verified, %d failed", total, verified, len(nodeFailures))); err != nil {
-		return err
-	}
-	for _, finding := range nodeFailures {
-		if err := c.printer.Println(fmt.Sprintf("%s: %s: %s", finding.class, finding.label(), finding.err)); err != nil {
-			return err
-		}
-	}
-	if len(layoutProblems) > 0 {
-		if err := c.printer.Println(fmt.Sprintf("Layout problems: %d", len(layoutProblems))); err != nil {
-			return err
-		}
-		for _, finding := range layoutProblems {
-			if err := c.printer.Println(fmt.Sprintf("%s: %s: %s", finding.class, finding.label(), finding.err)); err != nil {
-				return err
-			}
-		}
-	}
-	for _, finding := range warnings {
-		if err := c.printer.Println(fmt.Sprintf("Warning: the subject %s is not in the target, which the OCI image spec allows", finding.desc.Digest)); err != nil {
-			return err
-		}
-	}
 	c.mu.Lock()
 	foreign := len(c.foreign)
 	c.mu.Unlock()
-	if foreign > 0 {
-		if err := c.printer.Println(fmt.Sprintf("Not checked: %d foreign layers, which are not stored in the target", foreign)); err != nil {
-			return err
+
+	result := model.NewCheckResult()
+	result.OK = complete && len(nodeFailures) == 0 && len(layoutProblems) == 0
+	result.Verified = verified
+	result.Skipped = foreign
+	result.Failures = modelFindings(nodeFailures)
+	result.Warnings = modelFindings(warnings)
+	check := &model.Check{OK: result.OK, Complete: complete, Artifacts: []model.CheckedArtifact{}}
+	if c.layoutPath != "" {
+		layout := &model.CheckedLayout{
+			Path:         c.layoutPath,
+			CheckResult:  result,
+			Problems:     modelFindings(layoutProblems),
+			Leftovers:    []model.CheckLeftover{},
+			Unreferenced: unreferenced,
 		}
+		for _, lf := range leftovers {
+			layout.Leftovers = append(layout.Leftovers, model.CheckLeftover{Path: lf.Path, Modified: lf.ModTime})
+		}
+		check.Layout = layout
+	} else {
+		check.Artifacts = append(check.Artifacts, c.checkedArtifact(result))
 	}
-	if isTar {
-		if err := c.printer.Println("Not checked: unreferenced blobs and stray files are not checked in a tar archive"); err != nil {
-			return err
-		}
+	if err := c.out.handler.OnChecked(check); err != nil {
+		return err
 	}
-	for _, lf := range leftovers {
-		if err := c.printer.Println(fmt.Sprintf("Note: %s is a leftover from an interrupted write (modified %s)", lf.Path, lf.ModTime.UTC().Format(time.RFC3339))); err != nil {
-			return err
-		}
+	if err := c.out.handler.Render(); err != nil {
+		return err
 	}
-	if unreferenced == 1 {
-		if err := c.printer.Println("Note: 1 unreferenced blob is not reachable from any tag (reliable only when nothing is writing to the layout)"); err != nil {
-			return err
-		}
-	} else if unreferenced > 1 {
-		if err := c.printer.Println(fmt.Sprintf("Note: %d unreferenced blobs are not reachable from any tag (reliable only when nothing is writing to the layout)", unreferenced)); err != nil {
-			return err
-		}
+	if !complete || result.OK {
+		return nil
 	}
-	if len(nodeFailures) > 0 || len(layoutProblems) > 0 {
-		// A plain error: it must not wrap errdef.ErrNotFound or an
-		// errcode.ErrorResponse, which Target.ModifyError would present as
-		// a registry error.
-		switch {
-		case len(nodeFailures) > 0 && len(layoutProblems) > 0:
-			return fmt.Errorf("check failed: %d of %d nodes did not pass; %d layout problems", len(nodeFailures), total, len(layoutProblems))
-		case len(nodeFailures) > 0:
-			return fmt.Errorf("check failed: %d of %d nodes did not pass", len(nodeFailures), total)
-		default:
-			if len(layoutProblems) == 1 {
-				return errors.New("check failed: 1 layout problem")
-			}
-			return fmt.Errorf("check failed: %d layout problems", len(layoutProblems))
-		}
+
+	// An absent subject is not a node of the target, so it is not counted.
+	total := verified + len(nodeFailures)
+	// A plain error: it must not wrap errdef.ErrNotFound or an
+	// errcode.ErrorResponse, which Target.ModifyError would present as
+	// a registry error.
+	switch {
+	case len(nodeFailures) > 0 && len(layoutProblems) > 0:
+		return fmt.Errorf("check failed: %d of %d nodes did not pass; %d layout problems", len(nodeFailures), total, len(layoutProblems))
+	case len(nodeFailures) > 0:
+		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(nodeFailures), total)
+	case len(layoutProblems) == 1:
+		return errors.New("check failed: 1 layout problem")
+	default:
+		return fmt.Errorf("check failed: %d layout problems", len(layoutProblems))
 	}
-	return nil
+}
+
+// checkedArtifact describes the artifact that was asked for, with its result.
+func (c *checker) checkedArtifact(result model.CheckResult) model.CheckedArtifact {
+	tags := []string{}
+	if _, err := digest.Parse(c.reference); err != nil {
+		tags = append(tags, c.reference)
+	}
+	return model.CheckedArtifact{
+		Reference:   c.repository + "@" + c.root.Digest.String(),
+		Tags:        tags,
+		MediaType:   c.root.MediaType,
+		Digest:      c.root.Digest.String(),
+		Size:        c.root.Size,
+		CheckResult: result,
+	}
+}
+
+// modelFindings converts findings for the formatted output, always as a list.
+func modelFindings(findings []checkFinding) []model.CheckFinding {
+	out := make([]model.CheckFinding, 0, len(findings))
+	for _, f := range findings {
+		finding := model.CheckFinding{
+			Class:     f.class.modelName(),
+			MediaType: f.desc.MediaType,
+			Digest:    f.desc.Digest.String(),
+			Size:      f.desc.Size,
+			Path:      f.path,
+		}
+		if f.err != nil {
+			finding.Message = f.err.Error()
+		}
+		out = append(out, finding)
+	}
+	return out
 }
 
 // isAbsentSubject reports whether a failed node is a subject that is simply

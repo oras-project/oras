@@ -16,6 +16,7 @@ limitations under the License.
 package command
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +28,21 @@ import (
 	ma "oras.land/oras/test/e2e/internal/testdata/multi_arch"
 	. "oras.land/oras/test/e2e/internal/utils"
 )
+
+// checkJSON is the part of the JSON result of oras check that the tests read.
+type checkJSON struct {
+	OK        bool `json:"ok"`
+	Complete  bool `json:"complete"`
+	Artifacts []struct {
+		Digest   string   `json:"digest"`
+		Tags     []string `json:"tags"`
+		Verified int      `json:"verified"`
+		Failures []struct {
+			Class  string `json:"class"`
+			Digest string `json:"digest"`
+		} `json:"failures"`
+	} `json:"artifacts"`
+}
 
 // blobFile returns the path of a blob in the OCI layout at root.
 func blobFile(root, dgst string) string {
@@ -85,6 +101,35 @@ var _ = Describe("OCI image layout users:", func() {
 					"Verified", foobar.ManifestStateKey.Digest, foobar.FileBarStateKey.Digest,
 					"Checked 4 nodes: 4 verified, 0 failed",
 				).Exec()
+		})
+
+		It("should print the result in JSON", func() {
+			root := PrepareTempOCI(ArtifactRepo)
+			out := ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag), "--format", "json").Exec().Out.Contents()
+			var result checkJSON
+			Expect(json.Unmarshal(out, &result)).To(Succeed())
+			Expect(result.OK).To(BeTrue())
+			Expect(result.Complete).To(BeTrue())
+			Expect(result.Artifacts).To(HaveLen(1))
+			Expect(result.Artifacts[0].Digest).To(Equal(foobar.Digest))
+			Expect(result.Artifacts[0].Tags).To(Equal([]string{foobar.Tag}))
+			Expect(result.Artifacts[0].Verified).To(Equal(4))
+			Expect(result.Artifacts[0].Failures).To(BeEmpty())
+		})
+
+		It("should print a failed result in JSON and the error on stderr", func() {
+			root := PrepareTempOCI(ArtifactRepo)
+			Expect(os.Remove(blobFile(root, foobar.BarBlobDigest))).To(Succeed())
+			out := ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag), "--format", "json").ExpectFailure().
+				MatchErrKeyWords("Error:", "check failed: 1 of 4 nodes did not pass").Exec().Out.Contents()
+			var result checkJSON
+			Expect(json.Unmarshal(out, &result)).To(Succeed())
+			Expect(result.OK).To(BeFalse())
+			Expect(result.Complete).To(BeTrue())
+			Expect(result.Artifacts).To(HaveLen(1))
+			Expect(result.Artifacts[0].Failures).To(HaveLen(1))
+			Expect(result.Artifacts[0].Failures[0].Class).To(Equal("missing"))
+			Expect(result.Artifacts[0].Failures[0].Digest).To(Equal(foobar.BarBlobDigest))
 		})
 
 		It("should verify an artifact by digest", func() {
