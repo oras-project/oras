@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,14 +74,20 @@ type backupOptions struct {
 
 	// derived options
 	outputFormat outputFormat
-	repository   string
-	tags         []string
+	sources      []backupSource
+}
+
+// backupSource is a repository to back up and the tags to back up from it.
+// No tags means every tag in the repository.
+type backupSource struct {
+	repository string
+	tags       []string
 }
 
 func backupCmd() *cobra.Command {
 	var opts backupOptions
 	cmd := &cobra.Command{
-		Use:   "backup [flags] --output <path> <registry>/<repository>[:<ref1>[,<ref2>...]]",
+		Use:   "backup [flags] --output <path> <registry>/<repository>[:<ref1>[,<ref2>...]] [...]",
 		Short: "[Experimental] Back up artifacts from a registry into an OCI image layout",
 		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
@@ -105,6 +112,9 @@ Example - Back up multiple specific tags:
 Example - Back up all tagged artifacts in a repository:
   oras backup --output hello localhost:5000/hello
 
+Example - Back up several repositories from one registry into one tar archive, storing shared blobs once:
+  oras backup --output bases.tar localhost:5000/alpine:3.18.0,3.19.0 localhost:5000/busybox
+
 Example - Use Referrers API for discovering referrers:
   oras backup --output hello --include-referrers --distribution-spec v1.1-referrers-api localhost:5000/hello:v1
 
@@ -120,7 +130,7 @@ Example - Back up from a registry using plain HTTP (no TLS):
 Example - Set custom concurrency level:
   oras backup --output hello --concurrency 6 localhost:5000/hello:v1
 `,
-		Args: oerrors.CheckArgs(argument.Exactly(1), "the artifacts to back up"),
+		Args: oerrors.CheckArgs(argument.AtLeast(1), "the artifacts to back up"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
@@ -129,9 +139,9 @@ Example - Set custom concurrency level:
 				return errors.New("multiple platforms are not supported yet")
 			}
 
-			// parse repo and references
+			// parse repositories and references
 			var err error
-			opts.repository, opts.tags, err = parseArtifactReferences(args[0])
+			opts.sources, err = parseBackupSources(args)
 			if err != nil {
 				return err
 			}
@@ -218,64 +228,71 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 		return fmt.Errorf("unsupported output format")
 	}
 
-	// Prepare copy source and destination
-	srcRepo, err := opts.NewRepository(opts.repository, opts.Common, logger)
-	if err != nil {
-		return fmt.Errorf("failed to prepare repository %s for backup: %w", opts.repository, err)
+	// Prepare copy sources and destination
+	newSource := func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return opts.NewRepository(repo, opts.Common, logger)
 	}
 	dstOCI, err := oci.New(dstRoot)
 	if err != nil {
 		return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
 	}
-	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, opts.repository, dstOCI)
-	return doBackup(ctx, opts, logger, srcRepo, dstOCI, dstRoot, startTime, statusHandler, metadataHandler)
+	repos := make([]string, len(opts.sources))
+	for i, source := range opts.sources {
+		repos[i] = source.repository
+	}
+	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, dstOCI)
+	return doBackup(ctx, opts, logger, newSource, dstOCI, dstRoot, startTime, statusHandler, metadataHandler)
+}
+
+// backupSet holds the resolved tags of a repository to back up.
+type backupSet struct {
+	repository string
+	src        oras.ReadOnlyGraphTarget
+	tags       []string
+	roots      []ocispec.Descriptor
 }
 
 func doBackup(
 	ctx context.Context,
 	opts *backupOptions,
 	logger logrus.FieldLogger,
-	srcRepo oras.ReadOnlyGraphTarget,
+	newSource func(repo string) (oras.ReadOnlyGraphTarget, error),
 	dstOCI oras.GraphTarget,
 	dstRoot string,
 	startTime time.Time,
 	statusHandler status.BackupHandler,
 	metadataHandler metadata.BackupHandler,
 ) error {
-	// Resolve tags to back up
-	tags, roots, err := resolveTags(ctx, srcRepo, opts.tags)
-	if err != nil {
-		return err
-	}
-	skipped := 0
-	if len(opts.Platforms.Platforms) == 1 {
-		var replaced map[string]ocispec.Descriptor
-		tags, roots, replaced, skipped, err = selectPlatformRoots(ctx, srcRepo, tags, roots, opts.Platforms.Platforms[0], len(opts.tags) > 0, logger)
+	// Resolve the tags of every repository before backing up anything
+	sets := make([]backupSet, 0, len(opts.sources))
+	for _, source := range opts.sources {
+		set, err := resolveBackupSet(ctx, opts, logger, newSource, source)
 		if err != nil {
 			return err
 		}
-		// Without --include-referrers the help text covers the change, and no lookup is made.
-		if opts.includeReferrers {
-			for i, tag := range tags {
-				if index, ok := replaced[tag]; ok {
-					warnDroppedIndexReferrers(ctx, srcRepo, logger, tag, index, roots[i])
-				}
+		sets = append(sets, set)
+	}
+	// Back up the tags of every repository into the same store, so blobs shared
+	// between repositories are stored once. With several repositories, a tag
+	// alone does not say where it came from, so tags are reported as full
+	// references.
+	multiple := len(sets) > 1
+	var repositories, tags, found []string
+	var srcRepos []oras.ReadOnlyGraphTarget
+	var roots []ocispec.Descriptor
+	for _, set := range sets {
+		for i, tag := range set.tags {
+			repositories = append(repositories, set.repository)
+			srcRepos = append(srcRepos, set.src)
+			tags = append(tags, tag)
+			roots = append(roots, set.roots[i])
+			if multiple {
+				tag = set.repository + ":" + tag
 			}
+			found = append(found, tag)
 		}
 	}
-	if len(tags) == 0 && skipped > 0 {
-		return &oerrors.Error{
-			Err:            fmt.Errorf("no tagged artifact in repository %q has a manifest for the requested platform", opts.repository),
-			Recommendation: "Try another platform, or remove --platform to back up every tagged artifact",
-		}
-	}
-	if len(tags) == 0 {
-		return &oerrors.Error{
-			Err:            fmt.Errorf("no tags found in repository %q", opts.repository),
-			Recommendation: fmt.Sprintf(`If you want to list available tags in %q, use "oras repo tags"`, opts.repository),
-		}
-	}
-	if err := metadataHandler.OnTagsFound(tags); err != nil {
+	if err := metadataHandler.OnTagsFound(found); err != nil {
 		return err
 	}
 
@@ -293,11 +310,12 @@ func doBackup(
 	}
 
 	for i, tag := range tags {
+		srcRepo := srcRepos[i]
 		// Store the full reference (e.g. localhost:5000/repo:v1) in
 		// org.opencontainers.image.ref.name, as described in
 		// docs/proposals/backup-restore-multi.md. The OCI store writes the
 		// reference passed to Tag into that annotation.
-		fullRef := opts.repository + ":" + tag
+		fullRef := repositories[i] + ":" + tag
 
 		referrerCount, err := func() (referrerCount int, retErr error) {
 			trackedDst, err := statusHandler.StartTracking(dstOCI)
@@ -317,12 +335,12 @@ func doBackup(
 			return 0, backupTag(ctx, srcRepo, trackedDst, fullRef, roots[i], copyGraphOpts)
 		}()
 		if err != nil {
-			return fmt.Errorf("failed to back up tag %q from %q to %q: %w", tag, opts.repository, dstRoot, oerrors.UnwrapCopyError(err))
+			return fmt.Errorf("failed to back up tag %q from %q to %q: %w", tag, repositories[i], dstRoot, oerrors.UnwrapCopyError(err))
 		}
 		if err := untagLegacyRef(ctx, dstOCI, tag); err != nil {
 			return fmt.Errorf("failed to remove tag-only entry %q from %q: %w", tag, dstRoot, err)
 		}
-		if err := metadataHandler.OnArtifactPulled(tag, referrerCount); err != nil {
+		if err := metadataHandler.OnArtifactPulled(found[i], referrerCount); err != nil {
 			return err
 		}
 	}
@@ -332,6 +350,87 @@ func doBackup(
 	}
 	duration := time.Since(startTime)
 	return metadataHandler.OnBackupCompleted(len(tags), opts.output, duration)
+}
+
+// resolveBackupSet resolves the tags to back up from the repository of source.
+func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.FieldLogger, newSource func(repo string) (oras.ReadOnlyGraphTarget, error), source backupSource) (backupSet, error) {
+	srcRepo, err := newSource(source.repository)
+	if err != nil {
+		return backupSet{}, fmt.Errorf("failed to prepare repository %s for backup: %w", source.repository, err)
+	}
+	tags, roots, err := resolveTags(ctx, srcRepo, source.tags)
+	if err != nil {
+		return backupSet{}, err
+	}
+	skipped := 0
+	if len(opts.Platforms.Platforms) == 1 {
+		var replaced map[string]ocispec.Descriptor
+		tags, roots, replaced, skipped, err = selectPlatformRoots(ctx, srcRepo, tags, roots, opts.Platforms.Platforms[0], len(source.tags) > 0, logger)
+		if err != nil {
+			return backupSet{}, err
+		}
+		// Without --include-referrers the help text covers the change, and no lookup is made.
+		if opts.includeReferrers {
+			for i, tag := range tags {
+				if index, ok := replaced[tag]; ok {
+					warnDroppedIndexReferrers(ctx, srcRepo, logger, tag, index, roots[i])
+				}
+			}
+		}
+	}
+	if len(tags) == 0 && skipped > 0 {
+		return backupSet{}, &oerrors.Error{
+			Err:            fmt.Errorf("no tagged artifact in repository %q has a manifest for the requested platform", source.repository),
+			Recommendation: "Try another platform, or remove --platform to back up every tagged artifact",
+		}
+	}
+	if len(tags) == 0 {
+		return backupSet{}, &oerrors.Error{
+			Err:            fmt.Errorf("no tags found in repository %q", source.repository),
+			Recommendation: fmt.Sprintf(`If you want to list available tags in %q, use "oras repo tags"`, source.repository),
+		}
+	}
+	return backupSet{repository: source.repository, src: srcRepo, tags: tags, roots: roots}, nil
+}
+
+// parseBackupSources parses the references to back up. References to the same
+// repository are merged into one tag list, where no tags means every tag.
+// References to different registries are rejected.
+func parseBackupSources(artifactRefs []string) ([]backupSource, error) {
+	var sources []backupSource
+	index := make(map[string]int) // repository -> index in sources
+	for _, artifactRef := range artifactRefs {
+		repo, tags, err := parseArtifactReferences(artifactRef)
+		if err != nil {
+			return nil, err
+		}
+		if len(sources) > 0 {
+			first, _, _ := strings.Cut(sources[0].repository, "/")
+			if host, _, _ := strings.Cut(repo, "/"); host != first {
+				return nil, &oerrors.Error{
+					Err:            fmt.Errorf("backing up from more than one registry is not supported yet: %q and %q", first, host),
+					Recommendation: "Back up the repositories of each registry into a separate output",
+				}
+			}
+		}
+		i, ok := index[repo]
+		if !ok {
+			index[repo] = len(sources)
+			sources = append(sources, backupSource{repository: repo, tags: tags})
+			continue
+		}
+		if sources[i].tags == nil || tags == nil {
+			// no tags means every tag
+			sources[i].tags = nil
+			continue
+		}
+		for _, tag := range tags {
+			if !slices.Contains(sources[i].tags, tag) {
+				sources[i].tags = append(sources[i].tags, tag)
+			}
+		}
+	}
+	return sources, nil
 }
 
 // untagLegacyRef removes a tag-only entry for tag from dst. Backups created by

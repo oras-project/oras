@@ -60,11 +60,12 @@ func (h *RecordingBackupStatusHandler) PostCopy(context.Context, ocispec.Descrip
 // RecordingBackupMetadataHandler records backup metadata handler calls.
 type RecordingBackupMetadataHandler struct {
 	metadata.Discard
-	Recorder        *CallRecorder
-	TagsFoundErr    error
-	TarExportingErr error
-	TarExportedErr  error
-	CompletedErr    error
+	Recorder          *CallRecorder
+	TagsFoundErr      error
+	ArtifactPulledErr error
+	TarExportingErr   error
+	TarExportedErr    error
+	CompletedErr      error
 }
 
 func (h *RecordingBackupMetadataHandler) OnTagsFound([]string) error {
@@ -74,7 +75,7 @@ func (h *RecordingBackupMetadataHandler) OnTagsFound([]string) error {
 
 func (h *RecordingBackupMetadataHandler) OnArtifactPulled(string, int) error {
 	h.Recorder.Record("OnArtifactPulled")
-	return nil
+	return h.ArtifactPulledErr
 }
 
 func (h *RecordingBackupMetadataHandler) OnTarExporting(string) error {

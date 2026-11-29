@@ -628,6 +628,61 @@ var _ = Describe("ORAS users:", func() {
 		})
 	})
 
+	When("backing up several repositories", func() {
+		It("should back up several repositories into one output and restore them", func() {
+			// two repositories holding the same image, so they share all their blobs
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA, repoB := backupTestRepo("multi-repo-a"), backupTestRepo("multi-repo-b")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoB, foobar.Tag)).Exec()
+
+			tmpDir := GinkgoT().TempDir()
+			singleDir := filepath.Join(tmpDir, "backup-single-repo")
+			ORAS("backup", "--output", singleDir, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			multiDir := filepath.Join(tmpDir, "backup-multi-repo")
+			ORAS("backup", "--output", multiDir, RegistryRef(ZOTHost, repoA, foobar.Tag), fmt.Sprintf("%s/%s", ZOTHost, repoB)).
+				MatchKeyWords("Found 2 repository(ies) with 2 tag(s)", "Successfully backed up 2 tag(s) from 2 repository(ies)").
+				Exec()
+
+			// both full references are stored, and the shared blobs are stored once
+			verifyBackupDirectoryStructure(multiDir)
+			compareBackupRef(srcRef, multiDir, RegistryRef(ZOTHost, repoA, foobar.Tag))
+			compareBackupRef(srcRef, multiDir, RegistryRef(ZOTHost, repoB, foobar.Tag))
+			singleBlobs, err := os.ReadDir(filepath.Join(singleDir, "blobs", "sha256"))
+			Expect(err).ToNot(HaveOccurred())
+			multiBlobs, err := os.ReadDir(filepath.Join(multiDir, "blobs", "sha256"))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(multiBlobs).To(HaveLen(len(singleBlobs)))
+
+			// restore every repository
+			dstRepo := backupTestRepo("multi-repo-restore")
+			ORAS("restore", "--input", multiDir, fmt.Sprintf("%s/%s", ZOTHost, dstRepo)).
+				MatchKeyWords("Successfully restored 2 tag(s)").
+				Exec()
+			CompareRef(srcRef, RegistryRef(ZOTHost, dstRepo+"/"+repoA, foobar.Tag))
+			CompareRef(srcRef, RegistryRef(ZOTHost, dstRepo+"/"+repoB, foobar.Tag))
+
+			// restore only one repository with --include
+			includeRepo := backupTestRepo("multi-repo-restore-include")
+			ORAS("restore", "--input", multiDir, "--include", repoA, fmt.Sprintf("%s/%s", ZOTHost, includeRepo)).
+				MatchKeyWords("Selected 1 of 2 tag(s)", "Successfully restored 1 tag(s)").
+				Exec()
+			CompareRef(srcRef, RegistryRef(ZOTHost, includeRepo+"/"+repoA, foobar.Tag))
+			ORAS("manifest", "fetch", RegistryRef(ZOTHost, includeRepo+"/"+repoB, foobar.Tag)).
+				ExpectFailure().
+				MatchErrKeyWords("Error response from registry:", "not found").
+				Exec()
+		})
+
+		It("should fail to back up repositories from more than one registry", func() {
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-registry")
+			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "more than one registry").
+				Exec()
+		})
+	})
+
 	When("handling error cases", func() {
 		It("should fail when output directory cannot be created", func() {
 			// Create a file that will conflict with our output path

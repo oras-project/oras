@@ -210,6 +210,13 @@ func TestParseArtifactReferences(t *testing.T) {
 	}
 }
 
+// backupTestSources returns a function that returns src for every repository.
+func backupTestSources(src oras.ReadOnlyGraphTarget) func(string) (oras.ReadOnlyGraphTarget, error) {
+	return func(string) (oras.ReadOnlyGraphTarget, error) {
+		return src, nil
+	}
+}
+
 func newBackupTestSource(t *testing.T) oras.GraphTarget {
 	t.Helper()
 	src := memory.New()
@@ -230,12 +237,12 @@ func Test_doBackup_handlerCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, repository: "example", tags: []string{"v1"}}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "example", tags: []string{"v1"}}}}
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder}
 
-	if err := doBackup(ctx, opts, logrus.New(), newBackupTestSource(t), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -258,12 +265,12 @@ func Test_doBackup_storesFullReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, repository: "localhost:5000/example", tags: []string{"v1"}}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/example", tags: []string{"v1"}}}}
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder}
 
-	if err := doBackup(ctx, opts, logrus.New(), newBackupTestSource(t), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -303,11 +310,11 @@ func Test_doBackup_replacesTagOnlyEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, repository: "localhost:5000/example", tags: []string{"v1"}}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/example", tags: []string{"v1"}}}}
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder}
-	if err := doBackup(ctx, opts, logrus.New(), src, dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doBackup(ctx, opts, logrus.New(), backupTestSources(src), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -339,13 +346,13 @@ func Test_doBackup_tagsFoundError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, repository: "example", tags: []string{"v1"}}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "example", tags: []string{"v1"}}}}
 	wantErr := errors.New("tags found failed")
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder, TagsFoundErr: wantErr}
 
-	err = doBackup(ctx, opts, logrus.New(), newBackupTestSource(t), dst, dstRoot, time.Now(), statusHandler, metadataHandler)
+	err = doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
 	}
@@ -428,15 +435,15 @@ func Test_doBackup_platform(t *testing.T) {
 		}
 		opts.output = dstRoot
 		opts.outputFormat = outputFormatDir
-		opts.repository = "example"
+		opts.sources[0].repository = "example"
 		recorder := &displaytest.CallRecorder{}
-		err = doBackup(ctx, opts, logger, src, dst, dstRoot, time.Now(),
+		err = doBackup(ctx, opts, logger, backupTestSources(src), dst, dstRoot, time.Now(),
 			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 			&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
 		return dst, err
 	}
 	platformOpts := func(platform *ocispec.Platform, tags ...string) *backupOptions {
-		opts := &backupOptions{tags: tags}
+		opts := &backupOptions{sources: []backupSource{{tags: tags}}}
 		if platform != nil {
 			opts.Platforms.Platforms = []*ocispec.Platform{platform}
 		}
@@ -1388,4 +1395,213 @@ func (m *mockBackupHandler) OnBackupCompleted(_ int, _ string, _ time.Duration) 
 
 func (m *mockBackupHandler) Render() error {
 	return nil
+}
+
+func Test_parseBackupSources(t *testing.T) {
+	tests := []struct {
+		name    string
+		refs    []string
+		want    []backupSource
+		wantErr bool
+	}{
+		{
+			name: "single repository",
+			refs: []string{"localhost:5000/a:v1,v2"},
+			want: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1", "v2"}}},
+		},
+		{
+			name: "multiple repositories",
+			refs: []string{"localhost:5000/a:v1", "localhost:5000/b"},
+			want: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}, {repository: "localhost:5000/b"}},
+		},
+		{
+			name: "repeated repository merges its tags",
+			refs: []string{"localhost:5000/a:v1,v2", "localhost:5000/b:v1", "localhost:5000/a:v2,v3"},
+			want: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1", "v2", "v3"}}, {repository: "localhost:5000/b", tags: []string{"v1"}}},
+		},
+		{
+			name: "repeated repository with every tag",
+			refs: []string{"localhost:5000/a:v1", "localhost:5000/a"},
+			want: []backupSource{{repository: "localhost:5000/a"}},
+		},
+		{
+			name: "every tag then specific tags",
+			refs: []string{"localhost:5000/a", "localhost:5000/a:v1"},
+			want: []backupSource{{repository: "localhost:5000/a"}},
+		},
+		{
+			name:    "different registries",
+			refs:    []string{"localhost:5000/a", "localhost:5001/b"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid reference",
+			refs:    []string{"localhost:5000/a", "localhost:5000/A"},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseBackupSources(tt.refs)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseBackupSources() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("parseBackupSources() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_doBackup_multipleRepositories(t *testing.T) {
+	ctx := context.Background()
+	// both repositories hold the same artifact, so they share all their blobs
+	src := newBackupTestSource(t)
+	countBlobs := func(t *testing.T, root string) int {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(root, "blobs", "sha256"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	backup := func(t *testing.T, sources ...backupSource) (*oci.Store, string, []string) {
+		t.Helper()
+		dstRoot := t.TempDir()
+		dst, err := oci.New(dstRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: sources}
+		recorder := &displaytest.CallRecorder{}
+		if err := doBackup(ctx, opts, logrus.New(), backupTestSources(src), dst, dstRoot, time.Now(),
+			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+			&displaytest.RecordingBackupMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatal(err)
+		}
+		return dst, dstRoot, recorder.Snapshot()
+	}
+
+	_, singleRoot, _ := backup(t, backupSource{repository: "localhost:5000/a", tags: []string{"v1"}})
+	dst, dstRoot, calls := backup(t, backupSource{repository: "localhost:5000/a", tags: []string{"v1"}}, backupSource{repository: "localhost:5000/b", tags: []string{"v1"}})
+
+	for _, ref := range []string{"localhost:5000/a:v1", "localhost:5000/b:v1"} {
+		if _, err := dst.Resolve(ctx, ref); err != nil {
+			t.Errorf("reference %q not backed up: %v", ref, err)
+		}
+	}
+	if got, want := countBlobs(t, dstRoot), countBlobs(t, singleRoot); got != want {
+		t.Errorf("backup of two repositories sharing all blobs stores %d blobs, want %d", got, want)
+	}
+	pulled := 0
+	for _, call := range calls {
+		if call == "OnArtifactPulled" {
+			pulled++
+		}
+	}
+	if pulled != 2 {
+		t.Errorf("handler calls = %v, want OnArtifactPulled twice", calls)
+	}
+}
+
+func Test_doBackup_multipleRepositoriesResolvedFirst(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the second repository has no tags
+	empty, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := map[string]oras.ReadOnlyGraphTarget{
+		"localhost:5000/a": newBackupTestSource(t),
+		"localhost:5000/b": empty,
+	}
+	newSource := func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return sources[repo], nil
+	}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}, {repository: "localhost:5000/b"}}}
+	recorder := &displaytest.CallRecorder{}
+
+	err = doBackup(ctx, opts, logrus.New(), newSource, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil || !strings.Contains(err.Error(), `"localhost:5000/b"`) {
+		t.Fatalf("doBackup() error = %v, want no tags found in localhost:5000/b", err)
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err == nil {
+		t.Error("localhost:5000/a:v1 was backed up before every repository was resolved")
+	}
+}
+
+func Test_doBackup_sourceError(t *testing.T) {
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantErr := errors.New("source failed")
+	newSource := func(string) (oras.ReadOnlyGraphTarget, error) {
+		return nil, wantErr
+	}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a"}}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(context.Background(), opts, logrus.New(), newSource, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
+	}
+}
+
+func Test_backupCmd_differentRegistries(t *testing.T) {
+	cmd := backupCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--output", t.TempDir(), "localhost:5000/a:v1", "localhost:5001/b:v1"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "more than one registry") {
+		t.Fatalf("Execute() error = %v, want more than one registry", err)
+	}
+}
+
+// failingFetchSource resolves tags but fails to fetch content.
+type failingFetchSource struct {
+	oras.ReadOnlyGraphTarget
+}
+
+func (failingFetchSource) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+	return nil, errors.New("fetch failed")
+}
+
+func Test_doBackup_copyAndDisplayErrors(t *testing.T) {
+	run := func(t *testing.T, src oras.ReadOnlyGraphTarget, metadataHandler *displaytest.RecordingBackupMetadataHandler) error {
+		t.Helper()
+		dstRoot := t.TempDir()
+		dst, err := oci.New(dstRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}}
+		return doBackup(context.Background(), opts, logrus.New(), backupTestSources(src), dst, dstRoot, time.Now(),
+			&displaytest.RecordingBackupStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
+	}
+
+	t.Run("copy failure names the repository", func(t *testing.T) {
+		err := run(t, failingFetchSource{newBackupTestSource(t)}, &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+		if err == nil || !strings.Contains(err.Error(), `from "localhost:5000/a"`) {
+			t.Fatalf("doBackup() error = %v, want a failure naming localhost:5000/a", err)
+		}
+	})
+
+	t.Run("artifact pulled display error", func(t *testing.T) {
+		wantErr := errors.New("display failed")
+		err := run(t, newBackupTestSource(t), &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, ArtifactPulledErr: wantErr})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
+		}
+	})
 }
