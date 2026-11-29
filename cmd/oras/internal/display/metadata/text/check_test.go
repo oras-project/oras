@@ -59,6 +59,38 @@ func TestCheckHandler_Render(t *testing.T) {
 	}
 }
 
+func TestCheckHandler_Render_severalArtifacts(t *testing.T) {
+	passed := model.NewCheckResult()
+	passed.OK = true
+	passed.Verified = 2
+	failed := model.NewCheckResult()
+	failed.Verified = 1
+	failed.Failures = []model.CheckFinding{{Class: model.CheckClassMissing, Message: "not found", Digest: "sha256:aa"}}
+	buf := &bytes.Buffer{}
+	handler := NewCheckHandler(output.NewPrinter(buf, buf))
+	result := &model.Check{
+		Complete: true,
+		Artifacts: []model.CheckedArtifact{
+			{Reference: "example@sha256:bb", Tags: []string{"v1", "v3"}, CheckResult: passed},
+			{Reference: "example:missing", Tags: []string{"missing"}, CheckResult: failed},
+		},
+	}
+	if err := handler.OnChecked(result); err != nil {
+		t.Fatalf("OnChecked() error = %v", err)
+	}
+	if err := handler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	want := "v1, v3\n" +
+		"Checked 2 nodes: 2 verified, 0 failed\n" +
+		"missing\n" +
+		"Checked 2 nodes: 1 verified, 1 failed\n" +
+		"Missing: sha256:aa: not found\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Render() =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestCheckHandler_Render_incomplete(t *testing.T) {
 	buf := &bytes.Buffer{}
 	handler := NewCheckHandler(output.NewPrinter(buf, buf))

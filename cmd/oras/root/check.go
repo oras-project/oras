@@ -36,6 +36,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -43,6 +44,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
@@ -60,13 +62,16 @@ type checkOptions struct {
 	option.Format
 
 	concurrency int
+	// extraTags are the tags after the first in a comma-separated reference.
+	// A reference passed with --oci-layout-path is never split.
+	extraTags []string
 }
 
 func checkCmd() *cobra.Command {
 	var opts checkOptions
 
 	cmd := &cobra.Command{
-		Use:   "check [flags] [<name>[:<tag>|@<digest>]]",
+		Use:   "check [flags] [<name>[:<tag>[,<tag>...]|@<digest>]]",
 		Short: "[Experimental] Verify that an artifact or OCI image layout is complete and intact",
 		Long: `[Experimental] Verify that an artifact or OCI image layout is complete and intact
 
@@ -78,6 +83,12 @@ a directory or a tar archive. The check continues after a failure and reports
 every problem it finds, and the command exits with a non-zero status if any
 check fails.
 
+Several tags of one repository or layout can be given, separated by commas.
+Tags that resolve to the same manifest are checked once. A blob they share is
+read once, and a missing, corrupt or invalid blob is reported for each tag
+that uses it. A digest cannot be combined with other references. A name given
+with --oci-layout-path is one reference, even when it contains a comma.
+
 The check only proves that content matches its digests. It does not detect that
 a tag was moved to other content, and it does not prove who published the
 content. A blob that a registry cut short may be reported as unable to check
@@ -85,6 +96,10 @@ rather than as corrupt.
 
 Example - Check an artifact in a registry:
   oras check localhost:5000/hello-world:v1
+
+Example - Check several tags:
+  oras check localhost:5000/hello-world:v1,v2,v3
+  oras check --oci-layout ./layout-dir:v1,v2
 
 Example - Check an artifact by digest:
   oras check localhost:5000/hello-world@sha256:0a4d6bd4e0a1a3a5a0f1e5c0b0c4e3d2a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4
@@ -114,7 +129,12 @@ Example - [Experimental] Check an artifact and print whether it passed, using th
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
-				opts.RawReference = args[0]
+				base, extras, err := splitCheckReference(args[0], opts.IsOCILayout, opts.Path != "")
+				if err != nil {
+					return err
+				}
+				opts.RawReference = base
+				opts.extraTags = extras
 			}
 			return option.Parse(cmd, &opts)
 		},
@@ -168,7 +188,8 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = opts.Platform.Platform
-	return doCheck(ctx, src, opts.Path, opts.Reference, resolveOpts, isLayout, opts.concurrency, out)
+	references := append([]string{opts.Reference}, opts.extraTags...)
+	return doCheck(ctx, src, opts.Path, references, resolveOpts, isLayout, opts.concurrency, out)
 }
 
 // checkOutput is where a check reports each node and its result.
@@ -249,45 +270,456 @@ type checker struct {
 	foreign map[digest.Digest]bool
 }
 
-func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository, reference string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
-	root, err := oras.Resolve(ctx, src, reference, resolveOpts)
-	if err != nil {
-		return fmt.Errorf("failed to resolve %q: %w", reference, err)
-	}
+// descKey identifies a node by the digest and size a manifest claims for it.
+// The same digest with a different size is checked on its own.
+type descKey struct {
+	digest digest.Digest
+	size   int64
+}
 
-	c := &checker{
-		root:       root,
-		isLayout:   isLayout,
-		out:        out,
-		repository: repository,
-		reference:  reference,
-		bySubject:  make(map[digest.Digest]bool),
-		byOther:    map[digest.Digest]bool{root.Digest: true},
-		foreign:    make(map[digest.Digest]bool),
-	}
+func keyOf(desc ocispec.Descriptor) descKey {
+	return descKey{digest: desc.Digest, size: desc.Size}
+}
+
+// resolvedRef is one artifact to check, or one tag that did not resolve.
+// Tags that resolve to the same manifest share one resolvedRef.
+type resolvedRef struct {
+	desc ocispec.Descriptor
+	tags []string
+	// ref and err are set when the tag did not resolve.
+	ref string
+	err error
+}
+
+// artifactReport is the outcome of checking one artifact.
+type artifactReport struct {
+	root       ocispec.Descriptor
+	tags       []string
+	resolveRef string
+	resolveErr error
+	verified   int
+	skipped    int
+	failures   []checkFinding
+	warnings   []checkFinding
+	// finished is false when the walk stopped before this artifact was done.
+	finished bool
+}
+
+// checkSession is the state shared by every tag of one check.
+type checkSession struct {
+	src         oras.ReadOnlyTarget
+	repository  string
+	isLayout    bool
+	concurrency int
+	out         checkOutput
+	resolveOpts oras.ResolveOptions
+
+	mu          sync.Mutex
+	verifiedSet *oras.VerifiedSet
+	// remembered holds missing, corrupt and invalid nodes. A node that could
+	// not be checked is left out, so a later tag can try it again.
+	remembered map[descKey]checkFinding
+	printed    map[digest.Digest]bool
+}
+
+func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
 	if concurrency <= 0 {
 		concurrency = defaultCheckConcurrency
 	}
-	report, err := oras.VerifyGraph(ctx, src, root, oras.VerifyGraphOptions{
-		Concurrency:    concurrency,
+	session := &checkSession{
+		src:         src,
+		repository:  repository,
+		isLayout:    isLayout,
+		concurrency: concurrency,
+		out:         out,
+		resolveOpts: resolveOpts,
+		verifiedSet: oras.NewVerifiedSet(),
+		remembered:  make(map[descKey]checkFinding),
+		printed:     make(map[digest.Digest]bool),
+	}
+	items, err := session.resolve(ctx, references)
+	if err != nil {
+		return err
+	}
+	var reports []artifactReport
+	for _, item := range items {
+		if item.err != nil {
+			reports = append(reports, unresolvedReport(item))
+			continue
+		}
+		report, verifyErr := session.verify(ctx, item)
+		reports = append(reports, report)
+		// A walk that stopped early is reported as incomplete and returns an
+		// error, so it is never read as a pass. Later tags are not checked.
+		if verifyErr != nil {
+			if renderErr := session.render(false, reports); renderErr != nil {
+				return renderErr
+			}
+			return fmt.Errorf("check stopped before it finished: %w", verifyErr)
+		}
+	}
+	return session.render(true, reports)
+}
+
+// resolve turns each requested reference into an artifact. One reference that
+// does not resolve is returned as an error, as it was before several tags were
+// accepted. With several tags, a missing tag is recorded and the others are
+// still checked. Any other failure, such as an authentication error, is
+// returned so its registry hint is kept. Tags that resolve to one manifest are
+// grouped, in the order they were given.
+func (s *checkSession) resolve(ctx context.Context, references []string) ([]resolvedRef, error) {
+	if len(references) == 1 {
+		desc, err := oras.Resolve(ctx, s.src, references[0], s.resolveOpts)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve %q: %w", references[0], err)
+		}
+		return []resolvedRef{{desc: desc, tags: checkTags(references[0])}}, nil
+	}
+	var items []resolvedRef
+	index := make(map[digest.Digest]int)
+	for _, ref := range references {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		desc, err := oras.Resolve(ctx, s.src, ref, s.resolveOpts)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// Only a missing tag is a finding. An authentication or
+			// transport error has to be returned, or the registry hint is lost.
+			if !errors.Is(err, errdef.ErrNotFound) {
+				return nil, fmt.Errorf("failed to resolve %q: %w", ref, err)
+			}
+			items = append(items, resolvedRef{ref: ref, err: err})
+			continue
+		}
+		if i, ok := index[desc.Digest]; ok {
+			items[i].tags = addCheckTag(items[i].tags, ref)
+			continue
+		}
+		index[desc.Digest] = len(items)
+		items = append(items, resolvedRef{desc: desc, tags: checkTags(ref)})
+	}
+	return items, nil
+}
+
+// checkTags is the tag to record for a reference. A digest has none.
+func checkTags(ref string) []string {
+	if _, err := digest.Parse(ref); err == nil {
+		return []string{}
+	}
+	return []string{ref}
+}
+
+// addCheckTag appends ref when it is a tag that is not already listed.
+func addCheckTag(tags []string, ref string) []string {
+	if _, err := digest.Parse(ref); err == nil {
+		return tags
+	}
+	for _, tag := range tags {
+		if tag == ref {
+			return tags
+		}
+	}
+	return append(tags, ref)
+}
+
+func unresolvedReport(item resolvedRef) artifactReport {
+	finding := checkFinding{
+		path:  item.ref,
+		class: classUnchecked,
+		err:   fmt.Errorf("failed to resolve %q: %w", item.ref, item.err),
+	}
+	if errors.Is(item.err, errdef.ErrNotFound) {
+		finding.class = classMissing
+	}
+	return artifactReport{
+		tags:       []string{item.ref},
+		resolveRef: item.ref,
+		resolveErr: item.err,
+		failures:   []checkFinding{finding},
+		finished:   true,
+	}
+}
+
+// verify checks one artifact. Tags run one after another: VerifyGraph is
+// already concurrent inside a tag, and a shared VerifiedSet must not be used
+// from two walks at once. A missing, corrupt or invalid node remembered from
+// an earlier tag is not fetched again. Skipping it leaves it out of the
+// report's failures, so those failures are added back here.
+func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactReport, error) {
+	c := &checker{
+		root:       item.desc,
+		isLayout:   s.isLayout,
+		out:        s.out,
+		repository: s.repository,
+		bySubject:  make(map[digest.Digest]bool),
+		byOther:    map[digest.Digest]bool{item.desc.Digest: true},
+		foreign:    make(map[digest.Digest]bool),
+	}
+	var skipMu sync.Mutex
+	skipped := make(map[descKey]checkFinding)
+	report, err := oras.VerifyGraph(ctx, s.src, item.desc, oras.VerifyGraphOptions{
+		Concurrency:    s.concurrency,
+		KnownVerified:  s.verifiedSet,
 		FindSuccessors: c.findSuccessors,
+		PreVerify: func(_ context.Context, desc ocispec.Descriptor) error {
+			s.mu.Lock()
+			finding, ok := s.remembered[keyOf(desc)]
+			s.mu.Unlock()
+			if !ok {
+				return nil
+			}
+			skipMu.Lock()
+			skipped[keyOf(desc)] = finding
+			skipMu.Unlock()
+			return oras.SkipNode
+		},
 		PostVerify: func(_ context.Context, desc ocispec.Descriptor, verifyErr error) error {
 			status := "Verified"
 			if verifyErr != nil {
 				status = "Failed"
 			}
-			return c.printStatus(desc, status)
+			return s.printOnce(desc, status)
+		},
+		OnVerifySkipped: func(_ context.Context, desc ocispec.Descriptor) error {
+			return s.printOnce(desc, "Verified")
 		},
 	})
-	// A walk that stopped early is reported as incomplete and returns an error,
-	// so it is never read as a pass.
-	if err != nil {
-		if renderErr := c.summarize(report, false); renderErr != nil {
-			return renderErr
+	verified, failures, warnings := c.collect(report, skipped)
+	s.remember(failures, warnings)
+	c.mu.Lock()
+	skippedCount := len(c.foreign)
+	c.mu.Unlock()
+	return artifactReport{
+		root:     item.desc,
+		tags:     item.tags,
+		verified: verified,
+		skipped:  skippedCount,
+		failures: failures,
+		warnings: warnings,
+		finished: err == nil,
+	}, err
+}
+
+// collect turns a walk into verified nodes, failures and warnings. Nodes
+// skipped because they were already verified count as verified. Nodes skipped
+// because they failed for an earlier tag count as failures.
+func (c *checker) collect(report *oras.VerifyGraphReport, skipped map[descKey]checkFinding) (verified int, failures, warnings []checkFinding) {
+	seen := make(map[digest.Digest]bool)
+	if report != nil {
+		for _, desc := range report.Verified {
+			if desc.Digest != "" {
+				seen[desc.Digest] = true
+			}
 		}
-		return fmt.Errorf("check stopped before it finished: %w", err)
+		for _, desc := range report.Skipped {
+			if _, failed := skipped[keyOf(desc)]; failed {
+				continue
+			}
+			if desc.Digest != "" {
+				seen[desc.Digest] = true
+			}
+		}
+		for _, failed := range report.Failed {
+			finding := checkFinding{desc: failed.Descriptor, class: c.classify(failed.Err), err: failed.Err}
+			if c.isAbsentSubject(finding) {
+				warnings = append(warnings, finding)
+				continue
+			}
+			failures = append(failures, finding)
+			delete(seen, finding.desc.Digest)
+		}
 	}
-	return c.summarize(report, true)
+	for _, finding := range skipped {
+		if c.isAbsentSubject(finding) {
+			warnings = append(warnings, finding)
+			continue
+		}
+		failures = append(failures, finding)
+		delete(seen, finding.desc.Digest)
+	}
+	sortFindings(failures)
+	sortFindings(warnings)
+	return len(seen), failures, warnings
+}
+
+// remember keeps failures that will still be failures if another tag tries
+// the same node. A node that could not be checked is not kept.
+func (s *checkSession) remember(groups ...[]checkFinding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, findings := range groups {
+		for _, finding := range findings {
+			if finding.desc.Digest == "" || finding.class == classUnchecked {
+				continue
+			}
+			key := keyOf(finding.desc)
+			if _, ok := s.remembered[key]; ok {
+				continue
+			}
+			s.remembered[key] = finding
+		}
+	}
+}
+
+// printOnce prints the status of a digest the first time it is seen.
+func (s *checkSession) printOnce(desc ocispec.Descriptor, status string) error {
+	if desc.Digest != "" {
+		s.mu.Lock()
+		if s.printed[desc.Digest] {
+			s.mu.Unlock()
+			return nil
+		}
+		s.printed[desc.Digest] = true
+		s.mu.Unlock()
+	}
+	if s.out.status == nil {
+		return nil
+	}
+	return s.out.status(desc, status)
+}
+
+// render writes the result of every artifact and returns an error when any
+// check failed. One artifact keeps the node count in the error. Several
+// artifacts name how many of them failed.
+func (s *checkSession) render(complete bool, reports []artifactReport) error {
+	check := &model.Check{Complete: complete, Artifacts: make([]model.CheckedArtifact, 0, len(reports))}
+	failed := 0
+	for _, report := range reports {
+		artifact := s.artifact(report)
+		if !artifact.OK {
+			failed++
+		}
+		check.Artifacts = append(check.Artifacts, artifact)
+	}
+	check.OK = complete && failed == 0
+	if err := s.out.handler.OnChecked(check); err != nil {
+		return err
+	}
+	if err := s.out.handler.Render(); err != nil {
+		return err
+	}
+	if !complete || check.OK {
+		return nil
+	}
+	if len(reports) == 1 && reports[0].resolveErr == nil {
+		total := reports[0].verified + len(reports[0].failures)
+		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(reports[0].failures), total)
+	}
+	return fmt.Errorf("check failed: %d of %d artifacts did not pass", failed, len(reports))
+}
+
+func (s *checkSession) artifact(report artifactReport) model.CheckedArtifact {
+	tags := report.tags
+	if tags == nil {
+		tags = []string{}
+	}
+	result := model.NewCheckResult()
+	result.Verified = report.verified
+	result.Skipped = report.skipped
+	result.Failures = modelFindings(report.failures)
+	result.Warnings = modelFindings(report.warnings)
+	result.OK = report.finished && len(report.failures) == 0
+	artifact := model.CheckedArtifact{Tags: tags, CheckResult: result}
+	if report.resolveErr != nil {
+		artifact.Reference = s.repository + ":" + report.resolveRef
+		return artifact
+	}
+	artifact.Reference = s.repository + "@" + report.root.Digest.String()
+	artifact.MediaType = report.root.MediaType
+	artifact.Digest = report.root.Digest.String()
+	artifact.Size = report.root.Size
+	return artifact
+}
+
+// splitCheckReference separates a comma-separated list of tags from the
+// reference passed to Target.Parse. A reference for --oci-layout-path is kept
+// whole, because that name is stored as-is. A digest cannot be one of several
+// references.
+func splitCheckReference(raw string, ociLayout, ociLayoutPath bool) (base string, extra []string, err error) {
+	if ociLayoutPath || !strings.Contains(raw, ",") {
+		return raw, nil, nil
+	}
+	if ociLayout {
+		return splitLayoutCheckReference(raw)
+	}
+	return splitRegistryCheckReference(raw)
+}
+
+func splitRegistryCheckReference(raw string) (string, []string, error) {
+	parts := strings.Split(raw, ",")
+	if strings.Contains(parts[0], "@") {
+		return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+	}
+	for _, tag := range parts[1:] {
+		if tag == "" {
+			return "", nil, fmt.Errorf("empty tag in reference %q", raw)
+		}
+		if strings.Contains(tag, "@") || isDigestReference(tag) {
+			return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+		}
+		if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
+			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, raw, err)
+		}
+	}
+	return parts[0], parts[1:], nil
+}
+
+func splitLayoutCheckReference(raw string) (string, []string, error) {
+	if base, ok, err := layoutDigestReference(raw); ok || err != nil {
+		return base, nil, err
+	}
+	path, ref, err := fileref.Parse(raw, "")
+	if err != nil {
+		return "", nil, err
+	}
+	if !strings.Contains(ref, ",") {
+		return raw, nil, nil
+	}
+	tags := strings.Split(ref, ",")
+	for _, tag := range tags {
+		if tag == "" {
+			return "", nil, fmt.Errorf("empty tag in reference %q", raw)
+		}
+		if strings.HasPrefix(tag, "@") || isDigestReference(tag) {
+			return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+		}
+	}
+	return path + ":" + tags[0], tags[1:], nil
+}
+
+// layoutDigestReference reports whether raw is one digest reference, including
+// a path that itself contains a comma. A digest combined with other references
+// is an error.
+func layoutDigestReference(raw string) (string, bool, error) {
+	idx := strings.LastIndex(raw, "@")
+	if idx < 0 {
+		return "", false, nil
+	}
+	after := raw[idx+1:]
+	head, _, more := strings.Cut(after, ",")
+	if _, err := digest.Parse(head); err != nil {
+		// A path can contain @ without being a digest reference.
+		return "", false, nil //nolint:nilerr // not a digest, so this is not an error
+	}
+	if more {
+		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+	}
+	before := raw[:idx]
+	if _, tag, err := fileref.Parse(before, ""); err == nil && strings.Contains(tag, ",") {
+		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+	}
+	if strings.HasSuffix(before, ",") {
+		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+	}
+	return raw, true, nil
+}
+
+func isDigestReference(ref string) bool {
+	_, err := digest.Parse(strings.TrimPrefix(ref, "@"))
+	return err == nil
 }
 
 // printStatus prints the status of a node, if the output shows it.
@@ -710,28 +1142,6 @@ func (c *checker) findSuccessors(ctx context.Context, fetcher content.Fetcher, d
 		c.bySubject[subject.Digest] = true
 	}
 	return successors, nil
-}
-
-// summarize reports the result of an artifact walk in a stable order and returns
-// an error if any node failed.
-func (c *checker) summarize(report *oras.VerifyGraphReport, complete bool) error {
-	var failures []checkFinding
-	var warnings []checkFinding
-	verified := 0
-	if report != nil {
-		verified = len(report.Verified)
-		for _, failed := range report.Failed {
-			finding := checkFinding{desc: failed.Descriptor, class: c.classify(failed.Err), err: failed.Err}
-			if c.isAbsentSubject(finding) {
-				warnings = append(warnings, finding)
-				continue
-			}
-			failures = append(failures, finding)
-		}
-	}
-	sortFindings(failures)
-	sortFindings(warnings)
-	return c.finish(complete, verified, failures, warnings, nil, nil)
 }
 
 // finish renders the result of a check and returns an error if anything failed.

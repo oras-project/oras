@@ -17,6 +17,7 @@ package text
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"oras.land/oras/cmd/oras/internal/display/metadata"
@@ -50,12 +51,27 @@ func (h *checkHandler) Render() error {
 	if layout := h.result.Layout; layout != nil {
 		return h.printResult(layout.CheckResult, layout)
 	}
+	several := len(h.result.Artifacts) > 1
 	for _, artifact := range h.result.Artifacts {
+		if several || len(artifact.Tags) > 1 {
+			if err := h.printer.Println(artifactHeading(artifact)); err != nil {
+				return err
+			}
+		}
 		if err := h.printResult(artifact.CheckResult, nil); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// artifactHeading names the tags a summary belongs to. A digest request has
+// no tags, so the digest reference is used instead.
+func artifactHeading(artifact model.CheckedArtifact) string {
+	if len(artifact.Tags) == 0 {
+		return artifact.Reference
+	}
+	return strings.Join(artifact.Tags, ", ")
 }
 
 func (h *checkHandler) printResult(result model.CheckResult, layout *model.CheckedLayout) error {

@@ -34,6 +34,7 @@ type checkJSON struct {
 	OK        bool `json:"ok"`
 	Complete  bool `json:"complete"`
 	Artifacts []struct {
+		OK       bool     `json:"ok"`
 		Digest   string   `json:"digest"`
 		Tags     []string `json:"tags"`
 		Verified int      `json:"verified"`
@@ -130,6 +131,63 @@ var _ = Describe("OCI image layout users:", func() {
 			Expect(result.Artifacts[0].Failures).To(HaveLen(1))
 			Expect(result.Artifacts[0].Failures[0].Class).To(Equal("missing"))
 			Expect(result.Artifacts[0].Failures[0].Digest).To(Equal(foobar.BarBlobDigest))
+		})
+
+		It("should check several tags of one artifact once", func() {
+			root := PrepareTempOCI(ArtifactRepo)
+			ORAS("tag", Flags.Layout, LayoutRef(root, foobar.Tag), "v2").Exec()
+			out := ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag)+",v2", "--format", "json").Exec().Out.Contents()
+			var result checkJSON
+			Expect(json.Unmarshal(out, &result)).To(Succeed())
+			Expect(result.OK).To(BeTrue())
+			Expect(result.Complete).To(BeTrue())
+			Expect(result.Artifacts).To(HaveLen(1))
+			Expect(result.Artifacts[0].OK).To(BeTrue())
+			Expect(result.Artifacts[0].Digest).To(Equal(foobar.Digest))
+			Expect(result.Artifacts[0].Tags).To(Equal([]string{foobar.Tag, "v2"}))
+			Expect(result.Artifacts[0].Failures).To(BeEmpty())
+		})
+
+		It("should keep checking when one of several tags is missing", func() {
+			root := PrepareTempOCI(ArtifactRepo)
+			out := ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag)+",not-a-real-tag", "--format", "json").ExpectFailure().
+				MatchErrKeyWords("Error:", "check failed: 1 of 2 artifacts did not pass").Exec().Out.Contents()
+			var result checkJSON
+			Expect(json.Unmarshal(out, &result)).To(Succeed())
+			Expect(result.OK).To(BeFalse())
+			Expect(result.Complete).To(BeTrue())
+			Expect(result.Artifacts).To(HaveLen(2))
+			Expect(result.Artifacts[0].Tags).To(Equal([]string{foobar.Tag}))
+			Expect(result.Artifacts[0].OK).To(BeTrue())
+			Expect(result.Artifacts[0].Failures).To(BeEmpty())
+			Expect(result.Artifacts[1].Tags).To(Equal([]string{"not-a-real-tag"}))
+			Expect(result.Artifacts[1].OK).To(BeFalse())
+			Expect(result.Artifacts[1].Failures).To(HaveLen(1))
+			Expect(result.Artifacts[1].Failures[0].Class).To(Equal("missing"))
+		})
+
+		It("should report one shared failure for several tags and print JSON on failure", func() {
+			root := PrepareTempOCI(ArtifactRepo)
+			ORAS("tag", Flags.Layout, LayoutRef(root, foobar.Tag), "v2").Exec()
+			Expect(os.Remove(blobFile(root, foobar.BarBlobDigest))).To(Succeed())
+			out := ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag)+",v2", "--format", "json").ExpectFailure().
+				MatchErrKeyWords("Error:", "check failed: 1 of 4 nodes did not pass").Exec().Out.Contents()
+			var result checkJSON
+			Expect(json.Unmarshal(out, &result)).To(Succeed())
+			Expect(result.OK).To(BeFalse())
+			Expect(result.Complete).To(BeTrue())
+			Expect(result.Artifacts).To(HaveLen(1))
+			Expect(result.Artifacts[0].Tags).To(Equal([]string{foobar.Tag, "v2"}))
+			Expect(result.Artifacts[0].OK).To(BeFalse())
+			Expect(result.Artifacts[0].Failures).To(HaveLen(1))
+			Expect(result.Artifacts[0].Failures[0].Class).To(Equal("missing"))
+			Expect(result.Artifacts[0].Failures[0].Digest).To(Equal(foobar.BarBlobDigest))
+		})
+
+		It("should reject a digest combined with other tags", func() {
+			root := PrepareTempOCI(ArtifactRepo)
+			ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag)+",@"+foobar.Digest).ExpectFailure().
+				MatchErrKeyWords("Error:", "a digest cannot be given in a list of references").Exec()
 		})
 
 		It("should verify an artifact by digest", func() {
