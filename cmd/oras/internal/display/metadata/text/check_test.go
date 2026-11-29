@@ -1,0 +1,74 @@
+/*
+Copyright The ORAS Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package text
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/output"
+)
+
+func TestCheckHandler_Render(t *testing.T) {
+	result := model.NewCheckResult()
+	result.Verified = 2
+	result.Skipped = 1
+	result.Failures = []model.CheckFinding{{Class: model.CheckClassCorrupt, Message: "mismatched digest", MediaType: "application/vnd.test", Digest: "sha256:aa"}}
+	result.Warnings = []model.CheckFinding{{Class: model.CheckClassMissing, Message: "not found", Digest: "sha256:bb"}}
+	unreferenced := 2
+	layout := &model.CheckedLayout{
+		Path:         "layout",
+		CheckResult:  result,
+		Problems:     []model.CheckFinding{{Class: model.CheckClassInvalid, Message: "bad file", Path: "oci-layout"}},
+		Leftovers:    []model.CheckLeftover{{Path: "blobs/sha256/x.tmp", Modified: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}},
+		Unreferenced: &unreferenced,
+	}
+	buf := &bytes.Buffer{}
+	handler := NewCheckHandler(output.NewPrinter(buf, buf))
+	if err := handler.OnChecked(&model.Check{Complete: true, Artifacts: []model.CheckedArtifact{}, Layout: layout}); err != nil {
+		t.Fatalf("OnChecked() error = %v", err)
+	}
+	if err := handler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	want := "Checked 3 nodes: 2 verified, 1 failed\n" +
+		"Corrupt: application/vnd.test sha256:aa: mismatched digest\n" +
+		"Layout problems: 1\n" +
+		"Invalid: oci-layout: bad file\n" +
+		"Warning: the subject sha256:bb is not in the target, which the OCI image spec allows\n" +
+		"Not checked: 1 foreign layers, which are not stored in the target\n" +
+		"Note: blobs/sha256/x.tmp is a leftover from an interrupted write (modified 2026-01-02T03:04:05Z)\n" +
+		"Note: 2 unreferenced blobs are not reachable from any tag (reliable only when nothing is writing to the layout)\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Render() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestCheckHandler_Render_incomplete(t *testing.T) {
+	buf := &bytes.Buffer{}
+	handler := NewCheckHandler(output.NewPrinter(buf, buf))
+	if err := handler.OnChecked(&model.Check{Artifacts: []model.CheckedArtifact{{CheckResult: model.NewCheckResult()}}}); err != nil {
+		t.Fatalf("OnChecked() error = %v", err)
+	}
+	if err := handler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("an incomplete check printed %q, want nothing", buf.String())
+	}
+}

@@ -690,3 +690,30 @@ func TestNewManifestIndexUpdateHandler_outputModes(t *testing.T) {
 		})
 	}
 }
+
+func TestNewCheckHandler(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	tests := []struct {
+		name     string
+		format   option.Format
+		wantType reflect.Type
+	}{
+		{"text", option.Format{Type: option.FormatTypeText.Name}, reflect.TypeOf(text.NewCheckHandler(printer))},
+		{"json", option.Format{Type: option.FormatTypeJSON.Name}, reflect.TypeOf(json.NewCheckHandler(printer))},
+		{"template", option.Format{Type: option.FormatTypeGoTemplate.Name}, reflect.TypeOf(template.NewCheckHandler(printer, ""))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler, err := NewCheckHandler(printer, tt.format)
+			if err != nil {
+				t.Fatalf("NewCheckHandler() error = %v", err)
+			}
+			if got := reflect.TypeOf(handler); got != tt.wantType {
+				t.Errorf("NewCheckHandler() = %v, want %v", got, tt.wantType)
+			}
+		})
+	}
+	if handler, err := NewCheckHandler(printer, option.Format{Type: "unsupported"}); err == nil || handler != nil {
+		t.Errorf("NewCheckHandler(unsupported) = %v, %v, want an error and no handler", handler, err)
+	}
+}

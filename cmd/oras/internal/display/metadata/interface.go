@@ -19,6 +19,7 @@ import (
 	"time"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/option"
 )
 
@@ -168,4 +169,12 @@ type RepoListHandler interface {
 
 	// OnRepositoryListed is called for each repository that is listed.
 	OnRepositoryListed(repo string) error
+}
+
+// CheckHandler handles metadata output for check command.
+type CheckHandler interface {
+	Renderer
+
+	// OnChecked is called with the result when the check ends, finished or not.
+	OnChecked(result *model.Check) error
 }
