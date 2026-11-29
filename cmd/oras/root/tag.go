@@ -97,7 +97,6 @@ Example - Tag the manifest 'v1.0.1' to 'v1.0.2' in an OCI image layout folder 'l
 		},
 	}
 
-	opts.Concurrency.Concurrency = 5
 	option.ApplyFlags(&opts, cmd.Flags())
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)

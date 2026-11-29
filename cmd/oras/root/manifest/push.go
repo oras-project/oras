@@ -116,7 +116,6 @@ Example - Push a manifest to an OCI image layout folder 'layout-dir' and tag wit
 		},
 	}
 
-	opts.Concurrency.Concurrency = 5
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", "", "media type of manifest")
