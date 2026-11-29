@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -168,6 +169,16 @@ var _ = Describe("ORAS beginners:", func() {
 			ORAS("push", subjectRef, "--config", foobar.FileConfigName, Flags.ImageSpec, imageSpecFlag).
 				ExpectFailure().
 				MatchErrKeyWords("missing artifact type for OCI image-spec v1.1 artifacts").
+				Exec()
+		})
+
+		It("should fail to push from stdin when --password-stdin is used", func() {
+			repo := pushTestRepo("stdin-password-conflict")
+			ref := RegistryRef(ZOTHost, repo, foobar.Tag)
+			ORAS("push", ref, "--password-stdin", "--stdin-name", "data.txt", "-").
+				WithInput(strings.NewReader("hello")).
+				ExpectFailure().
+				MatchErrKeyWords("Error: `-` read file from input and `--password-stdin` read password from input cannot be both used").
 				Exec()
 		})
 	})
@@ -791,6 +802,33 @@ var _ = Describe("OCI image layout users:", func() {
 			Expect(json.Unmarshal(fetched, &manifest)).ShouldNot(HaveOccurred())
 			Expect(manifest.Layers[0].Annotations["org.opencontainers.image.title"]).To(Equal("foobar/baz"))
 		})
+
+		It("should push from stdin and pull back", func() {
+			layoutDir := GinkgoT().TempDir()
+			ref := LayoutRef(layoutDir, tag)
+			content := "hello oci layout from stdin\n"
+
+			ORAS("push", Flags.Layout, ref, "-", "--stdin-name", "stream.txt", "--stdin-media-type", "text/plain").
+				WithInput(strings.NewReader(content)).
+				Exec()
+
+			fetched := ORAS("manifest", "fetch", ref, Flags.Layout).Exec().Out.Contents()
+			var manifest ocispec.Manifest
+			Expect(json.Unmarshal(fetched, &manifest)).ShouldNot(HaveOccurred())
+			Expect(manifest.Layers).To(HaveLen(1))
+			Expect(manifest.Layers[0].MediaType).To(Equal("text/plain"))
+			Expect(manifest.Layers[0].Digest).To(Equal(digest.FromString(content)))
+			Expect(manifest.Layers[0].Size).To(Equal(int64(len(content))))
+			Expect(manifest.Layers[0].Annotations[ocispec.AnnotationTitle]).To(Equal("stream.txt"))
+
+			dstDir := GinkgoT().TempDir()
+			ORAS("pull", Flags.Layout, ref).
+				WithWorkDir(dstDir).
+				Exec()
+			got, err := os.ReadFile(filepath.Join(dstDir, "stream.txt"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(got)).To(Equal(content))
+		})
 	})
 })
 
@@ -913,6 +951,124 @@ var _ = Describe("Remote registry users:", func() {
 			info, err := os.Stat(filepath.Join(dstDir, "sub", "empty"))
 			Expect(err).NotTo(HaveOccurred(), "expected empty directory to be restored")
 			Expect(info.IsDir()).To(BeTrue())
+		})
+	})
+
+	When("pushing from stdin", func() {
+		tag := "stdin-e2e"
+
+		It("should push from stdin and pull back with matching content", func() {
+			repo := pushTestRepo("stdin-roundtrip")
+			ref := RegistryRef(ZOTHost, repo, tag)
+			content := "streamed payload from stdin\n"
+
+			ORAS("push", ref, "-", "--stdin-name", "stream.txt", "--stdin-media-type", "text/plain").
+				WithInput(strings.NewReader(content)).
+				Exec()
+
+			fetched := ORAS("manifest", "fetch", ref).Exec().Out.Contents()
+			var manifest ocispec.Manifest
+			Expect(json.Unmarshal(fetched, &manifest)).ShouldNot(HaveOccurred())
+			Expect(manifest.Layers).To(HaveLen(1))
+			Expect(manifest.Layers[0].MediaType).To(Equal("text/plain"))
+			Expect(manifest.Layers[0].Digest).To(Equal(digest.FromString(content)))
+			Expect(manifest.Layers[0].Size).To(Equal(int64(len(content))))
+			Expect(manifest.Layers[0].Annotations[ocispec.AnnotationTitle]).To(Equal("stream.txt"))
+
+			dstDir := GinkgoT().TempDir()
+			ORAS("pull", ref).
+				WithWorkDir(dstDir).
+				Exec()
+			got, err := os.ReadFile(filepath.Join(dstDir, "stream.txt"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(got)).To(Equal(content))
+		})
+
+		It("should push stdin alongside regular files", func() {
+			repo := pushTestRepo("stdin-plus-files")
+			ref := RegistryRef(ZOTHost, repo, tag)
+			tempDir := PrepareTempFiles()
+			stdinContent := `{"source":"stdin"}`
+
+			ORAS("push", ref, foobar.FileBarName, "-", "--stdin-name", "piped.json", "--stdin-media-type", "application/json").
+				WithWorkDir(tempDir).
+				WithInput(strings.NewReader(stdinContent)).
+				Exec()
+
+			fetched := ORAS("manifest", "fetch", ref).Exec().Out.Contents()
+			var manifest ocispec.Manifest
+			Expect(json.Unmarshal(fetched, &manifest)).ShouldNot(HaveOccurred())
+			Expect(manifest.Layers).To(HaveLen(2))
+			Expect(manifest.Layers[0]).To(Equal(foobar.BlobBarDescriptor("application/vnd.oci.image.layer.v1.tar")))
+			Expect(manifest.Layers[1].MediaType).To(Equal("application/json"))
+			Expect(manifest.Layers[1].Digest).To(Equal(digest.FromString(stdinContent)))
+			Expect(manifest.Layers[1].Annotations[ocispec.AnnotationTitle]).To(Equal("piped.json"))
+
+			dstDir := GinkgoT().TempDir()
+			ORAS("pull", ref).
+				WithWorkDir(dstDir).
+				Exec()
+			barBytes, err := os.ReadFile(filepath.Join(dstDir, foobar.FileBarName))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(barBytes)).To(Equal("bar"))
+			pipedBytes, err := os.ReadFile(filepath.Join(dstDir, "piped.json"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(pipedBytes)).To(Equal(stdinContent))
+		})
+
+		It("should push empty stdin as a 0-byte layer", func() {
+			repo := pushTestRepo("stdin-empty")
+			ref := RegistryRef(ZOTHost, repo, tag)
+
+			ORAS("push", ref, "-", "--stdin-name", "empty.bin").
+				WithInput(strings.NewReader("")).
+				Exec()
+
+			fetched := ORAS("manifest", "fetch", ref).Exec().Out.Contents()
+			var manifest ocispec.Manifest
+			Expect(json.Unmarshal(fetched, &manifest)).ShouldNot(HaveOccurred())
+			Expect(manifest.Layers).To(HaveLen(1))
+			Expect(manifest.Layers[0].Size).To(Equal(int64(0)))
+			Expect(manifest.Layers[0].Digest).To(Equal(digest.FromBytes(nil)))
+			Expect(manifest.Layers[0].Annotations[ocispec.AnnotationTitle]).To(Equal("empty.bin"))
+
+			dstDir := GinkgoT().TempDir()
+			ORAS("pull", ref).
+				WithWorkDir(dstDir).
+				Exec()
+			got, err := os.ReadFile(filepath.Join(dstDir, "empty.bin"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeEmpty())
+		})
+
+		It("should succeed when the stdin layer already exists in the registry", func() {
+			repo := pushTestRepo("stdin-already-exists")
+			ref1 := RegistryRef(ZOTHost, repo, "v1")
+			ref2 := RegistryRef(ZOTHost, repo, "v2")
+			content := "shared stdin layer content\n"
+
+			ORAS("push", ref1, "-", "--stdin-name", "shared.txt").
+				WithInput(strings.NewReader(content)).
+				Exec()
+
+			ORAS("push", ref2, "-", "--stdin-name", "shared.txt").
+				WithInput(strings.NewReader(content)).
+				Exec()
+
+			fetched := ORAS("manifest", "fetch", ref2).Exec().Out.Contents()
+			var manifest ocispec.Manifest
+			Expect(json.Unmarshal(fetched, &manifest)).ShouldNot(HaveOccurred())
+			Expect(manifest.Layers).To(HaveLen(1))
+			Expect(manifest.Layers[0].Digest).To(Equal(digest.FromString(content)))
+			Expect(manifest.Layers[0].Annotations[ocispec.AnnotationTitle]).To(Equal("shared.txt"))
+
+			dstDir := GinkgoT().TempDir()
+			ORAS("pull", ref2).
+				WithWorkDir(dstDir).
+				Exec()
+			got, err := os.ReadFile(filepath.Join(dstDir, "shared.txt"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(got)).To(Equal(content))
 		})
 	})
 })

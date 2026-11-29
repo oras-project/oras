@@ -260,6 +260,25 @@ Example - Push content streamed from stdin alongside local files:
 				if !opts.PathValidationDisabled && filepath.IsAbs(opts.stdinName) {
 					return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
 				}
+				for _, ref := range opts.FileRefs {
+					if ref == "-" {
+						continue
+					}
+					filename, _, err := fileref.Parse(ref, "")
+					if err != nil {
+						return err
+					}
+					name := filepath.Clean(filename)
+					if !filepath.IsAbs(name) {
+						name = filepath.ToSlash(name)
+					}
+					if title, ok := opts.Annotations[filename][ocispec.AnnotationTitle]; ok {
+						name = title
+					}
+					if name == opts.stdinName {
+						return fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref)
+					}
+				}
 				if opts.stdinMediaType != "" {
 					if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
 						return fmt.Errorf("invalid --stdin-media-type: %w", err)

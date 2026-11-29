@@ -1613,6 +1613,16 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 			args:    []string{"--stdin-name", filepath.Join(t.TempDir(), "abs.txt"), "localhost:5000/test:v1", "-"},
 			wantErr: "absolute file paths are insecure",
 		},
+		{
+			name:    "stdin name duplicates file name",
+			args:    []string{"--stdin-name", "hi.txt", "localhost:5000/test:v1", "hi.txt", "-"},
+			wantErr: `stdin name "hi.txt" duplicates the name of file "hi.txt"`,
+		},
+		{
+			name:    "stdin name duplicates file name with media type",
+			args:    []string{"--stdin-name", "sub/hi.txt", "localhost:5000/test:v1", "./sub/hi.txt:text/plain", "-"},
+			wantErr: `stdin name "sub/hi.txt" duplicates the name of file "./sub/hi.txt:text/plain"`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1625,6 +1635,23 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 				t.Fatalf("error %q does not contain %q", err.Error(), tt.wantErr)
 			}
 		})
+	}
+}
+
+func Test_pushCmd_stdin_duplicateAnnotationTitle(t *testing.T) {
+	tempDir := t.TempDir()
+	annoFile := filepath.Join(tempDir, "annotations.json")
+	if err := os.WriteFile(annoFile, []byte(`{"other.txt":{"org.opencontainers.image.title":"dup.txt"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runPushCmdWithStdin(t, strings.NewReader("data"),
+		"--stdin-name", "dup.txt",
+		"--annotation-file", annoFile,
+		"localhost:5000/test:v1", "other.txt", "-",
+	)
+	if err == nil || !strings.Contains(err.Error(), `stdin name "dup.txt" duplicates the name of file "other.txt"`) {
+		t.Fatalf("got error %v, want duplicate stdin name error", err)
 	}
 }
 
