@@ -339,9 +339,13 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, re
 	if concurrency <= 0 {
 		concurrency = defaultCheckConcurrency
 	}
-	fetcher, err := newCheckProgress(src, out.tty)
-	if err != nil {
-		return err
+	var fetcher *track.Fetcher
+	if out.tty != nil {
+		var err error
+		fetcher, err = newCheckProgress(src, out.tty)
+		if err != nil {
+			return err
+		}
 	}
 	defer func() {
 		if fetcher != nil {
@@ -683,9 +687,6 @@ func (s *checkSession) stopProgress() {
 }
 
 func newCheckProgress(base content.ReadOnlyStorage, tty *os.File) (*track.Fetcher, error) {
-	if tty == nil {
-		return nil, nil
-	}
 	return track.NewFetcher(base, map[progress.State]string{
 		progress.StateInitialized:  status.CheckPromptChecking,
 		progress.StateTransmitting: status.CheckPromptChecking,
