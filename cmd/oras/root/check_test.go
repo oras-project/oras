@@ -1972,10 +1972,10 @@ func Test_checkCmd_format(t *testing.T) {
 
 	t.Run("with --platform the tag names the index and the digest names the platform's manifest", func(t *testing.T) {
 		pb := newLayoutBuilder(t)
-		amd, _ := pb.image(nil, pb.blob(testLayerType, []byte("amd64 layer")))
+		win, _ := pb.image(nil, pb.blob(testLayerType, []byte("windows layer")))
 		arm, _ := pb.image(nil, pb.blob(testLayerType, []byte("arm64 layer")))
 		idx := pb.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: []ocispec.Descriptor{
-			withPlatform(amd, "linux", "amd64"), withPlatform(arm, "linux", "arm64")}})
+			withPlatform(win, "windows", "amd64"), withPlatform(arm, "linux", "arm64")}})
 		pb.tag(idx, "v1")
 		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--platform", "linux/arm64", "--oci-layout", pb.dir+":v1")
 		if err != nil {
