@@ -51,7 +51,7 @@ An OCI image layout directory or `.tar` archive containing the images, artifacts
 
 **Common flags:**
 
-* `--concurrency <int>`: Number of parallel fetch operations. Default: `3`.
+* `--concurrency <int>`: Number of parallel fetch operations. Default: `8`.
 * `--distribution-spec <string>`: [Preview] set OCI distribution spec version and API option for the registry. Options: v1.1-referrers-tag, v1.1-referrers-api.
 * `--plain-http`: Allow insecure connections to registry without SSL check.
 * `--insecure`: Allow connections to registries without valid TLS certificates.

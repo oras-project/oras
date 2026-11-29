@@ -22,7 +22,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const defaultConcurrency = 3
+const defaultConcurrency = 8
 
 // Concurrency option struct.
 type Concurrency struct {

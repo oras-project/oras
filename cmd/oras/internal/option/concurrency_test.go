@@ -77,8 +77,8 @@ func TestConcurrency_ApplyFlags(t *testing.T) {
 		if err := option.Parse(cmd, &opts); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if opts.Concurrency.Concurrency != 3 {
-			t.Fatalf("got concurrency %d, want 3", opts.Concurrency.Concurrency)
+		if opts.Concurrency.Concurrency != 8 {
+			t.Fatalf("got concurrency %d, want 8", opts.Concurrency.Concurrency)
 		}
 	})
 
