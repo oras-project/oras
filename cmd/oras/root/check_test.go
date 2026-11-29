@@ -42,6 +42,9 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/spf13/cobra"
+	metajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
@@ -197,15 +200,20 @@ func runWholeLayoutCheck(t *testing.T, layoutPath string) (string, error) {
 	var out bytes.Buffer
 	printer := output.NewPrinter(&out, &out)
 	printer.Verbose = true
-	err := doCheckWholeLayout(context.Background(), layoutPath, 0, printer)
+	err := doCheckWholeLayout(context.Background(), layoutPath, 0, textCheckOutput(printer))
 	return out.String(), err
+}
+
+// textCheckOutput prints node status lines and the text summary to printer.
+func textCheckOutput(printer *output.Printer) checkOutput {
+	return checkOutput{status: printer.PrintStatus, handler: text.NewCheckHandler(printer)}
 }
 
 func runCheckOn(ctx context.Context, src oras.ReadOnlyTarget, ref string, isLayout bool, platform *ocispec.Platform) (string, error) {
 	var out bytes.Buffer
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = platform
-	err := doCheck(ctx, src, ref, resolveOpts, isLayout, 0, output.NewPrinter(&out, &out))
+	err := doCheck(ctx, src, "example", ref, resolveOpts, isLayout, 0, textCheckOutput(output.NewPrinter(&out, &out)))
 	return out.String(), err
 }
 
@@ -1105,7 +1113,7 @@ func Test_check_manyBlobs(t *testing.T) {
 	want := fmt.Sprintf("Checked 302 nodes: %d verified, %d failed", 302-missing-corrupt, missing+corrupt)
 	for _, concurrency := range []int{-5, 0, 1, 3, 64} {
 		var out bytes.Buffer
-		err := doCheck(context.Background(), layout, "v1", oras.DefaultResolveOptions, true, concurrency, output.NewPrinter(&out, &out))
+		err := doCheck(context.Background(), layout, "example", "v1", oras.DefaultResolveOptions, true, concurrency, textCheckOutput(output.NewPrinter(&out, &out)))
 		if err == nil {
 			t.Fatalf("concurrency %d: the check passed", concurrency)
 		}
@@ -1635,7 +1643,7 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		var out bytes.Buffer
-		err := doCheckWholeLayout(ctx, b.dir, 1, output.NewPrinter(&out, &out))
+		err := doCheckWholeLayout(ctx, b.dir, 1, textCheckOutput(output.NewPrinter(&out, &out)))
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want context.Canceled", err)
 		}
@@ -1811,14 +1819,14 @@ func Test_checkWholeLayout_verifiedSetSkipsRereadingLayers(t *testing.T) {
 		fetches:         map[digest.Digest]*atomic.Int32{layer.Digest: &layerReads},
 	}
 
-	// Pre-seed VerifiedSet with the real on-disk size, as doCheckLayoutDir does.
+	// Pre-seed VerifiedSet with the real on-disk size, as checkLayoutDir does.
 	verifiedSet := oras.NewVerifiedSet()
 	verifiedSet.Add(ocispec.Descriptor{Digest: layer.Digest, Size: layer.Size})
 
 	var out bytes.Buffer
 	c := &checker{
 		isLayout:  true,
-		printer:   output.NewPrinter(&out, &out),
+		out:       textCheckOutput(output.NewPrinter(&out, &out)),
 		bySubject: make(map[digest.Digest]bool),
 		byOther:   make(map[digest.Digest]bool),
 		foreign:   make(map[digest.Digest]bool),
@@ -1866,4 +1874,176 @@ func Test_blobPathDigest(t *testing.T) {
 			t.Errorf("blobPathDigest(%q) = (%q, %v), want (%q, %v)", tt.path, got, ok, tt.want, tt.wantOK)
 		}
 	}
+}
+
+// runCheckCmdSplit runs the check command and keeps standard output apart from
+// standard error.
+func runCheckCmdSplit(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	root := &cobra.Command{Use: "oras", SilenceUsage: true}
+	root.AddCommand(checkCmd())
+	var out, errOut bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(append([]string{"check"}, args...))
+	err = root.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// decodeCheck parses the JSON result, failing on anything else in stdout.
+func decodeCheck(t *testing.T, stdout string) model.Check {
+	t.Helper()
+	var result model.Check
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&result); err != nil {
+		t.Fatalf("stdout is not one JSON result: %v\n%s", err, stdout)
+	}
+	if dec.More() {
+		t.Fatalf("stdout has more than one JSON value: %s", stdout)
+	}
+	return result
+}
+
+func Test_checkCmd_format(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("format layer")))
+	b.tag(manifest, "v1")
+	bad := newLayoutBuilder(t)
+	badLayer := bad.blob(testLayerType, []byte("bad layer"))
+	badManifest, _ := bad.image(nil, badLayer)
+	bad.tag(badManifest, "v1")
+	os.Remove(bad.blobPath(badLayer))
+
+	t.Run("json for an intact artifact", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+":v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := decodeCheck(t, stdout)
+		if !got.OK || !got.Complete || got.Layout != nil || len(got.Artifacts) != 1 {
+			t.Fatalf("result = %+v, want one passing artifact", got)
+		}
+		a := got.Artifacts[0]
+		if a.Reference != b.dir+"@"+manifest.Digest.String() || a.Digest != manifest.Digest.String() || a.MediaType != manifest.MediaType || a.Size != manifest.Size {
+			t.Errorf("artifact = %+v, want the v1 manifest %v", a, manifest.Digest)
+		}
+		if !a.OK || a.Verified != 3 || a.Skipped != 0 || len(a.Tags) != 1 || a.Tags[0] != "v1" {
+			t.Errorf("artifact = %+v, want 3 verified nodes under tag v1", a)
+		}
+		for _, list := range []string{`"failures": []`, `"warnings": []`} {
+			if !strings.Contains(stdout, list) {
+				t.Errorf("stdout has no %s: an empty list must not be null", list)
+			}
+		}
+	})
+
+	t.Run("json for a failing artifact keeps the error out of stdout", func(t *testing.T) {
+		stdout, stderr, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", bad.dir+":v1")
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 3 nodes did not pass") {
+			t.Fatalf("err = %v, want the check to fail", err)
+		}
+		if !strings.Contains(stderr, "check failed") {
+			t.Errorf("stderr = %q, want the error", stderr)
+		}
+		got := decodeCheck(t, stdout)
+		if got.OK || !got.Complete || len(got.Artifacts) != 1 {
+			t.Fatalf("result = %+v, want one failing artifact", got)
+		}
+		failures := got.Artifacts[0].Failures
+		if got.Artifacts[0].OK || len(failures) != 1 {
+			t.Fatalf("failures = %+v, want one", failures)
+		}
+		want := model.CheckFinding{Class: model.CheckClassMissing, Message: failures[0].Message, MediaType: testLayerType, Digest: badLayer.Digest.String(), Size: badLayer.Size}
+		if failures[0] != want || want.Message == "" {
+			t.Errorf("failure = %+v, want %+v with a message", failures[0], want)
+		}
+	})
+
+	t.Run("a digest reference has no tags", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+"@"+manifest.Digest.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeCheck(t, stdout); len(got.Artifacts) != 1 || got.Artifacts[0].Tags == nil || len(got.Artifacts[0].Tags) != 0 {
+			t.Errorf("artifacts = %+v, want one with an empty tag list", got.Artifacts)
+		}
+	})
+
+	t.Run("go-template", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "go-template", "--template", "{{.ok}} {{(index .artifacts 0).verified}}", "--oci-layout", b.dir+":v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stdout != "true 3" {
+			t.Errorf("stdout = %q, want %q", stdout, "true 3")
+		}
+	})
+
+	t.Run("json for a whole layout directory", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout-path", bad.dir)
+		if err == nil {
+			t.Fatal("the check passed, want it to fail")
+		}
+		got := decodeCheck(t, stdout)
+		if got.OK || !got.Complete || len(got.Artifacts) != 0 || got.Layout == nil {
+			t.Fatalf("result = %+v, want a failing layout and no artifact", got)
+		}
+		l := got.Layout
+		if l.Path != bad.dir || l.OK || len(l.Failures) != 1 || l.Failures[0].Digest != badLayer.Digest.String() {
+			t.Errorf("layout = %+v, want the missing layer", l)
+		}
+		if l.Unreferenced == nil || *l.Unreferenced != 0 || l.Problems == nil || l.Leftovers == nil {
+			t.Errorf("layout = %+v, want 0 unreferenced blobs and empty lists", l)
+		}
+	})
+
+	t.Run("json for a tar archive does not count unreferenced blobs", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.tarball())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := decodeCheck(t, stdout)
+		if !got.OK || got.Layout == nil || got.Layout.Unreferenced != nil || !strings.Contains(stdout, `"unreferenced": null`) {
+			t.Errorf("result = %+v, want a passing layout with unreferenced null", got)
+		}
+	})
+}
+
+func Test_check_formatCancellation(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+
+	t.Run("an artifact", func(t *testing.T) {
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var out bytes.Buffer
+		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, "example", "v1", oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		got := decodeCheck(t, out.String())
+		if got.OK || got.Complete || len(got.Artifacts) != 1 || got.Artifacts[0].OK {
+			t.Errorf("result = %+v, want an incomplete result that is not ok", got)
+		}
+	})
+
+	t.Run("a whole layout", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var out bytes.Buffer
+		err := doCheckWholeLayout(ctx, b.dir, 1, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		if !errors.Is(err, context.Canceled) || strings.Count(err.Error(), "check stopped before it finished") != 1 {
+			t.Fatalf("err = %v, want one stopped check that wraps context.Canceled", err)
+		}
+		got := decodeCheck(t, out.String())
+		if got.OK || got.Complete || got.Layout == nil || got.Layout.OK {
+			t.Errorf("result = %+v, want an incomplete layout result that is not ok", got)
+		}
+	})
 }
