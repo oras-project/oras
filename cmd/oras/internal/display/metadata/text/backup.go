@@ -26,20 +26,28 @@ import (
 
 // BackupHandler handles text metadata output for backup events.
 type BackupHandler struct {
-	printer *output.Printer
-	repo    string
+	printer   *output.Printer
+	repo      string // the repository, when backing up one
+	repoCount int
 }
 
-// NewBackupHandler returns a new handler for backup events.
-func NewBackupHandler(repo string, printer *output.Printer) metadata.BackupHandler {
-	return &BackupHandler{
-		repo:    repo,
-		printer: printer,
+// NewBackupHandler returns a new handler for backing up the repositories.
+func NewBackupHandler(repos []string, printer *output.Printer) metadata.BackupHandler {
+	bh := &BackupHandler{
+		printer:   printer,
+		repoCount: len(repos),
 	}
+	if len(repos) == 1 {
+		bh.repo = repos[0]
+	}
+	return bh
 }
 
 // OnBackupCompleted implements metadata.BackupHandler.
 func (bh *BackupHandler) OnBackupCompleted(tagsCount int, path string, duration time.Duration) error {
+	if bh.repoCount > 1 {
+		return bh.printer.Printf("Successfully backed up %d tag(s) from %d repository(ies) to %q in %s.\n", tagsCount, bh.repoCount, path, humanize.FormatDuration(duration))
+	}
 	return bh.printer.Printf("Successfully backed up %d tag(s) from %q to %q in %s.\n", tagsCount, bh.repo, path, humanize.FormatDuration(duration))
 }
 
@@ -59,8 +67,12 @@ func (bh *BackupHandler) OnArtifactPulled(tag string, referrerCount int) error {
 	return bh.printer.Printf("Pulled tag %s with %d referrer(s)\n", tag, referrerCount)
 }
 
-// OnTagsFound implements metadata.BackupHandler.
+// OnTagsFound implements metadata.BackupHandler. When backing up several
+// repositories, tags are full references and are listed by repository.
 func (bh *BackupHandler) OnTagsFound(tags []string) error {
+	if bh.repoCount > 1 {
+		return bh.onTagsFoundInRepositories(tags)
+	}
 	if len(tags) == 0 {
 		return bh.printer.Printf("No tags found in %s\n", bh.repo)
 	}
@@ -74,6 +86,32 @@ func (bh *BackupHandler) OnTagsFound(tags []string) error {
 	}
 	for _, tag := range tags {
 		if err := bh.printer.Println(tag); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// onTagsFoundInRepositories lists the tags of the full references refs by
+// repository.
+func (bh *BackupHandler) onTagsFoundInRepositories(refs []string) error {
+	var repos []string
+	tagsByRepo := make(map[string][]string)
+	for _, ref := range refs {
+		repo, tag := ref, ""
+		if i := strings.LastIndex(ref, ":"); i >= 0 {
+			repo, tag = ref[:i], ref[i+1:]
+		}
+		if _, ok := tagsByRepo[repo]; !ok {
+			repos = append(repos, repo)
+		}
+		tagsByRepo[repo] = append(tagsByRepo[repo], tag)
+	}
+	if err := bh.printer.Printf("Found %d repository(ies) with %d tag(s):\n", len(repos), len(refs)); err != nil {
+		return err
+	}
+	for _, repo := range repos {
+		if err := bh.printer.Printf("  - %s: %s\n", repo, strings.Join(tagsByRepo[repo], ", ")); err != nil {
 			return err
 		}
 	}

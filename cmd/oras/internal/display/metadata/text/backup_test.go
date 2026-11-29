@@ -53,7 +53,7 @@ func TestBackupHandler_OnTarExported(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler("any", printer)
+			bh := NewBackupHandler([]string{"any"}, printer)
 			if err := bh.OnTarExported(path, tt.size); (err != nil) != tt.wantErr {
 				t.Errorf("OnTarExported() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -85,7 +85,7 @@ func TestBackupHandler_OnTarExporting(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler("any", printer)
+			bh := NewBackupHandler([]string{"any"}, printer)
 			if err := bh.OnTarExporting(path); (err != nil) != tt.wantErr {
 				t.Errorf("OnTarExporting() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -118,7 +118,7 @@ func TestBackupHandler_OnArtifactPulled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler("any", printer)
+			bh := NewBackupHandler([]string{"any"}, printer)
 			if err := bh.OnArtifactPulled(tag, referrerCount); (err != nil) != tt.wantErr {
 				t.Errorf("OnArtifactPulled() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -185,7 +185,7 @@ func TestBackupHandler_OnTagsFound(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler(repo, printer)
+			bh := NewBackupHandler([]string{repo}, printer)
 			if err := bh.OnTagsFound(tt.tags); (err != nil) != tt.wantErr {
 				t.Fatalf("OnTagsFound() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -240,7 +240,7 @@ func TestBackupHandler_OnBackupCompleted(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler(repo, printer)
+			bh := NewBackupHandler([]string{repo}, printer)
 			if err := bh.OnBackupCompleted(tagsCount, path, duration); (err != nil) != tt.wantErr {
 				t.Errorf("OnBackupCompleted() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -265,4 +265,25 @@ func (w *failAfterWriter) Write(p []byte) (int, error) {
 	}
 	w.writes++
 	return len(p), nil
+}
+
+func TestBackupHandler_multipleRepositories(t *testing.T) {
+	repos := []string{"localhost:5000/a", "localhost:5000/b"}
+
+	out := &bytes.Buffer{}
+	bh := NewBackupHandler(repos, output.NewPrinter(out, os.Stderr))
+	if err := bh.OnTagsFound([]string{"localhost:5000/a:v1", "localhost:5000/b:v1", "localhost:5000/a:v2"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "Found 2 repository(ies) with 3 tag(s):\n  - localhost:5000/a: v1, v2\n  - localhost:5000/b: v1\n"; got != want {
+		t.Errorf("OnTagsFound() got = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := bh.OnBackupCompleted(3, "bases.tar", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), fmt.Sprintf("Successfully backed up 3 tag(s) from 2 repository(ies) to %q in 1s.\n", "bases.tar"); got != want {
+		t.Errorf("OnBackupCompleted() got = %q, want %q", got, want)
+	}
 }
