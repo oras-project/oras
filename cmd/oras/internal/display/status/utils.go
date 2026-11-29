@@ -63,6 +63,13 @@ const (
 	restorePromptSkipped = "Skipped  "
 )
 
+// Prompts for check events. The active and done prompts are the same width.
+const (
+	CheckPromptChecking = "Checking"
+	CheckPromptChecked  = "Checked  "
+	CheckPromptSkipped  = "Skipped  "
+)
+
 // Prompts for index events.
 const (
 	IndexPromptFetching = "Fetching "
