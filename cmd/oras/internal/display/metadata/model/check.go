@@ -57,8 +57,10 @@ type CheckResult struct {
 type CheckedArtifact struct {
 	// Reference is the digest reference of the manifest that was checked.
 	Reference string `json:"reference"`
-	// Tags lists the tag the check was asked for, if any. With --platform that
-	// tag names the index, while Digest is the manifest picked for the platform.
+	// Tags lists the tags the check was asked for, in the order given. Tags that
+	// resolve to the same manifest are listed together. With --platform a tag
+	// names what was requested, while Digest is the manifest picked for the
+	// platform. Tags is empty when the artifact was requested by digest.
 	Tags      []string `json:"tags"`
 	MediaType string   `json:"mediaType"`
 	Digest    string   `json:"digest"`

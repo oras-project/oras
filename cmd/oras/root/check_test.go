@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -213,7 +214,7 @@ func runCheckOn(ctx context.Context, src oras.ReadOnlyTarget, ref string, isLayo
 	var out bytes.Buffer
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = platform
-	err := doCheck(ctx, src, "example", ref, resolveOpts, isLayout, 0, textCheckOutput(output.NewPrinter(&out, &out)))
+	err := doCheck(ctx, src, "example", []string{ref}, resolveOpts, isLayout, 0, textCheckOutput(output.NewPrinter(&out, &out)))
 	return out.String(), err
 }
 
@@ -1113,7 +1114,7 @@ func Test_check_manyBlobs(t *testing.T) {
 	want := fmt.Sprintf("Checked 302 nodes: %d verified, %d failed", 302-missing-corrupt, missing+corrupt)
 	for _, concurrency := range []int{-5, 0, 1, 3, 64} {
 		var out bytes.Buffer
-		err := doCheck(context.Background(), layout, "example", "v1", oras.DefaultResolveOptions, true, concurrency, textCheckOutput(output.NewPrinter(&out, &out)))
+		err := doCheck(context.Background(), layout, "example", []string{"v1"}, oras.DefaultResolveOptions, true, concurrency, textCheckOutput(output.NewPrinter(&out, &out)))
 		if err == nil {
 			t.Fatalf("concurrency %d: the check passed", concurrency)
 		}
@@ -1277,7 +1278,7 @@ func Test_checkCmd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"[Experimental]", "does not detect", "Every byte", "--concurrency", "--platform", "--oci-layout"} {
+		for _, want := range []string{"[Experimental]", "does not detect", "Every byte", "--concurrency", "--platform", "--oci-layout", "v1,v2,v3", "--oci-layout-path is one reference"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("help text is missing %q", want)
 			}
@@ -2044,7 +2045,7 @@ func Test_check_formatCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var out bytes.Buffer
-		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, "example", "v1", oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, "example", []string{"v1"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
@@ -2065,6 +2066,393 @@ func Test_check_formatCancellation(t *testing.T) {
 		got := decodeCheck(t, out.String())
 		if got.OK || got.Complete || got.Layout == nil || got.Layout.OK {
 			t.Errorf("result = %+v, want an incomplete layout result that is not ok", got)
+		}
+	})
+}
+
+// countingTarget counts Fetch calls and can fail selected blobs.
+type countingTarget struct {
+	oras.ReadOnlyTarget
+	mu      sync.Mutex
+	fetches map[digest.Digest]int
+	fail    func(desc ocispec.Descriptor, n int) error
+}
+
+func (c *countingTarget) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
+	c.mu.Lock()
+	if c.fetches == nil {
+		c.fetches = map[digest.Digest]int{}
+	}
+	c.fetches[desc.Digest]++
+	n := c.fetches[desc.Digest]
+	c.mu.Unlock()
+	if c.fail != nil {
+		if err := c.fail(desc, n); err != nil {
+			return nil, err
+		}
+	}
+	return c.ReadOnlyTarget.Fetch(ctx, desc)
+}
+
+func (c *countingTarget) count(dgst digest.Digest) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fetches[dgst]
+}
+
+// checkRefsText checks refs and returns the text output, with status lines shown.
+func checkRefsText(src oras.ReadOnlyTarget, refs []string) (string, error) {
+	var out bytes.Buffer
+	printer := output.NewPrinter(&out, &out)
+	printer.Verbose = true
+	err := doCheck(context.Background(), src, "example", refs, oras.DefaultResolveOptions, true, 0, textCheckOutput(printer))
+	return out.String(), err
+}
+
+// checkRefsJSON checks refs and decodes the JSON result.
+func checkRefsJSON(t *testing.T, src oras.ReadOnlyTarget, refs []string) (model.Check, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := doCheck(context.Background(), src, "example", refs, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+	if out.Len() == 0 {
+		t.Fatalf("no JSON was written, err = %v", err)
+	}
+	return decodeCheck(t, out.String()), err
+}
+
+// tagSharedLayer builds three manifests that share one layer and tags them
+// v1, v2 and v3. Each manifest also has its own layer, so the three tags
+// resolve to different manifests.
+func tagSharedLayer(t *testing.T, data []byte) (dir string, shared ocispec.Descriptor) {
+	t.Helper()
+	b := newLayoutBuilder(t)
+	shared = b.blob(testLayerType, data)
+	for i, tag := range []string{"v1", "v2", "v3"} {
+		unique := b.blob(testLayerType, []byte(fmt.Sprintf("unique-%s-%d", tag, i)))
+		manifest, _ := b.image(nil, shared, unique)
+		b.tag(manifest, tag)
+	}
+	return b.dir, shared
+}
+
+func Test_check_multipleTags(t *testing.T) {
+	refs := []string{"v1", "v2", "v3"}
+
+	t.Run("an intact shared layer is fetched once", func(t *testing.T) {
+		dir, shared := tagSharedLayer(t, []byte("shared-layer"))
+		layout, err := newCheckLayout(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter := &countingTarget{ReadOnlyTarget: layout}
+		out, err := checkRefsText(counter, refs)
+		if err != nil {
+			t.Fatalf("check failed: %v\n%s", err, out)
+		}
+		if got := counter.count(shared.Digest); got != 1 {
+			t.Errorf("shared layer was fetched %d times, want 1", got)
+		}
+		if got := strings.Count(out, "Checked 4 nodes: 4 verified, 0 failed"); got != 3 {
+			t.Errorf("got %d passing summaries, want 3\n%s", got, out)
+		}
+		for _, tag := range refs {
+			if !strings.Contains(out, tag+"\n") {
+				t.Errorf("output has no summary for %s\n%s", tag, out)
+			}
+		}
+	})
+
+	t.Run("a corrupt shared layer is fetched once and reported for every tag", func(t *testing.T) {
+		dir, shared := tagSharedLayer(t, []byte("shared-layer"))
+		b := &layoutBuilder{t: t, dir: dir}
+		b.writeBlob(shared, bytes.Repeat([]byte("x"), int(shared.Size)))
+		layout, err := newCheckLayout(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter := &countingTarget{ReadOnlyTarget: layout}
+		got, err := checkRefsJSON(t, counter, refs)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 3 of 3 artifacts did not pass") {
+			t.Fatalf("err = %v, want every artifact to fail", err)
+		}
+		if n := counter.count(shared.Digest); n != 1 {
+			t.Errorf("corrupt layer was fetched %d times, want 1", n)
+		}
+		if !got.Complete || got.OK || len(got.Artifacts) != 3 {
+			t.Fatalf("result = %+v, want 3 complete failing artifacts", got)
+		}
+		for i, artifact := range got.Artifacts {
+			if artifact.OK || len(artifact.Failures) != 1 || artifact.Failures[0].Class != model.CheckClassCorrupt || artifact.Failures[0].Digest != shared.Digest.String() {
+				t.Errorf("artifact %d = %+v, want the shared layer corrupt", i, artifact)
+			}
+			if artifact.Verified != 3 {
+				t.Errorf("artifact %d verified %d nodes, want 3", i, artifact.Verified)
+			}
+		}
+	})
+
+	t.Run("a missing shared layer is fetched once and reported for every tag", func(t *testing.T) {
+		dir, shared := tagSharedLayer(t, []byte("shared-layer"))
+		if err := os.Remove(filepath.Join(dir, "blobs", "sha256", shared.Digest.Encoded())); err != nil {
+			t.Fatal(err)
+		}
+		layout, err := newCheckLayout(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter := &countingTarget{ReadOnlyTarget: layout}
+		got, err := checkRefsJSON(t, counter, refs)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 3 of 3 artifacts did not pass") {
+			t.Fatalf("err = %v, want every artifact to fail", err)
+		}
+		if n := counter.count(shared.Digest); n != 1 {
+			t.Errorf("missing layer was fetched %d times, want 1", n)
+		}
+		for i, artifact := range got.Artifacts {
+			if len(artifact.Failures) != 1 || artifact.Failures[0].Class != model.CheckClassMissing || artifact.Failures[0].Digest != shared.Digest.String() {
+				t.Errorf("artifact %d = %+v, want the shared layer missing", i, artifact)
+			}
+		}
+	})
+
+	t.Run("a layer that cannot be checked is tried again for each tag", func(t *testing.T) {
+		dir, shared := tagSharedLayer(t, []byte("shared-layer"))
+		layout, err := newCheckLayout(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter := &countingTarget{ReadOnlyTarget: layout, fail: func(desc ocispec.Descriptor, _ int) error {
+			if desc.Digest == shared.Digest {
+				return errors.New("connection reset")
+			}
+			return nil
+		}}
+		got, err := checkRefsJSON(t, counter, refs)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 3 of 3 artifacts did not pass") {
+			t.Fatalf("err = %v, want every artifact to fail", err)
+		}
+		if n := counter.count(shared.Digest); n != 3 {
+			t.Errorf("layer was fetched %d times, want 3", n)
+		}
+		for i, artifact := range got.Artifacts {
+			if len(artifact.Failures) != 1 || artifact.Failures[0].Class != model.CheckClassUnableToCheck {
+				t.Errorf("artifact %d = %+v, want unable-to-check", i, artifact)
+			}
+		}
+	})
+
+	t.Run("a layer that could not be checked can pass on a later tag", func(t *testing.T) {
+		dir, shared := tagSharedLayer(t, []byte("shared-layer"))
+		layout, err := newCheckLayout(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter := &countingTarget{ReadOnlyTarget: layout, fail: func(desc ocispec.Descriptor, n int) error {
+			if desc.Digest == shared.Digest && n == 1 {
+				return errors.New("connection reset")
+			}
+			return nil
+		}}
+		got, err := checkRefsJSON(t, counter, refs)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 3 artifacts did not pass") {
+			t.Fatalf("err = %v, want only the first artifact to fail", err)
+		}
+		if n := counter.count(shared.Digest); n != 2 {
+			t.Errorf("layer was fetched %d times, want 2", n)
+		}
+		if len(got.Artifacts) != 3 || got.Artifacts[0].OK || !got.Artifacts[1].OK || !got.Artifacts[2].OK {
+			t.Fatalf("artifacts = %+v, want the first to fail and the others to pass", got.Artifacts)
+		}
+		if got.Artifacts[0].Failures[0].Class != model.CheckClassUnableToCheck {
+			t.Errorf("first failure = %+v, want unable-to-check", got.Artifacts[0].Failures)
+		}
+	})
+
+	t.Run("tags that resolve to the same manifest are checked once", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		shared := b.blob(testLayerType, []byte("same-manifest"))
+		manifest, _ := b.image(nil, shared)
+		b.tag(manifest, "v1")
+		b.tag(manifest, "v2")
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter := &countingTarget{ReadOnlyTarget: layout}
+		got, err := checkRefsJSON(t, counter, []string{"v1", "v2", "v1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if counter.count(shared.Digest) != 1 {
+			t.Errorf("layer was fetched %d times, want 1", counter.count(shared.Digest))
+		}
+		if len(got.Artifacts) != 1 || !got.OK {
+			t.Fatalf("result = %+v, want one passing artifact", got)
+		}
+		if got, want := got.Artifacts[0].Tags, []string{"v1", "v2"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Errorf("tags = %v, want %v", got, want)
+		}
+		out, err := checkRefsText(layout, []string{"v1", "v2"})
+		if err != nil || !strings.Contains(out, "v1, v2\n") || strings.Count(out, "Checked 3 nodes: 3 verified, 0 failed") != 1 {
+			t.Fatalf("err = %v, out = %q, want one summary headed by both tags", err, out)
+		}
+	})
+
+	t.Run("artifacts stay in the order the tags were given", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		shared := b.blob(testLayerType, []byte("order-layer"))
+		first, _ := b.image(nil, shared, b.blob(testLayerType, []byte("order-first")))
+		second, _ := b.image(nil, shared, b.blob(testLayerType, []byte("order-second")))
+		b.tag(first, "v1")
+		b.tag(second, "v2")
+		b.tag(first, "v3")
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := checkRefsJSON(t, layout, []string{"v2", "v1", "v3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Artifacts) != 2 {
+			t.Fatalf("got %d artifacts, want 2", len(got.Artifacts))
+		}
+		if got.Artifacts[0].Digest != second.Digest.String() || len(got.Artifacts[0].Tags) != 1 || got.Artifacts[0].Tags[0] != "v2" {
+			t.Errorf("first artifact = %+v, want v2", got.Artifacts[0])
+		}
+		if got.Artifacts[1].Digest != first.Digest.String() || len(got.Artifacts[1].Tags) != 2 || got.Artifacts[1].Tags[0] != "v1" || got.Artifacts[1].Tags[1] != "v3" {
+			t.Errorf("second artifact = %+v, want v1 then v3", got.Artifacts[1])
+		}
+	})
+
+	t.Run("a tag that does not resolve is recorded and the others are checked", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		manifest, _ := b.image(nil, b.blob(testLayerType, []byte("present")))
+		b.tag(manifest, "v1")
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := checkRefsJSON(t, layout, []string{"v1", "missing"})
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v", err)
+		}
+		if errors.Is(err, errdef.ErrNotFound) {
+			t.Errorf("the summary wraps ErrNotFound: %v", err)
+		}
+		if len(got.Artifacts) != 2 || !got.Artifacts[0].OK || got.Artifacts[0].Tags[0] != "v1" {
+			t.Fatalf("first artifact = %+v, want v1 to pass", got.Artifacts[0])
+		}
+		missing := got.Artifacts[1]
+		if missing.OK || missing.Digest != "" || len(missing.Tags) != 1 || missing.Tags[0] != "missing" || len(missing.Failures) != 1 || missing.Failures[0].Class != model.CheckClassMissing {
+			t.Errorf("missing artifact = %+v", missing)
+		}
+	})
+}
+
+func Test_splitCheckReference(t *testing.T) {
+	digestRef := "sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		name       string
+		raw        string
+		layout     bool
+		layoutPath bool
+		base       string
+		extra      []string
+		wantErr    string
+	}{
+		{name: "single registry tag", raw: "localhost:5000/hello:v1", base: "localhost:5000/hello:v1"},
+		{name: "registry tags", raw: "localhost:5000/hello:v1,v2,v3", base: "localhost:5000/hello:v1", extra: []string{"v2", "v3"}},
+		{name: "registry digest", raw: "localhost:5000/hello@" + digestRef, base: "localhost:5000/hello@" + digestRef},
+		{name: "registry digest then tag", raw: "localhost:5000/hello@" + digestRef + ",v2", wantErr: "digest"},
+		{name: "registry tag then digest", raw: "localhost:5000/hello:v1,@" + digestRef, wantErr: "digest"},
+		{name: "registry bare digest", raw: "localhost:5000/hello:v1," + digestRef, wantErr: "digest"},
+		{name: "empty tag", raw: "localhost:5000/hello:v1,,v2", wantErr: "empty tag"},
+		{name: "invalid extra tag", raw: "localhost:5000/hello:v1,v2:bad", wantErr: "invalid tag"},
+		{name: "layout tags", raw: "./layout:v1,v2", layout: true, base: "./layout:v1", extra: []string{"v2"}},
+		{name: "comma in the layout path", raw: "./my,dir:v1,v2", layout: true, base: "./my,dir:v1", extra: []string{"v2"}},
+		{name: "layout digest with a comma in the path", raw: "./my,dir@" + digestRef, layout: true, base: "./my,dir@" + digestRef},
+		{name: "layout digest then tag", raw: "./layout@" + digestRef + ",v2", layout: true, wantErr: "digest"},
+		{name: "layout tag then digest", raw: "./layout:v1,@" + digestRef, layout: true, wantErr: "digest"},
+		{name: "layout path keeps a comma", raw: "v1,v2", layoutPath: true, base: "v1,v2"},
+		{name: "layout path keeps a reference name", raw: "example.com/foo:v1,v2", layoutPath: true, base: "example.com/foo:v1,v2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, extra, err := splitCheckReference(tt.raw, tt.layout, tt.layoutPath)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("splitCheckReference() err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("splitCheckReference() err = %v", err)
+			}
+			if base != tt.base {
+				t.Errorf("base = %q, want %q", base, tt.base)
+			}
+			if len(extra) != len(tt.extra) {
+				t.Fatalf("extra = %v, want %v", extra, tt.extra)
+			}
+			for i := range extra {
+				if extra[i] != tt.extra[i] {
+					t.Errorf("extra[%d] = %q, want %q", i, extra[i], tt.extra[i])
+				}
+			}
+		})
+	}
+}
+
+func Test_checkCmd_multipleTags(t *testing.T) {
+	b := newLayoutBuilder(t)
+	shared := b.blob(testLayerType, []byte("command-shared"))
+	first, _ := b.image(nil, shared, b.blob(testLayerType, []byte("command-first")))
+	second, _ := b.image(nil, shared, b.blob(testLayerType, []byte("command-second")))
+	b.tag(first, "v1")
+	b.tag(second, "v2")
+	b.tag(first, "v1,v2")
+
+	t.Run("several tags through the command", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+":v2,v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := decodeCheck(t, stdout)
+		if len(got.Artifacts) != 2 || !got.OK {
+			t.Fatalf("result = %+v, want two passing artifacts", got)
+		}
+		if got.Artifacts[0].Tags[0] != "v2" || got.Artifacts[1].Tags[0] != "v1" {
+			t.Errorf("tags = %v then %v, want v2 then v1", got.Artifacts[0].Tags, got.Artifacts[1].Tags)
+		}
+	})
+
+	t.Run("a comma in an oci-layout-path reference is one name", func(t *testing.T) {
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout-path", b.dir, "v1,v2")
+		if err != nil {
+			t.Fatalf("err = %v, a comma in the reference name must not be split", err)
+		}
+		got := decodeCheck(t, stdout)
+		if len(got.Artifacts) != 1 || len(got.Artifacts[0].Tags) != 1 || got.Artifacts[0].Tags[0] != "v1,v2" || got.Artifacts[0].Digest != first.Digest.String() {
+			t.Fatalf("artifact = %+v, want the single tag %q", got.Artifacts, "v1,v2")
+		}
+	})
+
+	t.Run("a digest in a list is rejected", func(t *testing.T) {
+		digestRef := "sha256:" + strings.Repeat("ab", 32)
+		for _, ref := range []string{
+			b.dir + ":v1,@" + digestRef,
+			b.dir + "@" + digestRef + ",v2",
+			"localhost:5000/hello@" + digestRef + ",v2",
+			"localhost:5000/hello:v1,@" + digestRef,
+		} {
+			args := []string{ref}
+			if !strings.Contains(ref, "localhost") {
+				args = []string{"--oci-layout", ref}
+			}
+			if _, err := runCheckCmd(t, args...); err == nil || !strings.Contains(err.Error(), "a digest cannot be given in a list of references") {
+				t.Errorf("%s: err = %v", ref, err)
+			}
 		}
 	})
 }
