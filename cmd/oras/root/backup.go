@@ -85,7 +85,7 @@ func backupCmd() *cobra.Command {
 		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
-With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) and attestations inside the index are not kept.
+With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) and attestations inside the index are not kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
 
 Example - Back up a single artifact to a directory:
   oras backup --output hello localhost:5000/hello:v1
@@ -249,9 +249,18 @@ func doBackup(
 	}
 	skipped := 0
 	if len(opts.Platforms.Platforms) == 1 {
-		tags, roots, skipped, err = selectPlatformRoots(ctx, srcRepo, tags, roots, opts.Platforms.Platforms[0], len(opts.tags) > 0, logger)
+		var replaced map[string]ocispec.Descriptor
+		tags, roots, replaced, skipped, err = selectPlatformRoots(ctx, srcRepo, tags, roots, opts.Platforms.Platforms[0], len(opts.tags) > 0, logger)
 		if err != nil {
 			return err
+		}
+		// Without --include-referrers the help text covers the change, and no lookup is made.
+		if opts.includeReferrers {
+			for i, tag := range tags {
+				if index, ok := replaced[tag]; ok {
+					warnDroppedIndexReferrers(ctx, srcRepo, logger, tag, index, roots[i])
+				}
+			}
 		}
 	}
 	if len(tags) == 0 && skipped > 0 {
@@ -446,10 +455,9 @@ var errPlatformMismatch = fmt.Errorf("%w: no manifest for the requested platform
 
 // selectPlatformRoots replaces each root with its manifest for platform. A listed tag
 // that is built only for other platforms is skipped with a warning; a named one fails.
-func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags []string, roots []ocispec.Descriptor, platform *ocispec.Platform, named bool, logger logrus.FieldLogger) ([]string, []ocispec.Descriptor, int, error) {
-	var keptTags []string
-	var keptRoots []ocispec.Descriptor
-	skipped := 0
+// replaced maps each tag whose index was replaced by a manifest to that index.
+func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags []string, roots []ocispec.Descriptor, platform *ocispec.Platform, named bool, logger logrus.FieldLogger) (keptTags []string, keptRoots []ocispec.Descriptor, replaced map[string]ocispec.Descriptor, skipped int, err error) {
+	replaced = make(map[string]ocispec.Descriptor)
 	for i, tag := range tags {
 		root, err := selectPlatform(ctx, src, roots[i], platform)
 		if err != nil {
@@ -458,12 +466,53 @@ func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags 
 				skipped++
 				continue
 			}
-			return nil, nil, 0, fmt.Errorf("failed to select the platform for tag %q: %w", tag, err)
+			return nil, nil, nil, 0, fmt.Errorf("failed to select the platform for tag %q: %w", tag, err)
+		}
+		if root.Digest != roots[i].Digest {
+			replaced[tag] = roots[i]
 		}
 		keptTags = append(keptTags, tag)
 		keptRoots = append(keptRoots, root)
 	}
-	return keptTags, keptRoots, skipped, nil
+	return keptTags, keptRoots, replaced, skipped, nil
+}
+
+// attestationManifestType is the vnd.docker.reference.type of an attestation manifest
+// that BuildKit puts in an index, usually holding the SBOM and provenance.
+const attestationManifestType = "attestation-manifest"
+
+// warnDroppedIndexReferrers warns that the referrers of index and the attestation manifests
+// inside it are not backed up, as the backup tags selected in place of index. A failed
+// lookup is logged at debug level, because a warning must never fail a backup.
+func warnDroppedIndexReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, logger logrus.FieldLogger, tag string, index, selected ocispec.Descriptor) {
+	var dropped []string
+	referrers, err := registry.Referrers(ctx, src, index, "")
+	if err != nil {
+		logger.Debugf("failed to list the referrers of the multi-platform index for tag %q: %v", tag, err)
+	} else if len(referrers) > 0 {
+		dropped = append(dropped, fmt.Sprintf("%d referrer(s)", len(referrers)))
+	}
+	var manifests ocispec.Index
+	if err := fetchJSON(ctx, src, index, &manifests); err != nil {
+		logger.Debugf("failed to read the multi-platform index for tag %q: %v", tag, err)
+	} else if n := countAttestationManifests(manifests); n > 0 {
+		dropped = append(dropped, fmt.Sprintf("%d attestation manifest(s)", n))
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	logger.Warnf("tag %q: %s of the multi-platform index are not backed up with --platform; the backup tags %s", tag, strings.Join(dropped, " and "), selected.Digest)
+}
+
+// countAttestationManifests counts the attestation manifests listed in index.
+func countAttestationManifests(index ocispec.Index) int {
+	n := 0
+	for _, m := range index.Manifests {
+		if m.Annotations["vnd.docker.reference.type"] == attestationManifestType {
+			n++
+		}
+	}
+	return n
 }
 
 // selectPlatform returns the manifest for platform from a multi-platform index, or the
