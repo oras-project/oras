@@ -533,12 +533,7 @@ func Test_doBackup_platform(t *testing.T) {
 		if _, err := dst.Resolve(ctx, "example:v2"); !errors.Is(err, errdef.ErrNotFound) {
 			t.Errorf("Resolve(example:v2) error = %v, want %v", err, errdef.ErrNotFound)
 		}
-		var warned []string
-		for _, entry := range hook.AllEntries() {
-			if entry.Level == logrus.WarnLevel {
-				warned = append(warned, entry.Message)
-			}
-		}
+		warned := warnings(hook)
 		if len(warned) != 1 || !strings.Contains(warned[0], `"v2"`) {
 			t.Errorf("warnings = %q, want one for v2", warned)
 		}
@@ -594,7 +589,8 @@ func Test_doBackup_platform(t *testing.T) {
 
 		opts := platformOpts(arm64Platform, "v1")
 		opts.includeReferrers = true
-		dst, err := run(t, src, opts, logrus.New())
+		logger, hook := logrustest.NewNullLogger()
+		dst, err := run(t, src, opts, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -606,7 +602,144 @@ func Test_doBackup_platform(t *testing.T) {
 				t.Errorf("the referrer of the %s was backed up, want only the arm64 manifest's", name)
 			}
 		}
+		warned := warnings(hook)
+		if len(warned) != 1 || !strings.Contains(warned[0], `tag "v1": 1 referrer(s) of the multi-platform index`) || !strings.Contains(warned[0], arm64.Digest.String()) {
+			t.Errorf("warnings = %q, want one naming the index referrer and the arm64 manifest", warned)
+		}
 	})
+
+	t.Run("attestation manifests in the index are counted", func(t *testing.T) {
+		src, amd64, arm64 := newBackupPlatformSource(t)
+		attestation, err := oras.PackManifest(ctx, src, oras.PackManifestVersion1_1, "application/example.attestation", oras.PackManifestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attestation.Platform = &ocispec.Platform{OS: "unknown", Architecture: "unknown"}
+		attestation.Annotations = map[string]string{"vnd.docker.reference.type": attestationManifestType}
+		indexBytes, err := json.Marshal(ocispec.Index{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageIndex,
+			Manifests: []ocispec.Descriptor{amd64, arm64, attestation},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := oras.PushBytes(ctx, src, ocispec.MediaTypeImageIndex, indexBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Tag(ctx, index, "attested"); err != nil {
+			t.Fatal(err)
+		}
+
+		opts := platformOpts(arm64Platform, "attested")
+		opts.includeReferrers = true
+		logger, hook := logrustest.NewNullLogger()
+		if _, err := run(t, src, opts, logger); err != nil {
+			t.Fatal(err)
+		}
+		warned := warnings(hook)
+		if len(warned) != 1 || !strings.Contains(warned[0], `tag "attested": 1 attestation manifest(s) of the multi-platform index`) {
+			t.Errorf("warnings = %q, want one counting the attestation manifest", warned)
+		}
+	})
+
+	t.Run("no warning without --include-referrers or with the root kept", func(t *testing.T) {
+		src, _, _ := newBackupPlatformSource(t)
+		for _, tag := range []string{"v1", "v5"} {
+			desc, err := src.Resolve(ctx, tag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := oras.PackManifest(ctx, src, oras.PackManifestVersion1_1, "application/example.sbom", oras.PackManifestOptions{Subject: &desc}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, opts := range map[string]*backupOptions{
+			"without --include-referrers": platformOpts(arm64Platform, "v1"),
+			"image built for the platform": func() *backupOptions {
+				opts := platformOpts(arm64Platform, "v5")
+				opts.includeReferrers = true
+				return opts
+			}(),
+		} {
+			logger, hook := logrustest.NewNullLogger()
+			if _, err := run(t, src, opts, logger); err != nil {
+				t.Fatal(err)
+			}
+			if warned := warnings(hook); len(warned) != 0 {
+				t.Errorf("%s: warnings = %q, want none", name, warned)
+			}
+		}
+	})
+}
+
+// warnings returns the messages logged at warning level.
+func warnings(hook *logrustest.Hook) []string {
+	var warned []string
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == logrus.WarnLevel {
+			warned = append(warned, entry.Message)
+		}
+	}
+	return warned
+}
+
+// noPredecessors is a source whose referrers cannot be listed.
+type noPredecessors struct {
+	oras.ReadOnlyGraphTarget
+}
+
+func (noPredecessors) Predecessors(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return nil, errors.New("referrers are not supported")
+}
+
+func Test_warnDroppedIndexReferrers_failedLookup(t *testing.T) {
+	ctx := context.Background()
+	src, _, arm64 := newBackupPlatformSource(t)
+	index, err := src.Resolve(ctx, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger, hook := logrustest.NewNullLogger()
+	logger.SetLevel(logrus.DebugLevel)
+	warnDroppedIndexReferrers(ctx, noPredecessors{src}, logger, "v1", index, arm64)
+	if warned := warnings(hook); len(warned) != 0 {
+		t.Errorf("warnings = %q, want none", warned)
+	}
+	entry := hook.LastEntry()
+	if entry == nil || entry.Level != logrus.DebugLevel || !strings.Contains(entry.Message, "failed to list the referrers") {
+		t.Errorf("last entry = %v, want a debug message for the failed lookup", entry)
+	}
+}
+
+func Test_selectPlatformRoots_replaced(t *testing.T) {
+	ctx := context.Background()
+	src, _, arm64 := newBackupPlatformSource(t)
+	tags := []string{"v1", "v3", "v4", "v5"}
+	roots := make([]ocispec.Descriptor, len(tags))
+	for i, tag := range tags {
+		desc, err := src.Resolve(ctx, tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots[i] = desc
+	}
+	logger, _ := logrustest.NewNullLogger()
+	keptTags, keptRoots, replaced, skipped, err := selectPlatformRoots(ctx, src, tags, roots, &ocispec.Platform{OS: "linux", Architecture: "arm64"}, true, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(keptTags, tags) || skipped != 0 {
+		t.Fatalf("kept tags = %v, skipped = %d, want %v and 0", keptTags, skipped, tags)
+	}
+	if keptRoots[0].Digest != arm64.Digest {
+		t.Errorf("v1 root = %v, want the arm64 manifest %v", keptRoots[0].Digest, arm64.Digest)
+	}
+	// Only v1's index gave way to a manifest: v3, v4 and v5 keep their roots.
+	if len(replaced) != 1 || replaced["v1"].Digest != roots[0].Digest {
+		t.Errorf("replaced = %v, want only v1 mapped to its index %v", replaced, roots[0].Digest)
+	}
 }
 
 func Test_backupCmd_multiplePlatforms(t *testing.T) {
