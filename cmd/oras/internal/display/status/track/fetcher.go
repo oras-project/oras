@@ -133,33 +133,6 @@ func (f *Fetcher) Finish(desc ocispec.Descriptor, verifyErr error) error {
 	return tracker.Close()
 }
 
-// Skip shows a descriptor that was not fetched, such as one already verified.
-func (f *Fetcher) Skip(desc ocispec.Descriptor) error {
-	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
-		return nil
-	}
-	if _, ok := f.nodes[desc.Digest]; ok {
-		f.mu.Unlock()
-		return nil
-	}
-	tracker, err := f.manager.Track(desc)
-	if err != nil {
-		f.mu.Unlock()
-		return err
-	}
-	f.nodes[desc.Digest] = &fetchNode{tracker: tracker, done: true, closed: true}
-	f.mu.Unlock()
-	if err := tracker.Update(progress.Status{
-		State:  progress.StateSkipped,
-		Offset: desc.Size,
-	}); err != nil {
-		return err
-	}
-	return tracker.Close()
-}
-
 // Close fails every tracker the walk did not finish, then closes them, and
 // only then closes the manager. Closing the manager while a tracker is open
 // waits forever.

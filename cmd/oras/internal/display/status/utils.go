@@ -67,7 +67,6 @@ const (
 const (
 	CheckPromptChecking = "Checking"
 	CheckPromptChecked  = "Checked  "
-	CheckPromptSkipped  = "Skipped  "
 )
 
 // Prompts for index events.

@@ -49,6 +49,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
+	"oras.land/oras/internal/testutils"
 )
 
 const testLayerType = "application/vnd.test.layer"
@@ -1360,6 +1361,46 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 		lines := summary(out)
 		if len(lines) != 1 || lines[0] != "Checked 5 nodes: 5 verified, 0 failed" {
 			t.Errorf("summary = %q, want 5 verified, 0 failed", lines)
+		}
+	})
+
+	t.Run("terminal marks pre-verified layers checked", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		b.blob(testLayerType, []byte("xxxx"))
+		m, _ := b.image(nil, b.blob(testLayerType, []byte("referenced layer")))
+		b.tag(m, "v1")
+
+		reader, device, err := testutils.NewPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		var screen bytes.Buffer
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = io.Copy(&screen, reader)
+		}()
+		defer func() {
+			_ = device.Close()
+			wg.Wait()
+		}()
+
+		var out bytes.Buffer
+		checkOut := textCheckOutput(output.NewPrinter(&out, &out))
+		checkOut.tty = device
+		if err := doCheckWholeLayout(context.Background(), b.dir, 1, checkOut); err != nil {
+			t.Fatalf("unexpected error: %v\noutput:\n%s", err, out.String())
+		}
+		_ = device.Close()
+		wg.Wait()
+		got := screen.String()
+		if !strings.Contains(got, "Checked") || strings.Contains(got, "Skipped") {
+			t.Errorf("progress = %q, want Checked and no Skipped", got)
+		}
+		if !strings.Contains(got, "4/4  B") || strings.Contains(got, "0/0  B") {
+			t.Errorf("progress = %q, want the unreferenced blob at 4/4  B", got)
 		}
 	})
 

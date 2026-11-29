@@ -604,18 +604,15 @@ func (s *checkSession) remember(groups ...[]checkFinding) {
 	}
 }
 
-// noteProgress records a node on the progress display. A skipped node is shown
-// once. A node that is checked again is finished again, so a later successful
-// read gets its own row instead of leaving the failed one as the last word.
+// noteProgress records a node on the progress display. A node the walk does
+// not read again is finished as checked. A node that is checked again is
+// finished again, so a later successful read gets its own row.
 func (s *checkSession) noteProgress(desc ocispec.Descriptor, verifyErr error, skipped bool) error {
 	if s.progress == nil {
 		return nil
 	}
-	if skipped {
-		if !s.markPrinted(desc) {
-			return nil
-		}
-		return s.progress.Skip(desc)
+	if skipped && !s.markPrinted(desc) {
+		return nil
 	}
 	s.markPrinted(desc)
 	return s.progress.Finish(desc, verifyErr)
@@ -691,7 +688,6 @@ func newCheckProgress(base content.ReadOnlyStorage, tty *os.File) (*track.Fetche
 		progress.StateInitialized:  status.CheckPromptChecking,
 		progress.StateTransmitting: status.CheckPromptChecking,
 		progress.StateTransmitted:  status.CheckPromptChecked,
-		progress.StateSkipped:      status.CheckPromptSkipped,
 	}, tty)
 }
 
@@ -866,13 +862,16 @@ func (c *checker) checkLayoutDir(ctx context.Context, concurrency int) error {
 	// catching descriptor size mismatches.
 	verifiedSet := oras.NewVerifiedSet()
 	verifiedDigests := make(map[digest.Digest]bool, len(ociReport.Verified))
+	seeded := make(map[digest.Digest]ocispec.Descriptor, len(ociReport.Verified))
 	for _, entry := range ociReport.Verified {
 		dgst, ok := blobPathDigest(entry.Path)
 		if !ok {
 			continue
 		}
 		if info, err := fs.Stat(fsys, entry.Path); err == nil {
-			verifiedSet.Add(ocispec.Descriptor{Digest: dgst, Size: info.Size()})
+			desc := ocispec.Descriptor{Digest: dgst, Size: info.Size()}
+			verifiedSet.Add(desc)
+			seeded[dgst] = desc
 		}
 	}
 
@@ -991,9 +990,35 @@ func (c *checker) checkLayoutDir(ctx context.Context, concurrency int) error {
 	sort.Slice(unprintedVerified, func(i, j int) bool {
 		return unprintedVerified[i] < unprintedVerified[j]
 	})
+	descriptorOf := func(dgst digest.Digest) ocispec.Descriptor {
+		if desc, ok := seeded[dgst]; ok {
+			return desc
+		}
+		return ocispec.Descriptor{Digest: dgst}
+	}
 	for _, dgst := range unprintedVerified {
-		if err := c.printStatus(ocispec.Descriptor{Digest: dgst}, "Verified"); err != nil {
+		if err := c.printStatus(descriptorOf(dgst), "Verified"); err != nil {
 			return err
+		}
+	}
+	// Blobs oci.Verify hashed that the walk never printed, such as unreferenced
+	// blobs, keep the size recorded at seed time. They are not part of the
+	// verified count: the summary still reports them as not checked.
+	if c.progress != nil {
+		var leftovers []digest.Digest
+		for dgst := range seeded {
+			if verifiedDigests[dgst] || walkResult.printedVerified[dgst] || walkResult.printedFailed[dgst] || failedDigests[dgst] {
+				continue
+			}
+			leftovers = append(leftovers, dgst)
+		}
+		sort.Slice(leftovers, func(i, j int) bool {
+			return leftovers[i] < leftovers[j]
+		})
+		for _, dgst := range leftovers {
+			if err := c.printStatus(descriptorOf(dgst), "Verified"); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1130,9 +1155,6 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 			result.printedVerified[desc.Digest] = true
 		}
 		if c.progress != nil {
-			if skipped {
-				return c.progress.Skip(desc)
-			}
 			return c.progress.Finish(desc, nil)
 		}
 		return c.printStatus(desc, "Verified")
