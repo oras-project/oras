@@ -37,19 +37,19 @@ func Test_concurrencyFlag_validationAndDefaults(t *testing.T) {
 		{
 			name:        "backup",
 			newCmd:      backupCmd,
-			wantDefault: "3",
+			wantDefault: "8",
 			args:        []string{"--output", "out", "localhost:5000/hello:v1"},
 		},
 		{
 			name:        "cp",
 			newCmd:      copyCmd,
-			wantDefault: "3",
+			wantDefault: "8",
 			args:        []string{"localhost:5000/hello:v1", "localhost:5000/hello:v2"},
 		},
 		{
 			name:        "pull",
 			newCmd:      pullCmd,
-			wantDefault: "3",
+			wantDefault: "8",
 			args:        []string{"localhost:5000/hello:v1"},
 		},
 		{
