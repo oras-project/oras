@@ -1017,8 +1017,9 @@ var _ = Describe("Remote registry users:", func() {
 		})
 
 		It("should push empty stdin as a 0-byte layer", func() {
+			// zot does not store empty blobs, so run against distribution.
 			repo := pushTestRepo("stdin-empty")
-			ref := RegistryRef(ZOTHost, repo, tag)
+			ref := RegistryRef(Host, repo, tag)
 
 			ORAS("push", ref, "-", "--stdin-name", "empty.bin").
 				WithInput(strings.NewReader("")).
