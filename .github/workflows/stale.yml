@@ -13,6 +13,7 @@
 
 name: "Close stale issues and PRs"
 on:
+  workflow_dispatch:
   schedule:
     - cron: "30 1 * * *"
 
@@ -23,6 +24,7 @@ jobs:
   stale:
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       issues: write
       pull-requests: write
     steps:

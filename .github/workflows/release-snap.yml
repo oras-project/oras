@@ -49,10 +49,13 @@ jobs:
           # The store token can only release to stable. candidate, beta and
           # edge are closed and follow stable, so pre-releases aren't published.
           echo "release=stable" >> $GITHUB_OUTPUT
+          [[ "$INPUT_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "invalid version: $INPUT_VERSION" >&2; exit 1; }
           echo "version=${INPUT_VERSION}" >> $GITHUB_OUTPUT
       - name: make snapcraft
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          sed -i 's/{VERSION}/${{ steps.version.outputs.version }}/g' snapcraft.yaml
+          sed -i "s/{VERSION}/${VERSION}/g" snapcraft.yaml
           sed -i 's/{ARCH}/${{ matrix.arch }}/g' snapcraft.yaml
           cat snapcraft.yaml
 
