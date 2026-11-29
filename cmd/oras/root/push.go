@@ -257,6 +257,10 @@ Example - Push content streamed from stdin alongside local files:
 						Recommendation: `specify a name via --stdin-name or set "org.opencontainers.image.title" for "-" in --annotation-file`,
 					}
 				}
+				opts.stdinName = filepath.Clean(opts.stdinName)
+				if !filepath.IsAbs(opts.stdinName) {
+					opts.stdinName = filepath.ToSlash(opts.stdinName)
+				}
 				if !opts.PathValidationDisabled && filepath.IsAbs(opts.stdinName) {
 					return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
 				}
@@ -444,11 +448,6 @@ func pushStdin(
 	}
 
 	stdinName := opts.stdinName
-	if stdinName == "" {
-		if annos, ok := opts.Annotations["-"]; ok {
-			stdinName = annos[ocispec.AnnotationTitle]
-		}
-	}
 	mediaType := opts.stdinMediaType
 	if mediaType == "" {
 		mediaType = ocispec.MediaTypeImageLayer

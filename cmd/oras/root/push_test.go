@@ -1619,6 +1619,11 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 			wantErr: `stdin name "hi.txt" duplicates the name of file "hi.txt"`,
 		},
 		{
+			name:    "uncleaned stdin name duplicates file name",
+			args:    []string{"--stdin-name", "./hi.txt", "localhost:5000/test:v1", "hi.txt", "-"},
+			wantErr: `stdin name "hi.txt" duplicates the name of file "hi.txt"`,
+		},
+		{
 			name:    "stdin name duplicates file name with media type",
 			args:    []string{"--stdin-name", "sub/hi.txt", "localhost:5000/test:v1", "./sub/hi.txt:text/plain", "-"},
 			wantErr: `stdin name "sub/hi.txt" duplicates the name of file "./sub/hi.txt:text/plain"`,
