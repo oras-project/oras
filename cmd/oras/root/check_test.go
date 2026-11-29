@@ -2094,6 +2094,20 @@ func (c *countingTarget) Fetch(ctx context.Context, desc ocispec.Descriptor) (io
 	return c.ReadOnlyTarget.Fetch(ctx, desc)
 }
 
+// checkResolveFailTarget fails Resolve for one reference and forwards the rest.
+type checkResolveFailTarget struct {
+	oras.ReadOnlyTarget
+	ref string
+	err error
+}
+
+func (t checkResolveFailTarget) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
+	if reference == t.ref {
+		return ocispec.Descriptor{}, t.err
+	}
+	return t.ReadOnlyTarget.Resolve(ctx, reference)
+}
+
 func (c *countingTarget) count(dgst digest.Digest) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2348,6 +2362,25 @@ func Test_check_multipleTags(t *testing.T) {
 			t.Errorf("missing artifact = %+v", missing)
 		}
 	})
+
+	t.Run("a resolve error other than a missing tag is returned", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		manifest, _ := b.image(nil, b.blob(testLayerType, []byte("present")))
+		b.tag(manifest, "v1")
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		denied := errors.New("authentication required")
+		var out bytes.Buffer
+		err = doCheck(context.Background(), checkResolveFailTarget{ReadOnlyTarget: layout, ref: "v2", err: denied}, "example", []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		if err == nil || !errors.Is(err, denied) || !strings.Contains(err.Error(), `failed to resolve "v2"`) {
+			t.Fatalf("err = %v, want the resolve error", err)
+		}
+		if strings.Contains(err.Error(), "artifacts did not pass") || out.Len() != 0 {
+			t.Fatalf("err = %v, stdout = %q, want no finding for an authentication error", err, out.String())
+		}
+	})
 }
 
 func Test_splitCheckReference(t *testing.T) {
@@ -2369,6 +2402,7 @@ func Test_splitCheckReference(t *testing.T) {
 		{name: "registry bare digest", raw: "localhost:5000/hello:v1," + digestRef, wantErr: "digest"},
 		{name: "empty tag", raw: "localhost:5000/hello:v1,,v2", wantErr: "empty tag"},
 		{name: "invalid extra tag", raw: "localhost:5000/hello:v1,v2:bad", wantErr: "invalid tag"},
+		{name: "extra tag with a space", raw: "localhost:5000/hello:v1,v 2", wantErr: "invalid tag"},
 		{name: "layout tags", raw: "./layout:v1,v2", layout: true, base: "./layout:v1", extra: []string{"v2"}},
 		{name: "comma in the layout path", raw: "./my,dir:v1,v2", layout: true, base: "./my,dir:v1", extra: []string{"v2"}},
 		{name: "layout digest with a comma in the path", raw: "./my,dir@" + digestRef, layout: true, base: "./my,dir@" + digestRef},

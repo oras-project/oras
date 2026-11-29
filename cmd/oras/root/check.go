@@ -36,6 +36,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -362,8 +363,9 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, re
 
 // resolve turns each requested reference into an artifact. One reference that
 // does not resolve is returned as an error, as it was before several tags were
-// accepted. With several tags, a reference that does not resolve is recorded
-// and the others are still checked. Tags that resolve to one manifest are
+// accepted. With several tags, a missing tag is recorded and the others are
+// still checked. Any other failure, such as an authentication error, is
+// returned so its registry hint is kept. Tags that resolve to one manifest are
 // grouped, in the order they were given.
 func (s *checkSession) resolve(ctx context.Context, references []string) ([]resolvedRef, error) {
 	if len(references) == 1 {
@@ -383,6 +385,11 @@ func (s *checkSession) resolve(ctx context.Context, references []string) ([]reso
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			// Only a missing tag is a finding. An authentication or
+			// transport error has to be returned, or the registry hint is lost.
+			if !errors.Is(err, errdef.ErrNotFound) {
+				return nil, fmt.Errorf("failed to resolve %q: %w", ref, err)
 			}
 			items = append(items, resolvedRef{ref: ref, err: err})
 			continue
@@ -653,8 +660,8 @@ func splitRegistryCheckReference(raw string) (string, []string, error) {
 		if strings.Contains(tag, "@") || isDigestReference(tag) {
 			return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
 		}
-		if strings.Contains(tag, ":") {
-			return "", nil, fmt.Errorf("invalid tag %q in reference %q", tag, raw)
+		if err := (registry.Reference{Reference: tag}).ValidateReferenceAsTag(); err != nil {
+			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, raw, err)
 		}
 	}
 	return parts[0], parts[1:], nil
