@@ -1970,6 +1970,27 @@ func Test_checkCmd_format(t *testing.T) {
 		}
 	})
 
+	t.Run("with --platform the tag names the index and the digest names the platform's manifest", func(t *testing.T) {
+		pb := newLayoutBuilder(t)
+		amd, _ := pb.image(nil, pb.blob(testLayerType, []byte("amd64 layer")))
+		arm, _ := pb.image(nil, pb.blob(testLayerType, []byte("arm64 layer")))
+		idx := pb.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: []ocispec.Descriptor{
+			withPlatform(amd, "linux", "amd64"), withPlatform(arm, "linux", "arm64")}})
+		pb.tag(idx, "v1")
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--platform", "linux/arm64", "--oci-layout", pb.dir+":v1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := decodeCheck(t, stdout)
+		if len(got.Artifacts) != 1 {
+			t.Fatalf("artifacts = %+v, want one", got.Artifacts)
+		}
+		a := got.Artifacts[0]
+		if a.Digest != arm.Digest.String() || a.Reference != pb.dir+"@"+arm.Digest.String() || len(a.Tags) != 1 || a.Tags[0] != "v1" {
+			t.Errorf("artifact = %+v, want the arm64 manifest %v under tag v1", a, arm.Digest)
+		}
+	})
+
 	t.Run("go-template", func(t *testing.T) {
 		stdout, _, err := runCheckCmdSplit(t, "--format", "go-template", "--template", "{{.ok}} {{(index .artifacts 0).verified}}", "--oci-layout", b.dir+":v1")
 		if err != nil {

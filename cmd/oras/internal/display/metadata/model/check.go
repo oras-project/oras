@@ -55,8 +55,10 @@ type CheckResult struct {
 
 // CheckedArtifact is the result for one artifact.
 type CheckedArtifact struct {
-	// Reference is the artifact's digest reference.
-	Reference string   `json:"reference"`
+	// Reference is the digest reference of the manifest that was checked.
+	Reference string `json:"reference"`
+	// Tags lists the tag the check was asked for, if any. With --platform that
+	// tag names the index, while Digest is the manifest picked for the platform.
 	Tags      []string `json:"tags"`
 	MediaType string   `json:"mediaType"`
 	Digest    string   `json:"digest"`
@@ -74,7 +76,8 @@ type CheckedLayout struct {
 	// Leftovers lists files left by an interrupted write.
 	Leftovers []CheckLeftover `json:"leftovers"`
 	// Unreferenced counts the blobs that no tag reaches. It is null for a tar
-	// archive, where unreferenced blobs are not checked.
+	// archive, where unreferenced blobs are not checked, and for a check that
+	// did not complete.
 	Unreferenced *int `json:"unreferenced"`
 }
 
