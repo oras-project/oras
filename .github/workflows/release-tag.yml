@@ -1,0 +1,209 @@
+# Copyright The ORAS Authors.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Tags a release when a "bump: tag and release ORAS CLI vX.Y.Z" PR with the
+# "release" label is merged into main. The tag is pushed with the release
+# GitHub App token, since a tag pushed with GITHUB_TOKEN does not start
+# release-github.yml / release-ghcr.yml and cannot bypass the tag ruleset.
+#
+# This runs on push rather than pull_request: closed because Environment
+# branch rules for pull_request events match refs/pull/<n>/merge, so a
+# pull_request job can never reach the App key in the "release" Environment.
+
+name: release-tag
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  find-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.lookup.outputs.version }}
+      pr: ${{ steps.lookup.outputs.pr }}
+      sha: ${{ steps.lookup.outputs.sha }}
+    steps:
+      - name: Find the bump PR merged as this commit
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Same as github.sha on a real push.
+          SHA: ${{ github.event.after }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          # The commit-to-PR association can lag the push by a few seconds.
+          prs='[]'
+          for _ in 1 2 3 4 5; do
+            prs=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/pulls")
+            [[ "$(jq length <<<"$prs")" -gt 0 ]] && break
+            sleep 5
+          done
+          # Squash merges end their subject with "(#N)". Commits without one, such as
+          # "Merge commit from fork" for security advisories, have no PR to find.
+          subject=${MESSAGE%%$'\n'*}
+          if [[ "$(jq length <<<"$prs")" -eq 0 && "$subject" =~ \(#[0-9]+\)$ ]]; then
+            echo "Error: no PR associated with ${SHA} after retries; re-run this workflow."
+            exit 1
+          fi
+
+          pr=$(jq -c --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
+            [.[] | select(
+              .merged_at != null and
+              .merge_commit_sha == $sha and
+              .head.repo.full_name == $repo and
+              any(.labels[]; .name == "release")
+            )] | first // empty' <<<"$prs")
+          if [[ -z "$pr" ]]; then
+            echo "No merged release PR for ${SHA}; nothing to tag."
+            exit 0
+          fi
+
+          number=$(jq -r .number <<<"$pr")
+          title=$(jq -r .title <<<"$pr")
+          semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?'
+          if [[ ! "$title" =~ ^bump:\ tag\ and\ release\ ORAS\ CLI\ v(${semver})$ ]]; then
+            echo "Error: PR #${number} is labelled 'release' but its title is not 'bump: tag and release ORAS CLI vX.Y.Z'"
+            echo "Title was: $title"
+            exit 1
+          fi
+          version=${BASH_REMATCH[1]}
+          patch=${BASH_REMATCH[4]}
+
+          # Same check as 'scripts/release.sh tag': the commit must record this version.
+          version_go=$(gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GITHUB_REPOSITORY}/contents/internal/version/version.go?ref=${SHA}")
+          file_version=$(sed -nE 's/^[[:space:]]*Version = "([^"]*)".*/\1/p' <<<"$version_go")
+          build_metadata=$(sed -nE 's/^[[:space:]]*BuildMetadata = "([^"]*)".*/\1/p' <<<"$version_go")
+          if [[ "$file_version" != "$version" ]]; then
+            echo "Error: internal/version/version.go at ${SHA} has Version '${file_version}', but PR #${number} releases '${version}'"
+            exit 1
+          fi
+          if [[ -n "$build_metadata" ]]; then
+            echo "Error: internal/version/version.go at ${SHA} has BuildMetadata '${build_metadata}'; it must be empty for a release"
+            exit 1
+          fi
+
+          # Stable releases need maintainer approvals on the PR's head commit:
+          # 2 for a patch, 4 for a minor or major. Pre-releases are not checked.
+          if [[ "$version" != *-* ]]; then
+            if [[ "$patch" != "0" ]]; then required=2; else required=4; fi
+            # Read the maintainer lists from before the merge, so the release PR
+            # cannot change who counts. Owners are also maintainers; emeritus
+            # owners are not.
+            parent=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}" --jq '.parents[0].sha')
+            maintainers=$(
+              {
+                gh api -H "Accept: application/vnd.github.raw+json" \
+                  "repos/${GITHUB_REPOSITORY}/contents/MAINTAINERS.md?ref=${parent}"
+                gh api -H "Accept: application/vnd.github.raw+json" \
+                  "repos/${GITHUB_REPOSITORY}/contents/OWNERS.md?ref=${parent}" |
+                  sed '/^Emeritus:/,$d'
+              } | sed -nE 's/^[[:space:]]*-.*\(@([A-Za-z0-9-]+)\).*/\1/p' |
+                tr '[:upper:]' '[:lower:]' | sort -u | jq -R . | jq -sc .
+            )
+            head_sha=$(jq -r .head.sha <<<"$pr")
+            # A reviewer's latest approve, request-changes or dismissal decides
+            # their review; comments do not change it.
+            approvers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${number}/reviews" --jq '.[]' |
+              jq -sc --arg head "$head_sha" --argjson maintainers "$maintainers" '
+                map(select(.user != null and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")))
+                | group_by(.user.login | ascii_downcase)
+                | map(max_by(.submitted_at))
+                | map(select(.state == "APPROVED" and .commit_id == $head
+                    and ((.user.login | ascii_downcase) as $u | $maintainers | index($u))))
+                | map(.user.login)')
+            # A maintainer who opens the bump PR counts as one vote.
+            author=$(jq -r '.user.login' <<<"$pr")
+            approvers=$(jq -c --arg a "$author" --argjson m "$maintainers" \
+              'if ($m | index($a | ascii_downcase)) then . + [$a] else . end' <<<"$approvers")
+            count=$(jq length <<<"$approvers")
+            echo "Maintainer approvals on ${head_sha}: ${count} of ${required} required $(jq -r 'join(", ")' <<<"$approvers")"
+            if (( count < required )); then
+              echo "Error: v${version} needs ${required} maintainer approvals on PR #${number}'s head commit, found ${count}"
+              exit 1
+            fi
+          fi
+
+          echo "Tagging v${version} for PR #${number}"
+          {
+            echo "version=${version}"
+            echo "pr=${number}"
+            echo "sha=${SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+  tag:
+    needs: find-pr
+    if: needs.find-pr.outputs.version != ''
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.find-pr.outputs.sha }}
+          persist-credentials: false
+
+      - name: Import GPG signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          # The ORAS project release key, the same one .goreleaser.yml signs the
+          # artifacts with. Overridable so forks can test with their own key.
+          SIGNING_KEY: ${{ vars.RELEASE_SIGNING_KEY || 'C6FC42F0DE84A345FAADB742F44418110791EF37' }}
+        run: |
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          # Unlock the key once so gpg-agent caches the passphrase for 'git tag -s'.
+          echo "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$SIGNING_KEY" --detach-sign --output /dev/null /dev/null
+
+      - name: Create signed tag
+        env:
+          VERSION: ${{ needs.find-pr.outputs.version }}
+          SHA: ${{ needs.find-pr.outputs.sha }}
+          SIGNING_KEY: ${{ vars.RELEASE_SIGNING_KEY || 'C6FC42F0DE84A345FAADB742F44418110791EF37' }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null; then
+            echo "Error: tag v${VERSION} already exists"
+            exit 1
+          fi
+          git config user.name "oras-project-release-bot[bot]"
+          git config user.email "362079208+oras-project-release-bot[bot]@users.noreply.github.com"
+          git -c gpg.format=openpgp -c user.signingkey="$SIGNING_KEY" \
+            tag -s "v${VERSION}" -m "Release v${VERSION}" "$SHA"
+          git verify-tag --raw "v${VERSION}" 2>&1 | grep -q "VALIDSIG .*${SIGNING_KEY}" || {
+            echo "Error: v${VERSION} is not signed by ${SIGNING_KEY}"
+            exit 1
+          }
+
+      - name: Mint release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: oras
+          permission-contents: write
+
+      - name: Push tag
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ needs.find-pr.outputs.version }}
+        run: git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v${VERSION}"

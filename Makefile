@@ -177,7 +177,7 @@ release-prep:  ## prepare release: bump version, create PR
 	@scripts/release.sh prep $(VERSION)
 
 .PHONY: release-tag
-release-tag:  ## tag release: create and push signed tag
+release-tag:  ## tag release by hand (fallback for the release-tag workflow)
 	@scripts/release.sh tag $(VERSION) $(SHA)
 
 .PHONY: release-validate

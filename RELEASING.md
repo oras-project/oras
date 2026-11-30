@@ -7,7 +7,7 @@ ORAS CLI releases are managed by [`scripts/release.sh`](scripts/release.sh), whi
 Before starting a release:
 
 - Install the GitHub CLI (`gh`) v2.68.0 or later and authenticate it. `validate` uses `gh attestation verify` with `--source-ref`, which older versions do not have.
-- Ensure the `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` GitHub Actions secrets are configured for release signing.
+- Ensure the `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` GitHub Actions secrets are configured for release signing, and that the `release` Environment holds the `RELEASE_APP_ID` variable and `RELEASE_APP_KEY` secret of the release GitHub App.
 - Configure Git commit and tag signing (GPG or SSH).
 - Install `gpg`; `publish` uses it to verify artifact signatures even if you sign with SSH.
 - Ensure the ORAS project release public key is available in [`KEYS`](KEYS) for artifact signature verification.
@@ -24,15 +24,17 @@ Run commands from the repository root. Replace `VERSION` and `COMMIT_SHA` with t
 scripts/release.sh prep VERSION
 ```
 
-The script validates the version and release branch, updates `internal/version/version.go`, creates a signed-off (DCO) release-preparation commit, pushes a branch, and opens a pull request.
+The script validates the version and release branch, updates `internal/version/version.go`, creates a signed-off (DCO) release-preparation commit, pushes a branch, and opens a pull request titled `bump: tag and release ORAS CLI vVERSION` with the `release` label.
 
-It also prints a release-vote template for Slack `#oras-maintainers`. The pull request must pass CI and receive the required maintainer super-majority approval before merging.
+The pull request description starts empty and is published word for word as the release notes. Write the notes into it during review, or leave it empty to use GoReleaser's default changelog. Call the release vote in Slack `#oras-maintainers` by hand; the pull request must pass CI and be approved on its latest commit by [maintainers](MAINTAINERS.md) before merging: 2 votes for a patch release, 4 for a minor or major release, where a maintainer who opened the pull request counts as one vote. Pre-releases have no approval threshold.
 
 Releases for the current series and new minor versions are prepared from `main`. Patch releases for older series must use their corresponding `release-X.Y` branch. Set `ORAS_MAIN_RELEASE_VERSION` to override the release series detected for `main` when necessary.
 
 ### 2. Tag the release
 
-After the release pull request is approved and merged, tag the merged commit:
+Merging the labelled pull request into `main` tags the release. The [`release-tag`](.github/workflows/release-tag.yml) workflow finds the merged pull request, checks that its title and `internal/version/version.go` agree on the version, that `BuildMetadata` is empty, and, for a stable release, that enough maintainers approved the pull request's head commit, and pushes a `vVERSION` tag signed with the ORAS project release key. The tag is pushed with the `oras-project-release-bot` GitHub App token from the `release` Environment, since only the App can bypass the tag ruleset and a tag pushed with `GITHUB_TOKEN` would not start the release workflows.
+
+A merged pull request cannot be replayed, so if the workflow fails, or the release was merged into a `release-X.Y` branch, tag the merged commit by hand:
 
 ```sh
 scripts/release.sh tag VERSION COMMIT_SHA
@@ -131,5 +133,6 @@ The attestations are Sigstore bundles, so they can also be downloaded with `gh a
 ## Implementation references
 
 - [`scripts/release.sh`](scripts/release.sh)
+- [`release-tag.yml`](.github/workflows/release-tag.yml)
 - [`.goreleaser.yml`](.goreleaser.yml)
 - [Release workflows](.github/workflows)
