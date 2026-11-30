@@ -123,12 +123,16 @@ jobs:
             # their review; comments do not change it.
             approvers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${number}/reviews" --jq '.[]' |
               jq -sc --arg head "$head_sha" --argjson maintainers "$maintainers" '
-                map(select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED"))
+                map(select(.user != null and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")))
                 | group_by(.user.login | ascii_downcase)
                 | map(max_by(.submitted_at))
                 | map(select(.state == "APPROVED" and .commit_id == $head
                     and ((.user.login | ascii_downcase) as $u | $maintainers | index($u))))
                 | map(.user.login)')
+            # A maintainer who opens the bump PR counts as one vote.
+            author=$(jq -r '.user.login' <<<"$pr")
+            approvers=$(jq -c --arg a "$author" --argjson m "$maintainers" \
+              'if ($m | index($a | ascii_downcase)) then . + [$a] else . end' <<<"$approvers")
             count=$(jq length <<<"$approvers")
             echo "Maintainer approvals on ${head_sha}: ${count} of ${required} required $(jq -r 'join(", ")' <<<"$approvers")"
             if (( count < required )); then
