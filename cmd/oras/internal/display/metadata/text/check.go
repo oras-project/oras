@@ -76,6 +76,12 @@ func artifactHeading(artifact model.CheckedArtifact) string {
 
 func (h *checkHandler) printResult(result model.CheckResult, layout *model.CheckedLayout) error {
 	lines := []string{fmt.Sprintf("Checked %d nodes: %d verified, %d failed", result.Verified+len(result.Failures), result.Verified, len(result.Failures))}
+	if result.Referrers != nil {
+		lines = append(lines, fmt.Sprintf("Referrers: %d", *result.Referrers))
+	}
+	for _, note := range result.Notes {
+		lines = append(lines, "Note: "+note)
+	}
 	for _, f := range result.Failures {
 		lines = append(lines, findingLine(f))
 	}

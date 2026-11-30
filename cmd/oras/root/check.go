@@ -65,7 +65,8 @@ type checkOptions struct {
 	option.Format
 	option.Terminal
 
-	concurrency int
+	concurrency      int
+	includeReferrers bool
 	// extraTags are the tags after the first in a comma-separated reference.
 	// A reference passed with --oci-layout-path is never split.
 	extraTags []string
@@ -77,7 +78,7 @@ func checkCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check [flags] [<name>[:<tag>[,<tag>...]|@<digest>]]",
 		Short: "[Experimental] Verify that an artifact or OCI image layout is complete and intact",
-		Long: `[Experimental] Verify that an artifact or OCI image layout is complete and intact
+		Long: fmt.Sprintf(`[Experimental] Verify that an artifact or OCI image layout is complete and intact
 
 The check reads the manifest, config and every layer of the artifact, in a
 registry or an OCI image layout, and proves that each one is present and
@@ -93,10 +94,24 @@ read once, and a missing, corrupt or invalid blob is reported for each tag
 that uses it. A digest cannot be combined with other references. A name given
 with --oci-layout-path is one reference, even when it contains a comma.
 
+With --include-referrers, the artifact is checked first and then each referrer
+is checked. Referrers of manifests nested in an index are included, whether
+the index is the artifact, nested inside it, or itself a referrer, as are
+referrers of referrers. The subject of each referrer must name the manifest
+it was listed for. Referrers that cannot be listed are reported as unable to
+check. The walk stops at %d levels or %d referrers, and that limit is reported as unable to
+check rather than as a pass. --distribution-spec selects how a registry lists
+referrers, as it does for cp and backup. The flag needs an artifact reference,
+so a whole layout is still checked without it. With --platform, the check
+follows the manifest for that platform. Referrers of the multi-platform index
+and attestations inside it are left out, and the result says so when any are
+left out.
+
 The check only proves that content matches its digests. It does not detect that
 a tag was moved to other content, and it does not prove who published the
 content. A blob that a registry cut short may be reported as unable to check
-rather than as corrupt.
+rather than as corrupt. A backup made without its referrers still passes,
+because a layout can only show the referrers it holds.
 
 Example - Check an artifact in a registry:
   oras check localhost:5000/hello-world:v1
@@ -111,6 +126,12 @@ Example - Check an artifact by digest:
 Example - Check an artifact in an OCI image layout:
   oras check --oci-layout ./layout-dir:v1
 
+Example - Check an artifact and its referrers:
+  oras check --include-referrers localhost:5000/hello-world:v1
+
+Example - Check referrers using the Referrers Tag Schema:
+  oras check --include-referrers --distribution-spec v1.1-referrers-tag localhost:5000/hello-world:v1
+
 Example - Check a whole OCI image layout directory or tar archive:
   oras check --oci-layout ./layout-dir
   oras check --oci-layout ./layout.tar
@@ -124,7 +145,7 @@ Example - [Experimental] Check an artifact and print the result in JSON:
 
 Example - [Experimental] Check an artifact and print whether it passed, using the given Go template:
   oras check --format go-template --template "{{.ok}}" localhost:5000/hello-world:v1
-`,
+`, defaultMaxReferrerDepth, defaultMaxReferrerCount),
 		Args: func(cmd *cobra.Command, args []string) error {
 			if opts.Path != "" {
 				return oerrors.CheckArgs(argument.AtMost(1), "the artifact reference to check")(cmd, args)
@@ -153,6 +174,8 @@ Example - [Experimental] Check an artifact and print whether it passed, using th
 	}
 
 	cmd.Flags().IntVarP(&opts.concurrency, "concurrency", "", defaultCheckConcurrency, "number of blobs checked at the same time; 0 or less uses the default")
+	cmd.Flags().BoolVar(&opts.includeReferrers, "include-referrers", false, "check the artifact together with its referrers (e.g., attestations, SBOMs)")
+	opts.EnableDistributionSpecFlag()
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -170,6 +193,9 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	}
 	isLayout := opts.Target.Type == option.TargetTypeOCILayout
 	if isLayout && opts.Reference == "" && (!opts.IsOCILayout || opts.Path == opts.RawReference) {
+		if opts.includeReferrers {
+			return errors.New("--include-referrers needs an artifact reference")
+		}
 		if opts.Platform.Platform != nil {
 			return errors.New("--platform cannot be used when checking a whole OCI image layout")
 		}
@@ -180,8 +206,10 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	}
 
 	var src oras.ReadOnlyTarget
+	var layout *checkLayout
 	if isLayout {
-		layout, err := newCheckLayout(opts.Path)
+		var err error
+		layout, err = newCheckLayout(opts.Path)
 		if err != nil {
 			return fmt.Errorf("invalid argument %q: %w", opts.RawReference, err)
 		}
@@ -194,10 +222,19 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 		src = repo
 	}
 
+	var referrers *referrerCheck
+	if opts.includeReferrers {
+		lister, err := newReferrerLister(src, layout)
+		if err != nil {
+			return err
+		}
+		referrers = &referrerCheck{lister: lister}
+	}
+
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = opts.Platform.Platform
 	references := append([]string{opts.Reference}, opts.extraTags...)
-	return doCheck(ctx, src, opts.Path, references, resolveOpts, isLayout, opts.concurrency, out)
+	return runCheckSession(ctx, src, opts.Path, references, resolveOpts, isLayout, opts.concurrency, out, referrers)
 }
 
 // checkOutput is where a check reports each node and its result.
@@ -280,6 +317,13 @@ type checker struct {
 	// foreign holds the digests of foreign layers, which oras-go drops from
 	// the walk.
 	foreign map[digest.Digest]bool
+	// required are artifacts the user asked for. A missing one is a failure
+	// even when a referrer reaches it only by its subject. Nil during the
+	// artifact's own walk, which already treats its root as required.
+	required map[digest.Digest]bool
+	// skipSubjects are nodes that have already been checked. A subject edge
+	// back to one of them is not walked again.
+	skipSubjects map[digest.Digest]bool
 }
 
 // descKey identifies a node by the digest and size a manifest claims for it.
@@ -301,6 +345,9 @@ type resolvedRef struct {
 	// ref and err are set when the tag did not resolve.
 	ref string
 	err error
+	// index is the multi-platform index that --platform replaced, when
+	// --include-referrers is set. Its referrers are not part of the walk.
+	index *ocispec.Descriptor
 }
 
 // artifactReport is the outcome of checking one artifact.
@@ -313,6 +360,12 @@ type artifactReport struct {
 	skipped    int
 	failures   []checkFinding
 	warnings   []checkFinding
+	// referrers is set when --include-referrers was requested. It counts the
+	// referrer manifests that were confirmed, not the nodes inside them.
+	referrers *int
+	// notes are remarks that do not fail the check, such as index referrers
+	// left out by --platform.
+	notes []string
 	// finished is false when the walk stopped before this artifact was done.
 	finished bool
 }
@@ -333,9 +386,17 @@ type checkSession struct {
 	// not be checked is left out, so a later tag can try it again.
 	remembered map[descKey]checkFinding
 	printed    map[digest.Digest]bool
+	// referrers is set when --include-referrers was requested.
+	referrers *referrerCheck
+	// requested are the artifacts the user asked for, by manifest digest.
+	requested map[digest.Digest]bool
 }
 
-func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
+func doCheck(ctx context.Context, src oras.ReadOnlyTarget, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
+	return runCheckSession(ctx, src, "example", references, resolveOpts, isLayout, concurrency, out, nil)
+}
+
+func runCheckSession(ctx context.Context, src oras.ReadOnlyTarget, repository string, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput, referrers *referrerCheck) error {
 	if concurrency <= 0 {
 		concurrency = defaultCheckConcurrency
 	}
@@ -363,10 +424,17 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, re
 		verifiedSet: oras.NewVerifiedSet(),
 		remembered:  make(map[descKey]checkFinding),
 		printed:     make(map[digest.Digest]bool),
+		referrers:   referrers,
+		requested:   make(map[digest.Digest]bool),
 	}
 	items, err := session.resolve(ctx, references)
 	if err != nil {
 		return err
+	}
+	for _, item := range items {
+		if item.err == nil && item.desc.Digest != "" {
+			session.requested[item.desc.Digest] = true
+		}
 	}
 	var reports []artifactReport
 	for _, item := range items {
@@ -396,19 +464,19 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, re
 // grouped, in the order they were given.
 func (s *checkSession) resolve(ctx context.Context, references []string) ([]resolvedRef, error) {
 	if len(references) == 1 {
-		desc, err := oras.Resolve(ctx, s.src, references[0], s.resolveOpts)
+		desc, index, err := s.resolveDescriptor(ctx, references[0])
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve %q: %w", references[0], err)
 		}
-		return []resolvedRef{{desc: desc, tags: checkTags(references[0])}}, nil
+		return []resolvedRef{{desc: desc, tags: checkTags(references[0]), index: index}}, nil
 	}
 	var items []resolvedRef
-	index := make(map[digest.Digest]int)
+	byDigest := make(map[digest.Digest]int)
 	for _, ref := range references {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		desc, err := oras.Resolve(ctx, s.src, ref, s.resolveOpts)
+		desc, index, err := s.resolveDescriptor(ctx, ref)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -421,14 +489,43 @@ func (s *checkSession) resolve(ctx context.Context, references []string) ([]reso
 			items = append(items, resolvedRef{ref: ref, err: err})
 			continue
 		}
-		if i, ok := index[desc.Digest]; ok {
+		if i, ok := byDigest[desc.Digest]; ok {
 			items[i].tags = addCheckTag(items[i].tags, ref)
+			if items[i].index == nil {
+				items[i].index = index
+			}
 			continue
 		}
-		index[desc.Digest] = len(items)
-		items = append(items, resolvedRef{desc: desc, tags: checkTags(ref)})
+		byDigest[desc.Digest] = len(items)
+		items = append(items, resolvedRef{desc: desc, tags: checkTags(ref), index: index})
 	}
 	return items, nil
+}
+
+// resolveDescriptor resolves one reference. When --platform and
+// --include-referrers are both set and the tag names an index, index is that
+// index so its referrers can be reported as left out. The returned descriptor
+// is the manifest the check walks.
+func (s *checkSession) resolveDescriptor(ctx context.Context, ref string) (ocispec.Descriptor, *ocispec.Descriptor, error) {
+	if s.referrers == nil || s.resolveOpts.TargetPlatform == nil {
+		desc, err := oras.Resolve(ctx, s.src, ref, s.resolveOpts)
+		return desc, nil, err
+	}
+	plain := s.resolveOpts
+	plain.TargetPlatform = nil
+	original, err := oras.Resolve(ctx, s.src, ref, plain)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	selected, err := oras.Resolve(ctx, s.src, ref, s.resolveOpts)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	if !isCheckIndex(original.MediaType) || selected.Digest == original.Digest {
+		return selected, nil, nil
+	}
+	index := original
+	return selected, &index, nil
 }
 
 // checkTags is the tag to record for a reference. A digest has none.
@@ -485,69 +582,105 @@ func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactRe
 		byOther:    map[digest.Digest]bool{item.desc.Digest: true},
 		foreign:    make(map[digest.Digest]bool),
 	}
+	_, failures, warnings, seen, err := s.walk(ctx, c, item.desc)
+	var referrerCount *int
+	var notes []string
+	// Referrers are checked only after the artifact walk has finished, so a
+	// failure while listing them cannot change what the artifact's own walk found.
+	if err == nil && s.referrers != nil {
+		c.required = s.requested
+		c.skipSubjects = checkedSubjects(item.desc.Digest, seen, failures, warnings)
+		count, refFailures, refWarnings, refErr := s.checkReferrers(ctx, c, item.desc, seen)
+		if item.index != nil && refErr == nil {
+			note, finding, gapErr := s.platformReferrerGap(ctx, *item.index)
+			if gapErr != nil {
+				refErr = gapErr
+			} else {
+				if finding != nil {
+					refFailures = append(refFailures, *finding)
+				}
+				if note != "" {
+					notes = append(notes, note)
+				}
+			}
+		}
+		failures = mergeFindings(seen, failures, refFailures)
+		warnings = mergeWarnings(warnings, refWarnings)
+		sortFindings(failures)
+		sortFindings(warnings)
+		referrerCount = &count
+		err = refErr
+	}
+	s.remember(failures, warnings)
+	c.mu.Lock()
+	skippedCount := len(c.foreign)
+	c.mu.Unlock()
+	return artifactReport{
+		root:      item.desc,
+		tags:      item.tags,
+		verified:  len(seen),
+		skipped:   skippedCount,
+		failures:  failures,
+		warnings:  warnings,
+		referrers: referrerCount,
+		notes:     notes,
+		finished:  err == nil,
+	}, err
+}
+
+// walk checks desc and the nodes it references. seen is the digests that passed.
+func (s *checkSession) walk(ctx context.Context, c *checker, desc ocispec.Descriptor) (verified int, failures, warnings []checkFinding, seen map[digest.Digest]bool, err error) {
 	var skipMu sync.Mutex
 	skipped := make(map[descKey]checkFinding)
 	graphSrc := content.ReadOnlyStorage(s.src)
 	if s.progress != nil {
 		graphSrc = s.progress
 	}
-	report, err := oras.VerifyGraph(ctx, graphSrc, item.desc, oras.VerifyGraphOptions{
+	report, err := oras.VerifyGraph(ctx, graphSrc, desc, oras.VerifyGraphOptions{
 		Concurrency:    s.concurrency,
 		KnownVerified:  s.verifiedSet,
 		FindSuccessors: c.findSuccessors,
-		PreVerify: func(_ context.Context, desc ocispec.Descriptor) error {
+		PreVerify: func(_ context.Context, node ocispec.Descriptor) error {
 			s.mu.Lock()
-			finding, ok := s.remembered[keyOf(desc)]
+			finding, ok := s.remembered[keyOf(node)]
 			s.mu.Unlock()
 			if !ok {
 				return nil
 			}
 			skipMu.Lock()
-			skipped[keyOf(desc)] = finding
+			skipped[keyOf(node)] = finding
 			skipMu.Unlock()
-			if err := s.noteProgress(desc, finding.err, false); err != nil {
+			if err := s.noteProgress(node, finding.err, false); err != nil {
 				return err
 			}
 			return oras.SkipNode
 		},
-		PostVerify: func(_ context.Context, desc ocispec.Descriptor, verifyErr error) error {
+		PostVerify: func(_ context.Context, node ocispec.Descriptor, verifyErr error) error {
 			if s.progress != nil {
-				return s.noteProgress(desc, verifyErr, false)
+				return s.noteProgress(node, verifyErr, false)
 			}
 			status := "Verified"
 			if verifyErr != nil {
 				status = "Failed"
 			}
-			return s.printOnce(desc, status)
+			return s.printOnce(node, status)
 		},
-		OnVerifySkipped: func(_ context.Context, desc ocispec.Descriptor) error {
+		OnVerifySkipped: func(_ context.Context, node ocispec.Descriptor) error {
 			if s.progress != nil {
-				return s.noteProgress(desc, nil, true)
+				return s.noteProgress(node, nil, true)
 			}
-			return s.printOnce(desc, "Verified")
+			return s.printOnce(node, "Verified")
 		},
 	})
-	verified, failures, warnings := c.collect(report, skipped)
-	s.remember(failures, warnings)
-	c.mu.Lock()
-	skippedCount := len(c.foreign)
-	c.mu.Unlock()
-	return artifactReport{
-		root:     item.desc,
-		tags:     item.tags,
-		verified: verified,
-		skipped:  skippedCount,
-		failures: failures,
-		warnings: warnings,
-		finished: err == nil,
-	}, err
+	verified, failures, warnings, seen = c.collect(report, skipped)
+	return verified, failures, warnings, seen, err
 }
 
 // collect turns a walk into verified nodes, failures and warnings. Nodes
 // skipped because they were already verified count as verified. Nodes skipped
 // because they failed for an earlier tag count as failures.
-func (c *checker) collect(report *oras.VerifyGraphReport, skipped map[descKey]checkFinding) (verified int, failures, warnings []checkFinding) {
-	seen := make(map[digest.Digest]bool)
+func (c *checker) collect(report *oras.VerifyGraphReport, skipped map[descKey]checkFinding) (verified int, failures, warnings []checkFinding, seen map[digest.Digest]bool) {
+	seen = make(map[digest.Digest]bool)
 	if report != nil {
 		for _, desc := range report.Verified {
 			if desc.Digest != "" {
@@ -582,7 +715,7 @@ func (c *checker) collect(report *oras.VerifyGraphReport, skipped map[descKey]ch
 	}
 	sortFindings(failures)
 	sortFindings(warnings)
-	return len(seen), failures, warnings
+	return len(seen), failures, warnings, seen
 }
 
 // remember keeps failures that will still be failures if another tag tries
@@ -701,6 +834,8 @@ func (s *checkSession) artifact(report artifactReport) model.CheckedArtifact {
 	result.Skipped = report.skipped
 	result.Failures = modelFindings(report.failures)
 	result.Warnings = modelFindings(report.warnings)
+	result.Referrers = report.referrers
+	result.Notes = report.notes
 	result.OK = report.finished && len(report.failures) == 0
 	artifact := model.CheckedArtifact{Tags: tags, CheckResult: result}
 	if report.resolveErr != nil {
@@ -1291,8 +1426,12 @@ func (c *checker) findSuccessors(ctx context.Context, fetcher content.Fetcher, d
 		c.byOther[config.Digest] = true
 	}
 	if subject != nil {
-		successors = append(successors, *subject)
 		c.bySubject[subject.Digest] = true
+		// A referrer's subject points back at a node that was already checked.
+		// Walking it again would let that node's result depend on the referrer.
+		if !c.skipSubjects[subject.Digest] {
+			successors = append(successors, *subject)
+		}
 	}
 	return successors, nil
 }
@@ -1405,9 +1544,9 @@ func modelFindings(findings []checkFinding) []model.CheckFinding {
 // isAbsentSubject reports whether a failed node is a subject that is simply
 // not in the target. The OCI image spec allows that, so it is only a warning.
 // A subject that is present but fails, a node that is also reached another way,
-// and the artifact that was asked for are always failures.
+// and every artifact that was asked for are always failures.
 func (c *checker) isAbsentSubject(f checkFinding) bool {
-	if f.class != classMissing || f.desc.Digest == c.root.Digest {
+	if f.class != classMissing || f.desc.Digest == c.root.Digest || c.required[f.desc.Digest] {
 		return false
 	}
 	c.mu.Lock()

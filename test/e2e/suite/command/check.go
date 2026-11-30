@@ -68,8 +68,13 @@ var _ = Describe("ORAS beginners:", func() {
 	When("running check command", func() {
 		It("should show help description with the experimental notice", func() {
 			ORAS("check", "--help").
-				MatchKeyWords("[Experimental]", ExampleDesc, "--concurrency", "--platform", "--oci-layout").
+				MatchKeyWords("[Experimental]", ExampleDesc, "--concurrency", "--include-referrers", "--distribution-spec", "--platform", "--oci-layout").
 				Exec()
+		})
+
+		It("should fail when --include-referrers is used without an artifact reference", func() {
+			ORAS("check", Flags.IncludeReferrers, Flags.Layout, GinkgoT().TempDir()).ExpectFailure().
+				MatchErrKeyWords("Error:", "--include-referrers needs an artifact reference").Exec()
 		})
 
 		It("should fail when no artifact reference is given", func() {
@@ -324,6 +329,39 @@ var _ = Describe("Common registry users:", func() {
 				MatchKeyWords("Checked 8 nodes: 8 verified, 0 failed").Exec()
 			ORAS("check", RegistryRef(ZOTHost, repo, ma.Tag), "--platform", "linux/arm64").
 				MatchKeyWords("Checked 3 nodes: 3 verified, 0 failed").Exec()
+		})
+
+		It("should check an artifact and its referrers from a registry and from a backup", func() {
+			srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+			// ZOT serves the Referrers API. The fallback registry stores the
+			// same artifact with the referrers tag schema.
+			ORAS("check", Flags.IncludeReferrers, Flags.DistributionSpec, "v1.1-referrers-api", srcRef).
+				MatchKeyWords("Referrers: 2", "0 failed").Exec()
+			ORAS("check", Flags.IncludeReferrers, Flags.DistributionSpec, "v1.1-referrers-tag", RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).
+				MatchKeyWords("Referrers: 2", "0 failed").Exec()
+
+			tempDir := GinkgoT().TempDir()
+			backupDir := filepath.Join(tempDir, "backup-dir")
+			backupTar := filepath.Join(tempDir, "backup.tar")
+			plainDir := filepath.Join(tempDir, "plain-dir")
+			ORAS("backup", "--output", backupDir, Flags.IncludeReferrers, srcRef).Exec()
+			ORAS("backup", "--output", backupTar, Flags.IncludeReferrers, srcRef).Exec()
+			ORAS("backup", "--output", plainDir, srcRef).Exec()
+
+			// A backup records the full reference as the layout tag.
+			ORAS("check", Flags.IncludeReferrers, ociLayoutPath, backupDir, srcRef).
+				MatchKeyWords("Referrers: 2", "0 failed").Exec()
+			ORAS("check", Flags.IncludeReferrers, ociLayoutPath, backupTar, srcRef).
+				MatchKeyWords("Referrers: 2", "0 failed").Exec()
+			// A backup made without referrers holds none. That is not a failed check.
+			ORAS("check", Flags.IncludeReferrers, ociLayoutPath, plainDir, srcRef).
+				MatchKeyWords("Referrers: 0", "0 failed").Exec()
+
+			replaceBlob(backupDir, foobar.SignatureImageReferrer.Digest.String(), []byte("not the referrer manifest"))
+			// The scan cannot read the manifest, so it cannot tell that this blob
+			// is a referrer. The check fails as unable to check, not as corrupt.
+			ORAS("check", Flags.IncludeReferrers, ociLayoutPath, backupDir, srcRef).ExpectFailure().
+				MatchKeyWords("Unable to check:", foobar.SignatureImageReferrer.Digest.String()).Exec()
 		})
 
 		It("should fail when the tag is not in the registry", func() {

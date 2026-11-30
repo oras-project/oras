@@ -91,6 +91,47 @@ func TestCheckHandler_Render_severalArtifacts(t *testing.T) {
 	}
 }
 
+func TestCheckHandler_Render_referrers(t *testing.T) {
+	result := model.NewCheckResult()
+	result.OK = true
+	result.Verified = 4
+	n := 2
+	result.Referrers = &n
+	buf := &bytes.Buffer{}
+	handler := NewCheckHandler(output.NewPrinter(buf, buf))
+	if err := handler.OnChecked(&model.Check{Complete: true, Artifacts: []model.CheckedArtifact{{Tags: []string{"v1"}, CheckResult: result}}}); err != nil {
+		t.Fatalf("OnChecked() error = %v", err)
+	}
+	if err := handler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	want := "Checked 4 nodes: 4 verified, 0 failed\nReferrers: 2\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Render() =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestCheckHandler_Render_platformNote(t *testing.T) {
+	result := model.NewCheckResult()
+	result.OK = true
+	result.Verified = 3
+	n := 1
+	result.Referrers = &n
+	result.Notes = []string{"1 referrer of the multi-platform index is not checked with --platform"}
+	buf := &bytes.Buffer{}
+	handler := NewCheckHandler(output.NewPrinter(buf, buf))
+	if err := handler.OnChecked(&model.Check{Complete: true, Artifacts: []model.CheckedArtifact{{Tags: []string{"v1"}, CheckResult: result}}}); err != nil {
+		t.Fatalf("OnChecked() error = %v", err)
+	}
+	if err := handler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	want := "Checked 3 nodes: 3 verified, 0 failed\nReferrers: 1\nNote: 1 referrer of the multi-platform index is not checked with --platform\n"
+	if got := buf.String(); got != want {
+		t.Errorf("Render() =\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestCheckHandler_Render_incomplete(t *testing.T) {
 	buf := &bytes.Buffer{}
 	handler := NewCheckHandler(output.NewPrinter(buf, buf))
