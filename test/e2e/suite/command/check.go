@@ -358,8 +358,10 @@ var _ = Describe("Common registry users:", func() {
 				MatchKeyWords("Referrers: 0", "0 failed").Exec()
 
 			replaceBlob(backupDir, foobar.SignatureImageReferrer.Digest.String(), []byte("not the referrer manifest"))
+			// The scan cannot read the manifest, so it cannot tell that this blob
+			// is a referrer. The check fails as unable to check, not as corrupt.
 			ORAS("check", Flags.IncludeReferrers, ociLayoutPath, backupDir, srcRef).ExpectFailure().
-				MatchKeyWords("Corrupt:").Exec()
+				MatchKeyWords("Unable to check:", foobar.SignatureImageReferrer.Digest.String()).Exec()
 		})
 
 		It("should fail when the tag is not in the registry", func() {
