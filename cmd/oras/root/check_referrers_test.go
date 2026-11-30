@@ -187,7 +187,12 @@ func Test_check_referrers_corruptReferrerKeepsTheArtifact(t *testing.T) {
 	b.writeBlob(sig, bytes.Repeat([]byte("x"), int(sig.Size)))
 
 	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
-	wantFailure(t, out, err, "Corrupt")
+	// The manifest cannot be read, so the scan cannot tell that it refers to
+	// this artifact. It is unable to check, not corrupt content of the artifact.
+	wantFailure(t, out, err, "Unable to check")
+	if strings.Contains(out, "Corrupt:") || strings.Contains(out, "Missing:") {
+		t.Errorf("an unreadable manifest was reported as missing or corrupt\n%s", out)
+	}
 	if !strings.Contains(out, sig.Digest.String()) {
 		t.Errorf("the corrupt referrer is not named\n%s", out)
 	}
@@ -244,7 +249,10 @@ func Test_check_referrers_unreadableLayoutManifest(t *testing.T) {
 	b.tag(other, "other")
 
 	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
-	wantFailure(t, out, err, "Missing")
+	wantFailure(t, out, err, "Unable to check")
+	if strings.Contains(out, "Missing:") || strings.Contains(out, "Corrupt:") {
+		t.Errorf("an unrelated unreadable manifest was reported as missing or corrupt\n%s", out)
+	}
 	if !strings.Contains(out, other.Digest.String()) {
 		t.Errorf("the unreadable manifest is not named\n%s", out)
 	}
@@ -320,6 +328,48 @@ func Test_check_referrers_ofAReferrer(t *testing.T) {
 	wantFailure(t, out, err, "Missing")
 	if !strings.Contains(out, "Referrers: 2") || !strings.Contains(out, nestedLayer.Digest.String()) {
 		t.Errorf("the nested referrer was not checked\n%s", out)
+	}
+}
+
+func Test_check_referrers_nestedIndex(t *testing.T) {
+	b := newLayoutBuilder(t)
+	layer := b.blob(testLayerType, []byte("nested child"))
+	child, _ := b.image(nil, layer)
+	nested := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: []ocispec.Descriptor{child}})
+	root := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: []ocispec.Descriptor{nested}})
+	b.tag(root, "v1")
+	sigLayer := b.blob(testLayerType, []byte("sig of nested child"))
+	sig, _ := b.image(&child, sigLayer)
+	b.tag(sig, "sig")
+	os.Remove(b.blobPath(sigLayer))
+
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	wantFailure(t, out, err, "Missing")
+	if !strings.Contains(out, "Referrers: 1") || !strings.Contains(out, sigLayer.Digest.String()) {
+		t.Errorf("a referrer of a manifest nested in an index was not checked\n%s", out)
+	}
+}
+
+func Test_check_referrers_underReferrerIndex(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+	inner, _ := b.image(nil, b.blob(testLayerType, []byte("inside referrer index")))
+	refIndex := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+		Versioned: specVersion,
+		Manifests: []ocispec.Descriptor{inner},
+		Subject:   &manifest,
+	})
+	b.tag(refIndex, "refindex")
+	sigLayer := b.blob(testLayerType, []byte("sig of referrer child"))
+	sig, _ := b.image(&inner, sigLayer)
+	b.tag(sig, "sig")
+	os.Remove(b.blobPath(sigLayer))
+
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	wantFailure(t, out, err, "Missing")
+	if !strings.Contains(out, "Referrers: 2") || !strings.Contains(out, sigLayer.Digest.String()) {
+		t.Errorf("a referrer of a manifest inside a referrer index was not checked\n%s", out)
 	}
 }
 
@@ -761,6 +811,24 @@ func Test_layoutReferrerLister_scanProblems(t *testing.T) {
 	}
 	if strings.Contains(out, blob.Digest.String()) {
 		t.Errorf("a non-manifest index entry was treated as a referrer\n%s", out)
+	}
+}
+
+func Test_layoutReferrerLister_unrelatedCorrupt(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+	other, _ := b.image(nil, b.blob(testLayerType, []byte("corrupt other")))
+	b.tag(other, "corrupt")
+	b.writeBlob(other, bytes.Repeat([]byte("x"), int(other.Size)))
+
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	wantFailure(t, out, err, "Unable to check")
+	if strings.Contains(out, "Missing:") || strings.Contains(out, "Corrupt:") {
+		t.Errorf("an unrelated unreadable manifest was reported as missing or corrupt\n%s", out)
+	}
+	if !strings.Contains(out, other.Digest.String()) {
+		t.Errorf("the unreadable manifest was not named\n%s", out)
 	}
 }
 

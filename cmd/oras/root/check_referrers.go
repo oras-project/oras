@@ -115,7 +115,6 @@ func (l *layoutReferrerLister) prepare(ctx context.Context) error {
 
 func (l *layoutReferrerLister) load(ctx context.Context) {
 	l.bySubject = make(map[digest.Digest][]ocispec.Descriptor)
-	c := &checker{isLayout: true}
 	seen := make(map[digest.Digest]bool)
 	for _, desc := range l.src.manifests {
 		if err := ctx.Err(); err != nil {
@@ -140,7 +139,9 @@ func (l *layoutReferrerLister) load(ctx context.Context) {
 				l.err = ctx.Err()
 				return
 			}
-			l.failures = append(l.failures, checkFinding{desc: desc, class: c.classify(err), err: err})
+			// The manifest may be unrelated to the artifact, so a read error is
+			// not reported as missing or corrupt content of this artifact.
+			l.failures = append(l.failures, checkFinding{desc: desc, class: classUnchecked, err: err})
 			continue
 		}
 		subject, err := manifestSubject(body)
@@ -174,7 +175,8 @@ func (l *layoutReferrerLister) ListingFailures(ctx context.Context) ([]checkFind
 }
 
 // referrerNode is one manifest whose referrers are still to be listed.
-// depth is 0 for the artifact and for the child manifests of an index.
+// depth is the number of referrer hops from the artifact. A child of an
+// index keeps that index's depth.
 type referrerNode struct {
 	desc  ocispec.Descriptor
 	depth int
@@ -220,14 +222,16 @@ func (s *checkSession) checkReferrers(ctx context.Context, c *checker, root ocis
 			failures = append(failures, referrerIndexFinding(job.desc, childErr))
 			continue
 		}
-		if job.desc.Digest == root.Digest {
-			for _, child := range children {
-				if !isCheckManifest(child.MediaType) || child.Digest == "" || visited[child.Digest] {
-					continue
-				}
-				visited[child.Digest] = true
-				queue = append(queue, referrerNode{desc: child, depth: 0})
+		// Children of an index are not its referrers, but they can have referrers
+		// of their own. Expand every index: one nested in the artifact, and one
+		// that is itself a referrer. Depth counts referrer hops, so a child
+		// keeps the index's depth.
+		for _, child := range children {
+			if !isCheckManifest(child.MediaType) || child.Digest == "" || visited[child.Digest] {
+				continue
 			}
+			visited[child.Digest] = true
+			queue = append(queue, referrerNode{desc: child, depth: job.depth})
 		}
 		refs, listErr := s.referrers.lister.ListReferrers(ctx, job.desc)
 		if listErr != nil {

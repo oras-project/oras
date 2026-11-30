@@ -95,10 +95,11 @@ that uses it. A digest cannot be combined with other references. A name given
 with --oci-layout-path is one reference, even when it contains a comma.
 
 With --include-referrers, the artifact is checked first and then each referrer
-is checked, including referrers of an index's child manifests and referrers of
-referrers. The subject of each referrer must name the manifest it was listed
-for. Referrers that cannot be listed are reported as unable to check. The walk
-stops at %d levels or %d referrers, and that limit is reported as unable to
+is checked. Referrers of manifests nested in an index are included, whether
+the index is the artifact, nested inside it, or itself a referrer, as are
+referrers of referrers. The subject of each referrer must name the manifest
+it was listed for. Referrers that cannot be listed are reported as unable to
+check. The walk stops at %d levels or %d referrers, and that limit is reported as unable to
 check rather than as a pass. --distribution-spec selects how a registry lists
 referrers, as it does for cp and backup. The flag needs an artifact reference,
 so a whole layout is still checked without it. With --platform, the check
