@@ -1671,6 +1671,26 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 		}
 	})
 
+	t.Run("a manifest listed twice stays checked", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		m, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+		b.tag(m, "v1")
+		b.tag(m, "v2")
+
+		out, screen, err := runCheckTTY(t, func(checkOut checkOutput) error {
+			return doCheckWholeLayout(context.Background(), b.dir, 1, checkOut)
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v\noutput:\n%s", err, out)
+		}
+		if !strings.Contains(out, "Checked 3 nodes: 3 verified, 0 failed") {
+			t.Errorf("summary = %q, want 3 verified, 0 failed", out)
+		}
+		if !strings.Contains(screen, "Checked") || strings.Contains(screen, "✗") {
+			t.Errorf("progress = %q, want Checked and no failure", screen)
+		}
+	})
+
 	t.Run("manifest with wrong layer size in descriptor", func(t *testing.T) {
 		b := newLayoutBuilder(t)
 		layer := b.blob(testLayerType, []byte("real content"))

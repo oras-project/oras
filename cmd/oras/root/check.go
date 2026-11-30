@@ -1139,7 +1139,13 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 			}
 			return c.printStatus(desc, "Failed")
 		}
+		// A manifest listed twice is fetched again, which opens another row.
+		// Finish that row as checked. A skipped node was not fetched, so it
+		// has no new row.
 		if desc.Digest != "" && result.printedVerified[desc.Digest] {
+			if c.progress != nil && !skipped {
+				return c.progress.Finish(desc, nil)
+			}
 			return nil
 		}
 		// A node that could not be checked may succeed on a later manifest.
