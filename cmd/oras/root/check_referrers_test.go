@@ -735,3 +735,457 @@ func Test_check_referrers_platformLeavesIndexReferrers(t *testing.T) {
 		}
 	})
 }
+
+// plainStorage is a target that can store blobs but cannot list referrers.
+type plainStorage struct{}
+
+func (plainStorage) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+	return nil, errors.New("not used")
+}
+
+func (plainStorage) Exists(context.Context, ocispec.Descriptor) (bool, error) {
+	return false, nil
+}
+
+func (plainStorage) Resolve(context.Context, string) (ocispec.Descriptor, error) {
+	return ocispec.Descriptor{}, errors.New("not used")
+}
+
+func Test_newReferrerLister_unsupportedTarget(t *testing.T) {
+	_, err := newReferrerLister(plainStorage{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot list referrers") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// errorListings fails while preparing the referrer index, before any referrer is fetched.
+type errorListings struct{}
+
+func (errorListings) ListReferrers(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return nil, nil
+}
+
+func (errorListings) ListingFailures(context.Context) ([]checkFinding, error) {
+	return nil, errors.New("unreadable index.json")
+}
+
+func Test_check_referrers_listingIndexFails(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+	out, err := runReferrerCheck(t, b.dir, errorListings{}, 0, 0)
+	if err == nil || !strings.Contains(err.Error(), "unreadable index.json") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if strings.Count(out, "Verified ") < 3 {
+		t.Errorf("the artifact was not checked before listing failed\n%s", out)
+	}
+}
+
+func Test_check_referrers_cancelledBeforeListing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	session := &checkSession{referrers: &referrerCheck{lister: mapReferrers{}}}
+	_, _, _, err := session.checkReferrers(ctx, &checker{}, ocispec.Descriptor{Digest: digest.FromString("root")}, map[digest.Digest]bool{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func Test_layoutReferrerLister_scanProblems(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+	// A second copy of the same manifest is not read again.
+	b.tag(manifest, "again")
+	blob := b.blob(testLayerType, []byte("not a manifest"))
+	b.tag(blob, "blob")
+	huge := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("huge"), Size: maxCheckManifestSize + 1}
+	b.tag(huge, "huge")
+	bad := b.blob(ocispec.MediaTypeImageManifest, []byte("not json"))
+	b.tag(bad, "bad")
+
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	if err == nil {
+		t.Fatalf("check passed\n%s", out)
+	}
+	if !strings.Contains(out, huge.Digest.String()) || !strings.Contains(out, "larger than the limit") {
+		t.Errorf("the oversized manifest was read or not reported\n%s", out)
+	}
+	if !strings.Contains(out, bad.Digest.String()) || !strings.Contains(out, "is not a manifest") {
+		t.Errorf("the invalid manifest was not reported\n%s", out)
+	}
+	if strings.Contains(out, blob.Digest.String()) {
+		t.Errorf("a non-manifest index entry was treated as a referrer\n%s", out)
+	}
+}
+
+func Test_layoutReferrerLister_cancelled(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+	layout, err := newCheckLayout(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister := newLayoutReferrerLister(layout)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := lister.ListingFailures(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListingFailures() err = %v", err)
+	}
+	if _, err := lister.ListReferrers(ctx, manifest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListReferrers() err = %v", err)
+	}
+}
+
+func Test_check_referrers_skippedIndexChild(t *testing.T) {
+	b := newLayoutBuilder(t)
+	layer := b.blob(testLayerType, []byte("child bytes"))
+	index := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+		Versioned: specVersion,
+		Manifests: []ocispec.Descriptor{layer},
+	})
+	b.tag(index, "v1")
+	sig, _ := b.image(&index, b.blob(testLayerType, []byte("signature")))
+	b.tag(sig, "sig")
+
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	if err != nil {
+		t.Fatalf("check failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Referrers: 1") {
+		t.Errorf("summary = %q", summary(out))
+	}
+}
+
+func Test_check_referrers_indexCannotBeParsed(t *testing.T) {
+	b := newLayoutBuilder(t)
+	bad := b.blob(ocispec.MediaTypeImageIndex, []byte("not-json"))
+	b.tag(bad, "v1")
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	wantFailure(t, out, err, "Invalid")
+	if !strings.Contains(out, bad.Digest.String()) {
+		t.Errorf("the index is not named\n%s", out)
+	}
+}
+
+func Test_check_referrers_indexTooLargeToList(t *testing.T) {
+	b := newLayoutBuilder(t)
+	child, _ := b.image(nil, b.blob(testLayerType, []byte("child")))
+	index := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: []ocispec.Descriptor{child}})
+	index.Size = maxCheckManifestSize + 1
+	b.tag(index, "v1")
+	out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+	wantFailure(t, out, err, "Unable to check")
+	if !strings.Contains(out, "larger than the limit") || !strings.Contains(out, index.Digest.String()) {
+		t.Errorf("the oversized index was read or not reported\n%s", out)
+	}
+}
+
+func Test_check_referrers_rejectedReferrer(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+
+	t.Run("too large", func(t *testing.T) {
+		huge := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("huge referrer"), Size: maxCheckManifestSize + 1}
+		out, err := runReferrerCheck(t, b.dir, mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			manifest.Digest: {huge},
+		}}, 0, 0)
+		wantFailure(t, out, err, "Unable to check")
+		if !strings.Contains(out, "larger than the limit") || !strings.Contains(out, "Referrers: 0") {
+			t.Errorf("summary = %q", summary(out))
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		missing := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("absent referrer"), Size: 8}
+		out, err := runReferrerCheck(t, b.dir, mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			manifest.Digest: {missing},
+		}}, 0, 0)
+		wantFailure(t, out, err, "Missing")
+		if !strings.Contains(out, missing.Digest.String()) {
+			t.Errorf("the missing referrer is not named\n%s", out)
+		}
+	})
+
+	t.Run("not a manifest", func(t *testing.T) {
+		bad := b.blob(ocispec.MediaTypeImageManifest, []byte("not json"))
+		out, err := runReferrerCheck(t, b.dir, mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			manifest.Digest: {bad},
+		}}, 0, 0)
+		wantFailure(t, out, err, "Invalid")
+		if !strings.Contains(out, "not a manifest") {
+			t.Errorf("summary = %q", summary(out))
+		}
+	})
+
+	t.Run("subject size and media type", func(t *testing.T) {
+		sized := manifest
+		sized.Size++
+		bySize, _ := b.image(&sized, b.blob(testLayerType, []byte("size")))
+		typed := manifest
+		typed.MediaType = "application/vnd.test.other"
+		byType, _ := b.image(&typed, b.blob(testLayerType, []byte("type")))
+		out, err := runReferrerCheck(t, b.dir, mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			manifest.Digest: {bySize, byType},
+		}}, 0, 0)
+		if err == nil || strings.Count(out, "Invalid:") != 2 {
+			t.Fatalf("err = %v, invalid lines = %d\n%s", err, strings.Count(out, "Invalid:"), out)
+		}
+		if !strings.Contains(out, bySize.Digest.String()) || !strings.Contains(out, byType.Digest.String()) {
+			t.Errorf("a mismatched referrer is not named\n%s", out)
+		}
+	})
+}
+
+// cancelOnDigest cancels ctx when digest is fetched, so the referrer walk stops.
+type cancelOnDigest struct {
+	*checkLayout
+	digest digest.Digest
+	cancel context.CancelFunc
+}
+
+func (s *cancelOnDigest) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
+	if target.Digest == s.digest {
+		s.cancel()
+		return nil, context.Canceled
+	}
+	return s.checkLayout.Fetch(ctx, target)
+}
+
+func Test_check_referrers_walkStopped(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+	layer := b.blob(testLayerType, []byte("referrer layer"))
+	sig, _ := b.image(&manifest, layer)
+	b.tag(sig, "sig")
+	layout, err := newCheckLayout(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	printer := output.NewPrinter(&out, &out)
+	printer.Verbose = true
+	err = runCheckSession(ctx, &cancelOnDigest{checkLayout: layout, digest: layer.Digest, cancel: cancel}, "example", []string{"v1"}, oras.DefaultResolveOptions, true, 0, textCheckOutput(printer), &referrerCheck{
+		lister: newLayoutReferrerLister(layout),
+	})
+	got := out.String()
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v\n%s", err, got)
+	}
+	if len(summary(got)) != 0 {
+		t.Errorf("a stopped check printed a summary: %q", summary(got))
+	}
+}
+
+func Test_mergeWarnings_duplicateAndPath(t *testing.T) {
+	same := digest.FromString("same warning")
+	base := []checkFinding{{desc: ocispec.Descriptor{Digest: same}, class: classMissing}}
+	extra := []checkFinding{
+		{desc: ocispec.Descriptor{Digest: same}, class: classMissing},
+		{path: "layout", class: classUnchecked},
+		{desc: ocispec.Descriptor{Digest: digest.FromString("other")}, class: classMissing},
+	}
+	got := mergeWarnings(base, extra)
+	if len(got) != 3 {
+		t.Fatalf("len = %d, want 3: %+v", len(got), got)
+	}
+	if got[1].path != "layout" || got[2].desc.Digest != extra[2].desc.Digest {
+		t.Fatalf("got = %+v", got)
+	}
+}
+
+func Test_platformReferrerGap_indexCannotBeRead(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	index := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: []ocispec.Descriptor{manifest}})
+	b.tag(index, "v1")
+	layout, err := newCheckLayout(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("index sig"), Size: 3}
+	session := &checkSession{
+		src: &failAfter{checkLayout: layout, digest: index.Digest, allow: 0},
+		referrers: &referrerCheck{lister: mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			index.Digest: {sig},
+		}}},
+	}
+	note, finding, err := session.platformReferrerGap(context.Background(), index)
+	if err != nil || note != "" || finding == nil {
+		t.Fatalf("note = %q, finding = %v, err = %v", note, finding, err)
+	}
+	if finding.class != classUnchecked || !strings.Contains(finding.err.Error(), "cannot be listed") {
+		t.Fatalf("finding = %+v", finding)
+	}
+}
+
+func Test_platformReferrerGap_noteWording(t *testing.T) {
+	att := func(name string) ocispec.Descriptor {
+		return ocispec.Descriptor{
+			MediaType:   ocispec.MediaTypeImageManifest,
+			Digest:      digest.FromString(name),
+			Size:        1,
+			Annotations: map[string]string{"vnd.docker.reference.type": attestationManifestType},
+		}
+	}
+	ref := func(name string) ocispec.Descriptor {
+		return ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString(name), Size: 2}
+	}
+	cases := []struct {
+		name     string
+		children []ocispec.Descriptor
+		refs     []ocispec.Descriptor
+		want     string
+	}{
+		{name: "one referrer", children: []ocispec.Descriptor{ref("child")}, refs: []ocispec.Descriptor{ref("only")}, want: "1 referrer of the multi-platform index is not checked with --platform"},
+		{name: "one attestation", children: []ocispec.Descriptor{att("only-att")}, want: "1 attestation manifest of the multi-platform index is not checked with --platform"},
+		{name: "several of each", children: []ocispec.Descriptor{att("att-a"), att("att-b")}, refs: []ocispec.Descriptor{ref("r1"), ref("r2")}, want: "2 referrers and 2 attestation manifests of the multi-platform index are not checked with --platform"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newLayoutBuilder(t)
+			index := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specVersion, Manifests: tc.children})
+			b.tag(index, "v1")
+			layout, err := newCheckLayout(b.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := &checkSession{
+				src: layout,
+				referrers: &referrerCheck{lister: mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+					index.Digest: tc.refs,
+				}}},
+			}
+			note, finding, err := session.platformReferrerGap(context.Background(), index)
+			if err != nil || finding != nil || note != tc.want {
+				t.Fatalf("note = %q, finding = %v, err = %v", note, finding, err)
+			}
+		})
+	}
+}
+
+// cancelIndexList cancels while the multi-platform index referrers are listed.
+type cancelIndexList struct {
+	digest digest.Digest
+	cancel context.CancelFunc
+}
+
+func (c cancelIndexList) ListReferrers(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if desc.Digest == c.digest {
+		c.cancel()
+		return nil, context.Canceled
+	}
+	return nil, nil
+}
+
+func (c cancelIndexList) ListingFailures(context.Context) ([]checkFinding, error) {
+	return nil, nil
+}
+
+func Test_check_referrers_platformGapStopped(t *testing.T) {
+	b := newLayoutBuilder(t)
+	amd, _ := b.image(nil, b.blob(testLayerType, []byte("amd")))
+	index := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+		Versioned: specVersion,
+		Manifests: []ocispec.Descriptor{withPlatform(amd, "linux", "amd64")},
+	})
+	b.tag(index, "v1")
+	layout, err := newCheckLayout(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opts := oras.DefaultResolveOptions
+	opts.TargetPlatform = &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	var out bytes.Buffer
+	printer := output.NewPrinter(&out, &out)
+	printer.Verbose = true
+	err = runCheckSession(ctx, layout, "example", []string{"v1"}, opts, true, 0, textCheckOutput(printer), &referrerCheck{
+		lister: cancelIndexList{digest: index.Digest, cancel: cancel},
+	})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v\n%s", err, out.String())
+	}
+}
+
+func Test_check_referrers_platformResolve(t *testing.T) {
+	opts := oras.DefaultResolveOptions
+	opts.TargetPlatform = &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+
+	t.Run("missing tag", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+		b.tag(manifest, "v1")
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = runCheckSession(context.Background(), layout, "example", []string{"missing"}, opts, true, 0, textCheckOutput(output.NewPrinter(&bytes.Buffer{}, &bytes.Buffer{})), &referrerCheck{
+			lister: newLayoutReferrerLister(layout),
+		})
+		if err == nil || !strings.Contains(err.Error(), "failed to resolve") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("platform not in the index", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		arm, _ := b.image(nil, b.blob(testLayerType, []byte("arm")))
+		index := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specVersion,
+			Manifests: []ocispec.Descriptor{withPlatform(arm, "linux", "arm64")},
+		})
+		b.tag(index, "v1")
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = runCheckSession(context.Background(), layout, "example", []string{"v1"}, opts, true, 0, textCheckOutput(output.NewPrinter(&bytes.Buffer{}, &bytes.Buffer{})), &referrerCheck{
+			lister: newLayoutReferrerLister(layout),
+		})
+		if err == nil || !strings.Contains(err.Error(), "failed to resolve") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("not an index", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		layer := b.blob(testLayerType, []byte("one manifest"))
+		config := b.json(ocispec.MediaTypeImageConfig, ocispec.Image{Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"}})
+		manifest := b.json(ocispec.MediaTypeImageManifest, ocispec.Manifest{
+			Versioned: specVersion, MediaType: ocispec.MediaTypeImageManifest, Config: config, Layers: []ocispec.Descriptor{layer},
+		})
+		b.tag(manifest, "v1")
+		sig, _ := b.image(&manifest, b.blob(testLayerType, []byte("signature")))
+		b.tag(sig, "sig")
+		out, err := runPlatformReferrerCheck(t, b.dir, opts)
+		if err != nil {
+			t.Fatalf("check failed: %v\n%s", err, out)
+		}
+		if strings.Contains(out, "multi-platform index") || !strings.Contains(out, "Referrers: 1") {
+			t.Errorf("summary = %q", summary(out))
+		}
+	})
+}
+
+func runPlatformReferrerCheck(t *testing.T, layoutPath string, opts oras.ResolveOptions) (string, error) {
+	t.Helper()
+	layout, err := newCheckLayout(layoutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printer := output.NewPrinter(&out, &out)
+	printer.Verbose = true
+	err = runCheckSession(context.Background(), layout, "example", []string{"v1"}, opts, true, 0, textCheckOutput(printer), &referrerCheck{
+		lister: newLayoutReferrerLister(layout),
+	})
+	return out.String(), err
+}
