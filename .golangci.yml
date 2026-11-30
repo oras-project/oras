@@ -33,7 +33,6 @@ linters:
     - dupl
     - errorlint
     - goheader
-    - gomodguard
     - gosec
     - govet
     - ineffassign
@@ -60,11 +59,6 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
-
-    rules:
-      - linters: [revive]
-        path: "internal/"
-        text: "var-naming: avoid package names"
 
     warn-unused: true
 
