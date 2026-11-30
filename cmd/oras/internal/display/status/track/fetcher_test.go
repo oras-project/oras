@@ -236,6 +236,50 @@ func TestFetcher_referrersStayOnTheOriginalTarget(t *testing.T) {
 	}
 }
 
+func TestFetcher_displayErrorDoesNotFailTheRead(t *testing.T) {
+	body := []byte("layer-bytes")
+	desc := blobDesc(body)
+	displayErr := errors.New("display update failed")
+	base := &blobStore{blobs: map[digest.Digest][]byte{desc.Digest: body}}
+	mgr := newFakeManager()
+	mgr.make = func(desc ocispec.Descriptor) *fakeTracker {
+		return &fakeTracker{
+			desc: desc,
+			update: func(status progress.Status) error {
+				if status.State == progress.StateTransmitting {
+					return displayErr
+				}
+				return nil
+			},
+		}
+	}
+	f := newFetcher(base, mgr)
+
+	rc, err := f.Fetch(context.Background(), desc)
+	if err != nil {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v, want the bytes despite %v", err, displayErr)
+	}
+	if !bytes.Equal(got, body) {
+		t.Fatalf("ReadAll() = %q, want %q", got, body)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if err := f.Finish(desc, nil); err != nil {
+		t.Fatalf("Finish() error = %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if !mgr.trackers[0].markedDone || mgr.trackers[0].failErr != nil {
+		t.Fatalf("tracker failed %v done %v, want done", mgr.trackers[0].failErr, mgr.trackers[0].markedDone)
+	}
+}
+
 type blobStore struct {
 	content.ReadOnlyStorage
 	blobs     map[digest.Digest][]byte
@@ -274,6 +318,7 @@ type fakeManager struct {
 	mu       sync.Mutex
 	trackers []*fakeTracker
 	closed   bool
+	make     func(ocispec.Descriptor) *fakeTracker
 }
 
 func newFakeManager() *fakeManager {
@@ -286,7 +331,12 @@ func (m *fakeManager) Track(desc ocispec.Descriptor) (progress.Tracker, error) {
 	if m.closed {
 		return nil, errors.New("manager stopped")
 	}
-	tr := &fakeTracker{desc: desc}
+	var tr *fakeTracker
+	if m.make != nil {
+		tr = m.make(desc)
+	} else {
+		tr = &fakeTracker{desc: desc}
+	}
 	m.trackers = append(m.trackers, tr)
 	return tr, nil
 }
@@ -310,9 +360,15 @@ type fakeTracker struct {
 	failErr    error
 	closed     bool
 	markedDone bool
+	update     func(progress.Status) error
 }
 
-func (t *fakeTracker) Update(progress.Status) error { return nil }
+func (t *fakeTracker) Update(status progress.Status) error {
+	if t.update != nil {
+		return t.update(status)
+	}
+	return nil
+}
 
 func (t *fakeTracker) Fail(err error) error {
 	t.failErr = err

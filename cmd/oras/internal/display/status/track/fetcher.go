@@ -90,9 +90,26 @@ func (f *Fetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCl
 		io.Reader
 		io.Closer
 	}{
-		Reader: progress.TrackReader(node.tracker, rc),
+		// TrackReader turns a tracker error into a read error. A display
+		// failure must not fail a node whose bytes were read.
+		Reader: progress.TrackReader(displayTracker{node.tracker}, rc),
 		Closer: rc,
 	}, nil
+}
+
+// displayTracker reports progress and drops display errors.
+type displayTracker struct {
+	progress.Tracker
+}
+
+func (t displayTracker) Update(status progress.Status) error {
+	_ = t.Tracker.Update(status)
+	return nil
+}
+
+func (t displayTracker) Fail(err error) error {
+	_ = t.Tracker.Fail(err)
+	return nil
 }
 
 // Finish closes the descriptor's tracker. A passed verification is Done, and
