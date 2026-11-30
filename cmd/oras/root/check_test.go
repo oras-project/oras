@@ -49,6 +49,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
+	"oras.land/oras/internal/testutils"
 )
 
 const testLayerType = "application/vnd.test.layer"
@@ -210,6 +211,38 @@ func textCheckOutput(printer *output.Printer) checkOutput {
 	return checkOutput{status: printer.PrintStatus, handler: text.NewCheckHandler(printer)}
 }
 
+// runCheckTTY runs fn with a terminal attached and returns the summary and the
+// progress display.
+func runCheckTTY(t *testing.T, fn func(out checkOutput) error) (outText, screen string, err error) {
+	t.Helper()
+	reader, device, pipeErr := testutils.NewPipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+	defer reader.Close()
+	var screenBuf bytes.Buffer
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(&screenBuf, reader)
+	}()
+	defer func() {
+		_ = device.Close()
+		wg.Wait()
+	}()
+
+	var buf bytes.Buffer
+	printer := output.NewPrinter(&buf, &buf)
+	printer.Verbose = true
+	checkOut := textCheckOutput(printer)
+	checkOut.tty = device
+	err = fn(checkOut)
+	_ = device.Close()
+	wg.Wait()
+	return buf.String(), screenBuf.String(), err
+}
+
 func runCheckOn(ctx context.Context, src oras.ReadOnlyTarget, ref string, isLayout bool, platform *ocispec.Platform) (string, error) {
 	var out bytes.Buffer
 	resolveOpts := oras.DefaultResolveOptions
@@ -244,6 +277,241 @@ func wantFailure(t *testing.T, out string, err error, class string) {
 	if got := strings.Count(out, class+":"); got != 1 {
 		t.Errorf("found %d %q lines, want 1\n%s", got, class, out)
 	}
+}
+
+func Test_check_terminalProgress(t *testing.T) {
+	b := newLayoutBuilder(t)
+	shared := b.blob(testLayerType, []byte("shared layer"))
+	m1, _ := b.image(nil, shared)
+	extra := b.blob(testLayerType, []byte("only v2"))
+	m2, _ := b.image(nil, shared, extra)
+	b.tag(m1, "v1")
+	b.tag(m2, "v2")
+	layout, err := newCheckLayout(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, screen, err := runCheckTTY(t, func(checkOut checkOutput) error {
+		return doCheck(context.Background(), layout, "example", []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 1, checkOut)
+	})
+	if err != nil {
+		t.Fatalf("check failed: %v\n%s", err, out)
+	}
+	for _, want := range []string{"Checked 3 nodes: 3 verified, 0 failed", "Checked 4 nodes: 4 verified, 0 failed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary = %q, want %s", out, want)
+		}
+	}
+	if !strings.Contains(screen, "Checked") || strings.Contains(screen, "Skipped") {
+		t.Errorf("progress = %q, want Checked and no Skipped", screen)
+	}
+}
+
+// checkRegistry serves several tags from memory. alter replaces a blob body on GET.
+type checkRegistry struct {
+	tags  map[string]ocispec.Descriptor
+	body  map[digest.Digest][]byte
+	mu    sync.Mutex
+	gets  map[digest.Digest]int
+	alter func(d digest.Digest) (data []byte, ok bool)
+}
+
+func (r *checkRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	parts := strings.Split(req.URL.Path, "/")
+	kind, ref := parts[len(parts)-2], parts[len(parts)-1]
+	switch {
+	case req.URL.Path == "/v2/" || req.URL.Path == "/v2":
+		w.WriteHeader(http.StatusOK)
+	case kind == "manifests":
+		desc, data, ok := r.manifest(ref)
+		if !ok {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", desc.MediaType)
+		w.Header().Set("Docker-Content-Digest", desc.Digest.String())
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if req.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+	case kind == "blobs":
+		dgst := digest.Digest(ref)
+		data, ok := r.body[dgst]
+		if !ok {
+			http.NotFound(w, req)
+			return
+		}
+		if req.Method == http.MethodGet {
+			r.mu.Lock()
+			if r.gets == nil {
+				r.gets = map[digest.Digest]int{}
+			}
+			r.gets[dgst]++
+			alter := r.alter
+			r.mu.Unlock()
+			if alter != nil {
+				if replaced, changed := alter(dgst); changed {
+					data = replaced
+				}
+			}
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Header().Set("Docker-Content-Digest", dgst.String())
+		if req.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+	default:
+		http.NotFound(w, req)
+	}
+}
+
+func (r *checkRegistry) manifest(ref string) (ocispec.Descriptor, []byte, bool) {
+	if desc, ok := r.tags[ref]; ok {
+		return desc, r.body[desc.Digest], true
+	}
+	dgst, err := digest.Parse(ref)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, false
+	}
+	for _, desc := range r.tags {
+		if desc.Digest == dgst {
+			return desc, r.body[dgst], true
+		}
+	}
+	return ocispec.Descriptor{}, nil, false
+}
+
+func (r *checkRegistry) got(dgst digest.Digest) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gets[dgst]
+}
+
+// serveTaggedRegistry serves v1 and v2. v2 adds one layer on top of the shared
+// layer, so the two tags resolve to different manifests.
+func serveTaggedRegistry(t *testing.T) (repo *remote.Repository, reg *checkRegistry, shared ocispec.Descriptor) {
+	t.Helper()
+	sharedData := []byte("shared layer")
+	extraData := []byte("only v2")
+	configData := []byte(`{"k":"v"}`)
+	descOf := func(mediaType string, data []byte) ocispec.Descriptor {
+		return ocispec.Descriptor{MediaType: mediaType, Digest: digest.FromBytes(data), Size: int64(len(data))}
+	}
+	shared = descOf(testLayerType, sharedData)
+	extra := descOf(testLayerType, extraData)
+	config := descOf("application/vnd.test.config", configData)
+	manifest := func(layers ...ocispec.Descriptor) (ocispec.Descriptor, []byte) {
+		t.Helper()
+		data, err := json.Marshal(ocispec.Manifest{
+			Versioned: specVersion, MediaType: ocispec.MediaTypeImageManifest,
+			Config: config, Layers: layers,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return descOf(ocispec.MediaTypeImageManifest, data), data
+	}
+	v1, v1Data := manifest(shared)
+	v2, v2Data := manifest(shared, extra)
+	reg = &checkRegistry{
+		tags: map[string]ocispec.Descriptor{"v1": v1, "v2": v2},
+		body: map[digest.Digest][]byte{
+			config.Digest: configData,
+			shared.Digest: sharedData,
+			extra.Digest:  extraData,
+			v1.Digest:     v1Data,
+			v2.Digest:     v2Data,
+		},
+	}
+	server := httptest.NewServer(reg)
+	t.Cleanup(server.Close)
+	var err error
+	repo, err = remote.NewRepository(strings.TrimPrefix(server.URL, "http://") + "/test/artifact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.Registry.PlainHTTP = true
+	return repo, reg, shared
+}
+
+func Test_check_remoteTerminalProgress(t *testing.T) {
+	checkBoth := func(t *testing.T, src oras.ReadOnlyTarget) (outText, screen string, err error) {
+		t.Helper()
+		return runCheckTTY(t, func(checkOut checkOutput) error {
+			return doCheck(context.Background(), src, "example", []string{"v1", "v2"}, oras.DefaultResolveOptions, false, 1, checkOut)
+		})
+	}
+
+	t.Run("a shared layer is shown once", func(t *testing.T) {
+		repo, reg, shared := serveTaggedRegistry(t)
+		out, screen, err := checkBoth(t, repo)
+		if err != nil {
+			t.Fatalf("check failed: %v\n%s", err, out)
+		}
+		for _, want := range []string{"Checked 3 nodes: 3 verified, 0 failed", "Checked 4 nodes: 4 verified, 0 failed"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("summary = %q, want %s", out, want)
+			}
+		}
+		if reg.got(shared.Digest) != 1 {
+			t.Errorf("shared layer was fetched %d times, want 1", reg.got(shared.Digest))
+		}
+		if !strings.Contains(screen, "Checked") || strings.Contains(screen, "✗") || strings.Contains(screen, "Skipped") {
+			t.Errorf("progress = %q, want Checked and no failure", screen)
+		}
+	})
+
+	t.Run("a corrupt shared layer is remembered and not fetched again", func(t *testing.T) {
+		repo, reg, shared := serveTaggedRegistry(t)
+		reg.mu.Lock()
+		reg.alter = func(d digest.Digest) ([]byte, bool) {
+			if d != shared.Digest {
+				return nil, false
+			}
+			return bytes.Repeat([]byte("x"), int(shared.Size)), true
+		}
+		reg.mu.Unlock()
+		out, screen, err := checkBoth(t, repo)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 2 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want both artifacts to fail\n%s", err, out)
+		}
+		if strings.Count(out, "Corrupt: "+testLayerType+" "+shared.Digest.String()+":") != 2 {
+			t.Errorf("summary = %q, want the shared layer corrupt for both tags", out)
+		}
+		if reg.got(shared.Digest) != 1 {
+			t.Errorf("corrupt layer was fetched %d times, want 1", reg.got(shared.Digest))
+		}
+		if !strings.Contains(screen, "✗") || strings.Contains(screen, "Skipped") {
+			t.Errorf("progress = %q, want a failed row", screen)
+		}
+	})
+
+	t.Run("a layer that could not be checked is tried again", func(t *testing.T) {
+		repo, _, shared := serveTaggedRegistry(t)
+		counter := &countingTarget{ReadOnlyTarget: repo, fail: func(desc ocispec.Descriptor, n int) error {
+			if desc.Digest == shared.Digest && n == 1 {
+				return errors.New("connection reset")
+			}
+			return nil
+		}}
+		out, screen, err := checkBoth(t, counter)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want only the first artifact to fail\n%s", err, out)
+		}
+		if !strings.Contains(out, "Unable to check: "+testLayerType+" "+shared.Digest.String()+":") {
+			t.Errorf("summary = %q, want the first attempt unable to check", out)
+		}
+		if !strings.Contains(out, "Checked 4 nodes: 4 verified, 0 failed") {
+			t.Errorf("summary = %q, want the second tag to pass", out)
+		}
+		if counter.count(shared.Digest) != 2 {
+			t.Errorf("layer was fetched %d times, want 2", counter.count(shared.Digest))
+		}
+		if !strings.Contains(screen, "✗") || !strings.Contains(screen, "Checked") {
+			t.Errorf("progress = %q, want a failed row and a checked row", screen)
+		}
+	})
 }
 
 func Test_check_intactArtifact(t *testing.T) {
@@ -1360,6 +1628,66 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 		lines := summary(out)
 		if len(lines) != 1 || lines[0] != "Checked 5 nodes: 5 verified, 0 failed" {
 			t.Errorf("summary = %q, want 5 verified, 0 failed", lines)
+		}
+	})
+
+	t.Run("terminal marks pre-verified layers checked", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		b.blob(testLayerType, []byte("xxxx"))
+		m, _ := b.image(nil, b.blob(testLayerType, []byte("referenced layer")))
+		b.tag(m, "v1")
+
+		reader, device, err := testutils.NewPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		var screen bytes.Buffer
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = io.Copy(&screen, reader)
+		}()
+		defer func() {
+			_ = device.Close()
+			wg.Wait()
+		}()
+
+		var out bytes.Buffer
+		checkOut := textCheckOutput(output.NewPrinter(&out, &out))
+		checkOut.tty = device
+		if err := doCheckWholeLayout(context.Background(), b.dir, 1, checkOut); err != nil {
+			t.Fatalf("unexpected error: %v\noutput:\n%s", err, out.String())
+		}
+		_ = device.Close()
+		wg.Wait()
+		got := screen.String()
+		if !strings.Contains(got, "Checked") || strings.Contains(got, "Skipped") {
+			t.Errorf("progress = %q, want Checked and no Skipped", got)
+		}
+		if !strings.Contains(got, "4/4  B") || strings.Contains(got, "0/0  B") {
+			t.Errorf("progress = %q, want the unreferenced blob at 4/4  B", got)
+		}
+	})
+
+	t.Run("a manifest listed twice stays checked", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		m, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+		b.tag(m, "v1")
+		b.tag(m, "v2")
+
+		out, screen, err := runCheckTTY(t, func(checkOut checkOutput) error {
+			return doCheckWholeLayout(context.Background(), b.dir, 1, checkOut)
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v\noutput:\n%s", err, out)
+		}
+		if !strings.Contains(out, "Checked 3 nodes: 3 verified, 0 failed") {
+			t.Errorf("summary = %q, want 3 verified, 0 failed", out)
+		}
+		if !strings.Contains(screen, "Checked") || strings.Contains(screen, "✗") {
+			t.Errorf("progress = %q, want Checked and no failure", screen)
 		}
 	})
 

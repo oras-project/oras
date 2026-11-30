@@ -18,11 +18,13 @@ package progress
 import (
 	"errors"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/progress"
@@ -128,6 +130,93 @@ func (c *blockingRenderConsole) OutputTo(_ uint, _ string) {
 	case <-c.release:
 	default:
 		c.entered <- struct{}{}
+	}
+}
+
+func Test_manager_render_cullsToHeight(t *testing.T) {
+	const height = 4 // two statuses fit; each status is two rows
+	c := newMockConsole(80, height)
+	m := newManager(c, map[progress.State]string{
+		progress.StateTransmitted: "Checked  ",
+	}).(*manager)
+	var digests []string
+	for i := range 4 {
+		raw := []byte{byte(i)}
+		desc := ocispec.Descriptor{
+			MediaType: "application/octet-stream",
+			Digest:    digest.FromBytes(raw),
+			Size:      1,
+		}
+		digests = append(digests, desc.Digest.String())
+		tracker, err := m.Track(desc)
+		if err != nil {
+			t.Fatalf("Track() error = %v", err)
+		}
+		if err := progress.Done(tracker); err != nil {
+			t.Fatalf("Done() error = %v", err)
+		}
+		if err := tracker.Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+	}
+	if err := m.Close(); err != nil {
+		t.Fatalf("manager.Close() error = %v", err)
+	}
+	visible := c.view
+	if len(visible) > height {
+		visible = visible[len(visible)-height:]
+	}
+	view := strings.Join(visible, "\n")
+	for _, dgst := range digests[:2] {
+		if strings.Contains(view, dgst) {
+			t.Errorf("culled digest %s is on screen", dgst)
+		}
+	}
+	for _, dgst := range digests[2:] {
+		if !strings.Contains(view, dgst) {
+			t.Errorf("visible digest %s is missing from the screen", dgst)
+		}
+	}
+}
+
+func Test_manager_Close_waitsForOpenTracker(t *testing.T) {
+	desc := ocispec.Descriptor{
+		MediaType: "application/octet-stream",
+		Size:      1,
+		Digest:    "sha256:6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+	}
+	m := newManager(newMockConsole(80, 24), nil)
+	tracker, err := m.Track(desc)
+	if err != nil {
+		t.Fatalf("Track() error = %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = m.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("Close returned while a tracker was open")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := tracker.Fail(errors.New("stopped")); err != nil {
+		t.Fatalf("Fail() error = %v", err)
+	}
+	if err := tracker.Close(); err != nil {
+		t.Fatalf("tracker.Close() error = %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not return after the tracker was closed")
+	}
+	s := m.(*manager).status[0]
+	s.lock.RLock()
+	markedDone := s.done
+	s.lock.RUnlock()
+	if markedDone {
+		t.Fatal("a failed tracker was marked done")
 	}
 }
 

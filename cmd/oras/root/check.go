@@ -43,11 +43,14 @@ import (
 	"oras.land/oras/cmd/oras/internal/display"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
+	"oras.land/oras/internal/progress"
 )
 
 // defaultCheckConcurrency is the number of blobs checked at the same time
@@ -60,6 +63,7 @@ type checkOptions struct {
 	option.Platform
 	option.Target
 	option.Format
+	option.Terminal
 
 	concurrency int
 	// extraTags are the tags after the first in a comma-separated reference.
@@ -136,7 +140,11 @@ Example - [Experimental] Check an artifact and print whether it passed, using th
 				opts.RawReference = base
 				opts.extraTags = extras
 			}
-			return option.Parse(cmd, &opts)
+			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			opts.DisableTTY(opts.Debug, false)
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.Printer.Verbose = true // most nodes have no title, and PrintStatus hides them otherwise
@@ -156,8 +164,8 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	if err != nil {
 		return err
 	}
-	out := checkOutput{handler: handler}
-	if opts.Format.Type == option.FormatTypeText.Name {
+	out := checkOutput{handler: handler, tty: opts.TTY}
+	if opts.Format.Type == option.FormatTypeText.Name && opts.TTY == nil {
 		out.status = opts.Printer.PrintStatus
 	}
 	isLayout := opts.Target.Type == option.TargetTypeOCILayout
@@ -197,6 +205,8 @@ type checkOutput struct {
 	// status prints the status of each node as it is checked; nil prints none.
 	status  func(desc ocispec.Descriptor, status string) error
 	handler metadata.CheckHandler
+	// tty is the progress display. Nil keeps the text status lines.
+	tty *os.File
 }
 
 // checkClass is the kind of problem found in a node.
@@ -265,6 +275,8 @@ type checker struct {
 	// parent is read, which always happens before the child is checked.
 	bySubject map[digest.Digest]bool
 	byOther   map[digest.Digest]bool
+	// progress tracks node fetches when a terminal is attached.
+	progress *track.Fetcher
 	// foreign holds the digests of foreign layers, which oras-go drops from
 	// the walk.
 	foreign map[digest.Digest]bool
@@ -313,6 +325,7 @@ type checkSession struct {
 	concurrency int
 	out         checkOutput
 	resolveOpts oras.ResolveOptions
+	progress    *track.Fetcher
 
 	mu          sync.Mutex
 	verifiedSet *oras.VerifiedSet
@@ -326,6 +339,19 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, re
 	if concurrency <= 0 {
 		concurrency = defaultCheckConcurrency
 	}
+	var fetcher *track.Fetcher
+	if out.tty != nil {
+		var err error
+		fetcher, err = newCheckProgress(src, out.tty)
+		if err != nil {
+			return err
+		}
+	}
+	defer func() {
+		if fetcher != nil {
+			_ = fetcher.Close()
+		}
+	}()
 	session := &checkSession{
 		src:         src,
 		repository:  repository,
@@ -333,6 +359,7 @@ func doCheck(ctx context.Context, src oras.ReadOnlyTarget, repository string, re
 		concurrency: concurrency,
 		out:         out,
 		resolveOpts: resolveOpts,
+		progress:    fetcher,
 		verifiedSet: oras.NewVerifiedSet(),
 		remembered:  make(map[descKey]checkFinding),
 		printed:     make(map[digest.Digest]bool),
@@ -460,7 +487,11 @@ func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactRe
 	}
 	var skipMu sync.Mutex
 	skipped := make(map[descKey]checkFinding)
-	report, err := oras.VerifyGraph(ctx, s.src, item.desc, oras.VerifyGraphOptions{
+	graphSrc := content.ReadOnlyStorage(s.src)
+	if s.progress != nil {
+		graphSrc = s.progress
+	}
+	report, err := oras.VerifyGraph(ctx, graphSrc, item.desc, oras.VerifyGraphOptions{
 		Concurrency:    s.concurrency,
 		KnownVerified:  s.verifiedSet,
 		FindSuccessors: c.findSuccessors,
@@ -474,9 +505,15 @@ func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactRe
 			skipMu.Lock()
 			skipped[keyOf(desc)] = finding
 			skipMu.Unlock()
+			if err := s.noteProgress(desc, finding.err, false); err != nil {
+				return err
+			}
 			return oras.SkipNode
 		},
 		PostVerify: func(_ context.Context, desc ocispec.Descriptor, verifyErr error) error {
+			if s.progress != nil {
+				return s.noteProgress(desc, verifyErr, false)
+			}
 			status := "Verified"
 			if verifyErr != nil {
 				status = "Failed"
@@ -484,6 +521,9 @@ func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactRe
 			return s.printOnce(desc, status)
 		},
 		OnVerifySkipped: func(_ context.Context, desc ocispec.Descriptor) error {
+			if s.progress != nil {
+				return s.noteProgress(desc, nil, true)
+			}
 			return s.printOnce(desc, "Verified")
 		},
 	})
@@ -564,16 +604,38 @@ func (s *checkSession) remember(groups ...[]checkFinding) {
 	}
 }
 
+// noteProgress records a node on the progress display. A node the walk does
+// not read again is finished as checked. A node that is checked again is
+// finished again, so a later successful read gets its own row.
+func (s *checkSession) noteProgress(desc ocispec.Descriptor, verifyErr error, skipped bool) error {
+	if s.progress == nil {
+		return nil
+	}
+	if skipped && !s.markPrinted(desc) {
+		return nil
+	}
+	s.markPrinted(desc)
+	return s.progress.Finish(desc, verifyErr)
+}
+
+// markPrinted reports whether desc is being shown for the first time.
+func (s *checkSession) markPrinted(desc ocispec.Descriptor) bool {
+	if desc.Digest == "" {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.printed[desc.Digest] {
+		return false
+	}
+	s.printed[desc.Digest] = true
+	return true
+}
+
 // printOnce prints the status of a digest the first time it is seen.
 func (s *checkSession) printOnce(desc ocispec.Descriptor, status string) error {
-	if desc.Digest != "" {
-		s.mu.Lock()
-		if s.printed[desc.Digest] {
-			s.mu.Unlock()
-			return nil
-		}
-		s.printed[desc.Digest] = true
-		s.mu.Unlock()
+	if !s.markPrinted(desc) {
+		return nil
 	}
 	if s.out.status == nil {
 		return nil
@@ -583,8 +645,10 @@ func (s *checkSession) printOnce(desc ocispec.Descriptor, status string) error {
 
 // render writes the result of every artifact and returns an error when any
 // check failed. One artifact keeps the node count in the error. Several
-// artifacts name how many of them failed.
+// artifacts name how many of them failed. The progress display is stopped
+// first, so the summary is not drawn over it and still lists every failure.
 func (s *checkSession) render(complete bool, reports []artifactReport) error {
+	s.stopProgress()
 	check := &model.Check{Complete: complete, Artifacts: make([]model.CheckedArtifact, 0, len(reports))}
 	failed := 0
 	for _, report := range reports {
@@ -609,6 +673,22 @@ func (s *checkSession) render(complete bool, reports []artifactReport) error {
 		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(reports[0].failures), total)
 	}
 	return fmt.Errorf("check failed: %d of %d artifacts did not pass", failed, len(reports))
+}
+
+func (s *checkSession) stopProgress() {
+	if s.progress == nil {
+		return
+	}
+	_ = s.progress.Close()
+	s.progress = nil
+}
+
+func newCheckProgress(base content.ReadOnlyStorage, tty *os.File) (*track.Fetcher, error) {
+	return track.NewFetcher(base, map[progress.State]string{
+		progress.StateInitialized:  status.CheckPromptChecking,
+		progress.StateTransmitting: status.CheckPromptChecking,
+		progress.StateTransmitted:  status.CheckPromptChecked,
+	}, tty)
 }
 
 func (s *checkSession) artifact(report artifactReport) model.CheckedArtifact {
@@ -723,11 +803,17 @@ func isDigestReference(ref string) bool {
 }
 
 // printStatus prints the status of a node, if the output shows it.
-func (c *checker) printStatus(desc ocispec.Descriptor, status string) error {
+func (c *checker) printStatus(desc ocispec.Descriptor, state string) error {
+	if c.progress != nil {
+		if state == "Failed" {
+			return c.progress.Finish(desc, errors.New(state))
+		}
+		return c.progress.Finish(desc, nil)
+	}
 	if c.out.status == nil {
 		return nil
 	}
-	return c.out.status(desc, status)
+	return c.out.status(desc, state)
 }
 
 func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int, out checkOutput) error {
@@ -746,6 +832,11 @@ func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int,
 		byOther:    make(map[digest.Digest]bool),
 		foreign:    make(map[digest.Digest]bool),
 	}
+	defer func() {
+		if c.progress != nil {
+			_ = c.progress.Close()
+		}
+	}()
 	if info.IsDir() {
 		return c.checkLayoutDir(ctx, concurrency)
 	}
@@ -771,13 +862,16 @@ func (c *checker) checkLayoutDir(ctx context.Context, concurrency int) error {
 	// catching descriptor size mismatches.
 	verifiedSet := oras.NewVerifiedSet()
 	verifiedDigests := make(map[digest.Digest]bool, len(ociReport.Verified))
+	seeded := make(map[digest.Digest]ocispec.Descriptor, len(ociReport.Verified))
 	for _, entry := range ociReport.Verified {
 		dgst, ok := blobPathDigest(entry.Path)
 		if !ok {
 			continue
 		}
 		if info, err := fs.Stat(fsys, entry.Path); err == nil {
-			verifiedSet.Add(ocispec.Descriptor{Digest: dgst, Size: info.Size()})
+			desc := ocispec.Descriptor{Digest: dgst, Size: info.Size()}
+			verifiedSet.Add(desc)
+			seeded[dgst] = desc
 		}
 	}
 
@@ -896,9 +990,35 @@ func (c *checker) checkLayoutDir(ctx context.Context, concurrency int) error {
 	sort.Slice(unprintedVerified, func(i, j int) bool {
 		return unprintedVerified[i] < unprintedVerified[j]
 	})
+	descriptorOf := func(dgst digest.Digest) ocispec.Descriptor {
+		if desc, ok := seeded[dgst]; ok {
+			return desc
+		}
+		return ocispec.Descriptor{Digest: dgst}
+	}
 	for _, dgst := range unprintedVerified {
-		if err := c.printStatus(ocispec.Descriptor{Digest: dgst}, "Verified"); err != nil {
+		if err := c.printStatus(descriptorOf(dgst), "Verified"); err != nil {
 			return err
+		}
+	}
+	// Blobs oci.Verify hashed that the walk never printed, such as unreferenced
+	// blobs, keep the size recorded at seed time. They are not part of the
+	// verified count: the summary still reports them as not checked.
+	if c.progress != nil {
+		var leftovers []digest.Digest
+		for dgst := range seeded {
+			if verifiedDigests[dgst] || walkResult.printedVerified[dgst] || walkResult.printedFailed[dgst] || failedDigests[dgst] {
+				continue
+			}
+			leftovers = append(leftovers, dgst)
+		}
+		sort.Slice(leftovers, func(i, j int) bool {
+			return leftovers[i] < leftovers[j]
+		})
+		for _, dgst := range leftovers {
+			if err := c.printStatus(descriptorOf(dgst), "Verified"); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1003,9 +1123,10 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 		printMu   sync.Mutex
 		rawFailed []oras.FailedNode
 	)
-	printOnce := func(desc ocispec.Descriptor, failed bool) error {
+	printOnce := func(desc ocispec.Descriptor, verifyErr error, skipped bool) error {
 		printMu.Lock()
 		defer printMu.Unlock()
+		failed := verifyErr != nil
 		if failed {
 			if desc.Digest != "" && result.printedFailed[desc.Digest] {
 				return nil
@@ -1013,28 +1134,60 @@ func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyS
 			if desc.Digest != "" {
 				result.printedFailed[desc.Digest] = true
 			}
+			if c.progress != nil {
+				return c.progress.Finish(desc, verifyErr)
+			}
 			return c.printStatus(desc, "Failed")
 		}
-		if desc.Digest != "" && (result.printedVerified[desc.Digest] || result.printedFailed[desc.Digest]) {
+		// A manifest listed twice is fetched again, which opens another row.
+		// Finish that row as checked. A skipped node was not fetched, so it
+		// has no new row.
+		if desc.Digest != "" && result.printedVerified[desc.Digest] {
+			if c.progress != nil && !skipped {
+				return c.progress.Finish(desc, nil)
+			}
 			return nil
+		}
+		// A node that could not be checked may succeed on a later manifest.
+		// The text line stays as it was; the progress row has to follow the new attempt.
+		if desc.Digest != "" && result.printedFailed[desc.Digest] {
+			if c.progress == nil || skipped {
+				return nil
+			}
+			result.printedVerified[desc.Digest] = true
+			return c.progress.Finish(desc, nil)
 		}
 		if desc.Digest != "" {
 			result.printedVerified[desc.Digest] = true
 		}
+		if c.progress != nil {
+			return c.progress.Finish(desc, nil)
+		}
 		return c.printStatus(desc, "Verified")
 	}
 
+	if c.out.tty != nil && c.progress == nil {
+		fetcher, err := newCheckProgress(src, c.out.tty)
+		if err != nil {
+			return result, err
+		}
+		c.progress = fetcher
+	}
+	graphSrc := src
+	if c.progress != nil {
+		graphSrc = c.progress
+	}
 	var stopErr error
 	for _, root := range manifests {
-		report, err := oras.VerifyGraph(ctx, src, root, oras.VerifyGraphOptions{
+		report, err := oras.VerifyGraph(ctx, graphSrc, root, oras.VerifyGraphOptions{
 			Concurrency:    concurrency,
 			KnownVerified:  verifiedSet,
 			FindSuccessors: c.findSuccessors,
 			PostVerify: func(_ context.Context, desc ocispec.Descriptor, verifyErr error) error {
-				return printOnce(desc, verifyErr != nil)
+				return printOnce(desc, verifyErr, false)
 			},
 			OnVerifySkipped: func(_ context.Context, desc ocispec.Descriptor) error {
-				return printOnce(desc, false)
+				return printOnce(desc, nil, true)
 			},
 		})
 		if report != nil {
@@ -1149,6 +1302,10 @@ func (c *checker) findSuccessors(ctx context.Context, fetcher content.Fetcher, d
 // caller returns why it stopped. unreferenced is nil when unreferenced blobs are
 // not checked.
 func (c *checker) finish(complete bool, verified int, failures, warnings []checkFinding, leftovers []oci.LayoutFinding, unreferenced *int) error {
+	if c.progress != nil {
+		_ = c.progress.Close()
+		c.progress = nil
+	}
 	var nodeFailures, layoutProblems []checkFinding
 	for _, f := range failures {
 		if f.desc.Digest != "" {
