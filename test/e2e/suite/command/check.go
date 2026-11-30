@@ -333,11 +333,12 @@ var _ = Describe("Common registry users:", func() {
 
 		It("should check an artifact and its referrers from a registry and from a backup", func() {
 			srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
-			// The prepared repository can list referrers by either spec.
-			for _, spec := range []string{"v1.1-referrers-api", "v1.1-referrers-tag"} {
-				ORAS("check", Flags.IncludeReferrers, Flags.DistributionSpec, spec, srcRef).
-					MatchKeyWords("Referrers: 2", "0 failed").Exec()
-			}
+			// ZOT serves the Referrers API. The fallback registry stores the
+			// same artifact with the referrers tag schema.
+			ORAS("check", Flags.IncludeReferrers, Flags.DistributionSpec, "v1.1-referrers-api", srcRef).
+				MatchKeyWords("Referrers: 2", "0 failed").Exec()
+			ORAS("check", Flags.IncludeReferrers, Flags.DistributionSpec, "v1.1-referrers-tag", RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).
+				MatchKeyWords("Referrers: 2", "0 failed").Exec()
 
 			tempDir := GinkgoT().TempDir()
 			backupDir := filepath.Join(tempDir, "backup-dir")
