@@ -51,6 +51,13 @@ type CheckResult struct {
 	// Warnings lists subjects that are not in the target, which the OCI image
 	// spec allows.
 	Warnings []CheckFinding `json:"warnings"`
+	// Referrers counts the referrer manifests found for this artifact. It is
+	// omitted when --include-referrers was not set, and zero when none were found.
+	Referrers *int `json:"referrers,omitempty"`
+	// Notes are remarks that do not fail the check. With --platform and
+	// --include-referrers, a note names referrers of the multi-platform index
+	// that were left out.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // CheckedArtifact is the result for one artifact.

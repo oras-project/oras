@@ -247,7 +247,7 @@ func runCheckOn(ctx context.Context, src oras.ReadOnlyTarget, ref string, isLayo
 	var out bytes.Buffer
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = platform
-	err := doCheck(ctx, src, "example", []string{ref}, resolveOpts, isLayout, 0, textCheckOutput(output.NewPrinter(&out, &out)))
+	err := doCheck(ctx, src, []string{ref}, resolveOpts, isLayout, 0, textCheckOutput(output.NewPrinter(&out, &out)))
 	return out.String(), err
 }
 
@@ -256,7 +256,7 @@ func runCheckOn(ctx context.Context, src oras.ReadOnlyTarget, ref string, isLayo
 func summary(out string) []string {
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		for _, prefix := range []string{"Checked ", "Layout problems:", "Missing:", "Corrupt:", "Invalid:", "Unable to check:", "Warning:", "Not checked:", "Note:"} {
+		for _, prefix := range []string{"Checked ", "Referrers:", "Layout problems:", "Missing:", "Corrupt:", "Invalid:", "Unable to check:", "Warning:", "Not checked:", "Note:"} {
 			if strings.HasPrefix(line, prefix) {
 				lines = append(lines, line)
 				break
@@ -293,7 +293,7 @@ func Test_check_terminalProgress(t *testing.T) {
 	}
 
 	out, screen, err := runCheckTTY(t, func(checkOut checkOutput) error {
-		return doCheck(context.Background(), layout, "example", []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 1, checkOut)
+		return doCheck(context.Background(), layout, []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 1, checkOut)
 	})
 	if err != nil {
 		t.Fatalf("check failed: %v\n%s", err, out)
@@ -439,7 +439,7 @@ func Test_check_remoteTerminalProgress(t *testing.T) {
 	checkBoth := func(t *testing.T, src oras.ReadOnlyTarget) (outText, screen string, err error) {
 		t.Helper()
 		return runCheckTTY(t, func(checkOut checkOutput) error {
-			return doCheck(context.Background(), src, "example", []string{"v1", "v2"}, oras.DefaultResolveOptions, false, 1, checkOut)
+			return doCheck(context.Background(), src, []string{"v1", "v2"}, oras.DefaultResolveOptions, false, 1, checkOut)
 		})
 	}
 
@@ -1382,7 +1382,7 @@ func Test_check_manyBlobs(t *testing.T) {
 	want := fmt.Sprintf("Checked 302 nodes: %d verified, %d failed", 302-missing-corrupt, missing+corrupt)
 	for _, concurrency := range []int{-5, 0, 1, 3, 64} {
 		var out bytes.Buffer
-		err := doCheck(context.Background(), layout, "example", []string{"v1"}, oras.DefaultResolveOptions, true, concurrency, textCheckOutput(output.NewPrinter(&out, &out)))
+		err := doCheck(context.Background(), layout, []string{"v1"}, oras.DefaultResolveOptions, true, concurrency, textCheckOutput(output.NewPrinter(&out, &out)))
 		if err == nil {
 			t.Fatalf("concurrency %d: the check passed", concurrency)
 		}
@@ -1546,7 +1546,7 @@ func Test_checkCmd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"[Experimental]", "does not detect", "Every byte", "--concurrency", "--platform", "--oci-layout", "v1,v2,v3", "--oci-layout-path is one reference"} {
+		for _, want := range []string{"[Experimental]", "does not detect", "Every byte", "--concurrency", "--include-referrers", "--distribution-spec", "--platform", "--oci-layout", "v1,v2,v3", "--oci-layout-path is one reference"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("help text is missing %q", want)
 			}
@@ -2373,7 +2373,7 @@ func Test_check_formatCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var out bytes.Buffer
-		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, "example", []string{"v1"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, []string{"v1"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
@@ -2447,7 +2447,7 @@ func checkRefsText(src oras.ReadOnlyTarget, refs []string) (string, error) {
 	var out bytes.Buffer
 	printer := output.NewPrinter(&out, &out)
 	printer.Verbose = true
-	err := doCheck(context.Background(), src, "example", refs, oras.DefaultResolveOptions, true, 0, textCheckOutput(printer))
+	err := doCheck(context.Background(), src, refs, oras.DefaultResolveOptions, true, 0, textCheckOutput(printer))
 	return out.String(), err
 }
 
@@ -2455,7 +2455,7 @@ func checkRefsText(src oras.ReadOnlyTarget, refs []string) (string, error) {
 func checkRefsJSON(t *testing.T, src oras.ReadOnlyTarget, refs []string) (model.Check, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := doCheck(context.Background(), src, "example", refs, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+	err := doCheck(context.Background(), src, refs, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
 	if out.Len() == 0 {
 		t.Fatalf("no JSON was written, err = %v", err)
 	}
@@ -2701,7 +2701,7 @@ func Test_check_multipleTags(t *testing.T) {
 		}
 		denied := errors.New("authentication required")
 		var out bytes.Buffer
-		err = doCheck(context.Background(), checkResolveFailTarget{ReadOnlyTarget: layout, ref: "v2", err: denied}, "example", []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		err = doCheck(context.Background(), checkResolveFailTarget{ReadOnlyTarget: layout, ref: "v2", err: denied}, []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
 		if err == nil || !errors.Is(err, denied) || !strings.Contains(err.Error(), `failed to resolve "v2"`) {
 			t.Fatalf("err = %v, want the resolve error", err)
 		}
