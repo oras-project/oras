@@ -26,6 +26,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -489,22 +490,34 @@ func Test_check_referrers_registryAPI(t *testing.T) {
 }
 
 // fetchCounter counts fetches of each digest and otherwise reads the layout.
+// VerifyGraph fetches through several goroutines, so the count is locked.
 type fetchCounter struct {
 	*checkLayout
-	n map[digest.Digest]int
+	mu sync.Mutex
+	n  map[digest.Digest]int
 }
 
 func (f *fetchCounter) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
+	f.mu.Lock()
 	if f.n == nil {
 		f.n = map[digest.Digest]int{}
 	}
 	f.n[target.Digest]++
+	f.mu.Unlock()
 	return f.checkLayout.Fetch(ctx, target)
 }
 
+func (f *fetchCounter) count(d digest.Digest) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n[d]
+}
+
 // failAfter fetches digest the first allow times and then fails.
+// Fetches of that digest can overlap, so the count is locked.
 type failAfter struct {
 	*checkLayout
+	mu     sync.Mutex
 	digest digest.Digest
 	allow  int
 	hits   int
@@ -512,8 +525,11 @@ type failAfter struct {
 
 func (f *failAfter) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
 	if target.Digest == f.digest {
+		f.mu.Lock()
 		f.hits++
-		if f.hits > f.allow {
+		over := f.hits > f.allow
+		f.mu.Unlock()
+		if over {
 			return nil, errors.New("index unreadable")
 		}
 	}
@@ -548,8 +564,8 @@ func Test_check_referrers_countStopsBeforeFetch(t *testing.T) {
 	})
 	got := out.String()
 	wantFailure(t, got, err, "Unable to check")
-	if counter.n[second.Digest] != 0 {
-		t.Errorf("the referrer past the count was fetched %d times", counter.n[second.Digest])
+	if n := counter.count(second.Digest); n != 0 {
+		t.Errorf("the referrer past the count was fetched %d times", n)
 	}
 	if strings.Contains(got, secondLayer.Digest.String()) {
 		t.Errorf("a referrer past the count was checked\n%s", got)
@@ -590,7 +606,7 @@ func Test_check_referrers_failedConfirmationCounts(t *testing.T) {
 	if !strings.Contains(got, "Invalid:") || !strings.Contains(got, mismatch.Digest.String()) {
 		t.Errorf("the mismatched referrer was not reported\n%s", got)
 	}
-	if counter.n[second.Digest] != 0 || strings.Contains(got, secondLayer.Digest.String()) {
+	if counter.count(second.Digest) != 0 || strings.Contains(got, secondLayer.Digest.String()) {
 		t.Errorf("a referrer past a failed confirmation was fetched\n%s", got)
 	}
 	if strings.Contains(got, "Referrers: 1") {
