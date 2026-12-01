@@ -1,3 +1,5 @@
+<!-- The PR title must follow Conventional Commits, e.g. `fix: handle empty input`. Use `!` (e.g. `feat!:`) for breaking changes, and check the breaking-change item below. -->
+
 **What this PR does / why we need it**:
 
 **Which issue(s) this PR fixes** *(optional, in `fixes #<issue number>(, fixes #<issue_number>, ...)` format, will close the issue(s) when PR gets merged)*:
