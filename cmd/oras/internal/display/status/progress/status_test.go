@@ -244,6 +244,87 @@ func Test_status_Render(t *testing.T) {
 				"  └─ sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855    ",
 			},
 		},
+		{
+			name: "unknown size default status",
+			status: func() *status {
+				unknownDesc := ocispec.Descriptor{
+					MediaType: ocispec.MediaTypeImageLayer,
+					Size:      -1,
+					Annotations: map[string]string{
+						ocispec.AnnotationTitle: "hello.bin",
+					},
+				}
+				return newStatus(unknownDesc)
+			},
+			width: 80,
+			want: [2]string{
+				"⠋ [....................](   0  B/s)  hello.bin                          -     0s",
+				"  └─                                                                            ",
+			},
+		},
+		{
+			name: "unknown size in progress",
+			status: func() *status {
+				unknownDesc := ocispec.Descriptor{
+					MediaType: ocispec.MediaTypeImageLayer,
+					Size:      -1,
+					Annotations: map[string]string{
+						ocispec.AnnotationTitle: "hello.bin",
+					},
+				}
+				s := newStatus(unknownDesc)
+				s.text = "Test"
+				s.startTime = time.Now().Add(-time.Second * 100)
+				s.offset = 123456789
+				return s
+			},
+			width: 80,
+			want: [2]string{
+				"⠋ [....................](   0  B/s) Test hello.bin                 118 MB  1m40s",
+				"  └─                                                                            ",
+			},
+		},
+		{
+			name: "unknown size failed",
+			status: func() *status {
+				unknownDesc := ocispec.Descriptor{
+					MediaType: ocispec.MediaTypeImageLayer,
+					Size:      -1,
+					Annotations: map[string]string{
+						ocispec.AnnotationTitle: "hello.bin",
+					},
+				}
+				s := newStatus(unknownDesc)
+				s.text = "Test"
+				s.err = errors.New("test error")
+				s.startTime = time.Now().Add(-time.Second * 100)
+				s.offset = 123456789
+				return s
+			},
+			width: 80,
+			want: [2]string{
+				"✗ [....................](   0  B/s) Test hello.bin                 118 MB  1m40s",
+				"  └─                                                                            ",
+			},
+		},
+		{
+			name: "known size clamps offset exceeding descriptor size",
+			status: func() *status {
+				return &status{
+					text:       "Test",
+					startTime:  time.Now().Add(-time.Second * 100),
+					descriptor: desc,
+					offset:     desc.Size + 100,
+					total:      humanize.ToBytes(desc.Size),
+					speed:      newSpeedWindow(10),
+				}
+			},
+			width: 80,
+			want: [2]string{
+				"⠋ [                    ](   0  B/s) Test hello.bin   1.15/1.15 GB 100.00%  1m40s",
+				"  └─ sha256:c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646    ",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -428,6 +509,26 @@ func Test_updateStatus(t *testing.T) {
 				err:        errTest,
 				descriptor: desc,
 				offset:     -1,
+				total:      humanize.ToBytes(desc.Size),
+			},
+		},
+		{
+			name: "updateStatus replaces unknown-size descriptor",
+			setup: func(s *status) {
+				s.descriptor = ocispec.Descriptor{
+					MediaType: desc.MediaType,
+					Size:      -1,
+					Annotations: map[string]string{
+						ocispec.AnnotationTitle: "hello.bin",
+					},
+				}
+				s.total = humanize.Bytes{}
+			},
+			update: updateStatus("Tested", desc.Size, &desc),
+			want: &status{
+				text:       "Tested",
+				descriptor: desc,
+				offset:     desc.Size,
 				total:      humanize.ToBytes(desc.Size),
 			},
 		},

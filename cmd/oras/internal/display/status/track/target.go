@@ -23,6 +23,7 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	sprogress "oras.land/oras/cmd/oras/internal/display/status/progress"
@@ -55,6 +56,31 @@ type referenceMounterGraphTarget struct {
 	registry.Mounter
 }
 
+type unsafePusher struct {
+	gt     *graphTarget
+	pusher content.UnsafePusher
+}
+
+type unsafePusherGraphTarget struct {
+	*graphTarget
+	*unsafePusher
+}
+
+type referenceUnsafePusherGraphTarget struct {
+	*referenceGraphTarget
+	*unsafePusher
+}
+
+type mounterUnsafePusherGraphTarget struct {
+	*mounterGraphTarget
+	*unsafePusher
+}
+
+type referenceMounterUnsafePusherGraphTarget struct {
+	*referenceMounterGraphTarget
+	*unsafePusher
+}
+
 // NewTarget creates a new tracked Target.
 func NewTarget(t oras.GraphTarget, prompts map[progress.State]string, tty *os.File) (GraphTarget, error) {
 	manager, err := sprogress.NewManager(tty, prompts)
@@ -66,16 +92,37 @@ func NewTarget(t oras.GraphTarget, prompts map[progress.State]string, tty *os.Fi
 		manager:     manager,
 	}
 
+	var up *unsafePusher
+	if pusher, ok := t.(content.UnsafePusher); ok {
+		up = &unsafePusher{
+			gt:     gt,
+			pusher: pusher,
+		}
+	}
 	mounter, canMount := t.(registry.Mounter)
 	if _, ok := t.(registry.ReferencePusher); ok {
 		rgt := &referenceGraphTarget{graphTarget: gt}
 		if canMount {
-			return &referenceMounterGraphTarget{referenceGraphTarget: rgt, Mounter: mounter}, nil
+			rmgt := &referenceMounterGraphTarget{referenceGraphTarget: rgt, Mounter: mounter}
+			if up != nil {
+				return &referenceMounterUnsafePusherGraphTarget{referenceMounterGraphTarget: rmgt, unsafePusher: up}, nil
+			}
+			return rmgt, nil
+		}
+		if up != nil {
+			return &referenceUnsafePusherGraphTarget{referenceGraphTarget: rgt, unsafePusher: up}, nil
 		}
 		return rgt, nil
 	}
 	if canMount {
-		return &mounterGraphTarget{graphTarget: gt, Mounter: mounter}, nil
+		mgt := &mounterGraphTarget{graphTarget: gt, Mounter: mounter}
+		if up != nil {
+			return &mounterUnsafePusherGraphTarget{mounterGraphTarget: mgt, unsafePusher: up}, nil
+		}
+		return mgt, nil
+	}
+	if up != nil {
+		return &unsafePusherGraphTarget{graphTarget: gt, unsafePusher: up}, nil
 	}
 	return gt, nil
 }
@@ -117,6 +164,48 @@ func (rgt *referenceGraphTarget) PushReference(ctx context.Context, expected oci
 		return err
 	}
 	return progress.Done(r.Tracker())
+}
+
+// UnsafePush pushes content whose descriptor is not fully known in advance to
+// the base content.UnsafePusher with tracking.
+func (u *unsafePusher) UnsafePush(ctx context.Context, expected ocispec.Descriptor, content io.Reader) (ocispec.Descriptor, error) {
+	r, err := newReader(content, expected, u.gt.manager)
+	if err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	defer r.StopTracker()
+	if err := progress.Start(r.Tracker()); err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	desc, err := u.pusher.UnsafePush(ctx, expected, r)
+	if err != nil {
+		if errors.Is(err, errdef.ErrAlreadyExists) {
+			if updateErr := r.Tracker().Update(unsafePushStatus(progress.StateExists, desc)); updateErr != nil {
+				return ocispec.Descriptor{}, updateErr
+			}
+			return desc, err
+		}
+		_ = r.Tracker().Fail(err)
+		return ocispec.Descriptor{}, err
+	}
+	if err := r.Tracker().Update(unsafePushStatus(progress.StateTransmitted, desc)); err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	return desc, nil
+}
+
+func unsafePushStatus(state progress.State, desc ocispec.Descriptor) progress.Status {
+	st := progress.Status{
+		State:  state,
+		Offset: -1,
+	}
+	if desc.Digest != "" {
+		st.Descriptor = &desc
+		if desc.Size >= 0 {
+			st.Offset = desc.Size
+		}
+	}
+	return st
 }
 
 // Close closes the tracking manager.

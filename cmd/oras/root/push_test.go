@@ -16,6 +16,7 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	stderrors "errors"
@@ -24,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,9 +38,11 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/status"
 	oraserrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/testutils"
 )
 
 func Test_runPush_errType(t *testing.T) {
@@ -1772,5 +1776,257 @@ func Test_pushCmd_stdin_force(t *testing.T) {
 	}
 	if len(manifest.Layers) != 1 || manifest.Layers[0].Digest != digest.FromString(content) {
 		t.Fatalf("unexpected layers: %+v", manifest.Layers)
+	}
+}
+
+func Test_doPushCommand_stdin_tty_liveProgress(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		name := "without force"
+		if force {
+			name = "with force"
+		}
+		t.Run(name, func(t *testing.T) {
+			reader, device, err := testutils.NewPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = device.Close() }()
+
+			var mu sync.Mutex
+			var output bytes.Buffer
+			drainDone := make(chan struct{})
+			go func() {
+				defer close(drainDone)
+				buf := make([]byte, 4096)
+				for {
+					n, err := reader.Read(buf)
+					if n > 0 {
+						mu.Lock()
+						_, _ = output.Write(buf[:n])
+						mu.Unlock()
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+
+			store, err := file.New("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+
+			memoryStore := memory.New()
+			union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+			dst := memory.New()
+
+			pr, pw := io.Pipe()
+			chunk := bytes.Repeat([]byte("a"), 1024)
+			tail := bytes.Repeat([]byte("b"), 1024)
+			var fullPayload bytes.Buffer
+
+			opts := &pushOptions{}
+			opts.FileRefs = []string{"-"}
+			opts.Reference = "v1"
+			opts.force = force
+			opts.stdinName = "live.bin"
+			opts.stdin = pr
+			opts.PackVersion = oras.PackManifestVersion1_1
+			opts.artifactType = "application/example"
+			opts.Concurrency.Concurrency = 1
+
+			recorder := &displaytest.CallRecorder{}
+			errCh := make(chan error, 1)
+			go func() {
+				defer func() { _ = pr.Close() }()
+				errCh <- doPushCommand(
+					context.Background(),
+					opts,
+					oras.PackManifestOptions{},
+					store,
+					memoryStore,
+					union,
+					status.NewTTYPushHandler(device, union),
+					&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
+					func() (oras.GraphTarget, error) {
+						return dst, nil
+					},
+				)
+			}()
+
+			const maxChunks = 256
+			deadline := time.Now().Add(5 * time.Second)
+			for i := 0; ; i++ {
+				if i < maxChunks {
+					if _, err := pw.Write(chunk); err != nil {
+						t.Fatal(err)
+					}
+					fullPayload.Write(chunk)
+				}
+				time.Sleep(25 * time.Millisecond)
+
+				mu.Lock()
+				snap := output.String()
+				mu.Unlock()
+				if strings.Contains(snap, status.PushPromptUploading) &&
+					strings.Contains(snap, "live.bin") &&
+					strings.Contains(snap, " KB ") {
+					if strings.Contains(snap, status.PushPromptUploaded) {
+						_ = pw.Close()
+						t.Fatalf("unexpected %q status before stdin closed; output:\n%s", status.PushPromptUploaded, snap)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					_ = pw.Close()
+					t.Fatalf("timed out waiting for live stdin progress; output so far:\n%s", snap)
+				}
+			}
+
+			if _, err := pw.Write(tail); err != nil {
+				t.Fatal(err)
+			}
+			fullPayload.Write(tail)
+			if err := pw.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			wantDigest := digest.FromBytes(fullPayload.Bytes())
+			if err := <-errCh; err != nil {
+				t.Fatalf("doPushCommand() error = %v", err)
+			}
+			_ = device.Close()
+			<-drainDone
+
+			mu.Lock()
+			finalOut := output.String()
+			mu.Unlock()
+			if err := testutils.OrderedMatch(
+				finalOut,
+				status.PushPromptUploading, "live.bin", " KB ",
+				status.PushPromptUploaded, "live.bin", "100.00%", wantDigest.String(),
+			); err != nil {
+				t.Fatalf("TTY output mismatch: %v\noutput:\n%s", err, finalOut)
+			}
+		})
+	}
+}
+
+func Test_doPushCommand_stdin_tty_alreadyExists(t *testing.T) {
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	store, err := file.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	memoryStore := memory.New()
+	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+	dst := memory.New()
+
+	payload := "already existing stdin content"
+	existingDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromString(payload),
+		Size:      int64(len(payload)),
+	}
+	if err := dst.Push(context.Background(), existingDesc, strings.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := &pushOptions{}
+	opts.FileRefs = []string{"-"}
+	opts.Reference = "v1"
+	opts.stdinName = "dup.bin"
+	opts.stdin = strings.NewReader(payload)
+	opts.PackVersion = oras.PackManifestVersion1_1
+	opts.artifactType = "application/example"
+	opts.Concurrency.Concurrency = 1
+
+	recorder := &displaytest.CallRecorder{}
+	err = doPushCommand(
+		context.Background(),
+		opts,
+		oras.PackManifestOptions{},
+		store,
+		memoryStore,
+		union,
+		status.NewTTYPushHandler(device, union),
+		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
+		func() (oras.GraphTarget, error) {
+			return dst, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("doPushCommand() error = %v", err)
+	}
+
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(&buf, reader)
+	}()
+	_ = device.Close()
+	<-done
+
+	out := buf.String()
+	if err := testutils.OrderedMatch(out, status.PushPromptExists, "dup.bin", "100.00%", existingDesc.Digest.String()); err != nil {
+		t.Fatalf("TTY output mismatch: %v\noutput:\n%s", err, out)
+	}
+	if strings.Contains(out, status.PushPromptSkipped) {
+		t.Fatalf("unexpected %q in TTY output:\n%s", status.PushPromptSkipped, out)
+	}
+}
+
+func Test_doPushCommand_stdin_force_tty_unsupportedTarget(t *testing.T) {
+	_, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	store, err := file.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	memoryStore := memory.New()
+	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+	recorder := &displaytest.CallRecorder{}
+
+	opts := &pushOptions{}
+	opts.FileRefs = []string{"-"}
+	opts.force = true
+	opts.stdinName = "data.bin"
+	opts.stdin = strings.NewReader("hello")
+	opts.PackVersion = oras.PackManifestVersion1_1
+	opts.artifactType = "application/example"
+
+	err = doPushCommand(
+		context.Background(),
+		opts,
+		oras.PackManifestOptions{},
+		store,
+		memoryStore,
+		union,
+		status.NewTTYPushHandler(device, union),
+		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
+		func() (oras.GraphTarget, error) {
+			return nonUnsafeTarget{GraphTarget: memory.New()}, nil
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "destination does not support streamed uploads from stdin") {
+		t.Fatalf("got error %v, want unsupported destination error", err)
+	}
+	if !strings.Contains(err.Error(), "temporary file") {
+		t.Fatalf("got error %v, want temporary file recommendation", err)
 	}
 }

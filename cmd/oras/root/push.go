@@ -49,7 +49,6 @@ import (
 	"oras.land/oras/internal/dir"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
-	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/registryutil"
 )
 
@@ -435,11 +434,10 @@ func splitStdinFileRef(fileRefs []string) (regularRefs []string, stdinIdx int) {
 func pushStdin(
 	ctx context.Context,
 	opts *pushOptions,
-	unsafeTarget oras.GraphTarget,
-	trackedDst oras.GraphTarget,
+	dst oras.GraphTarget,
 	statusHandler status.PushHandler,
 ) (ocispec.Descriptor, bool, error) {
-	unsafePusher, ok := unsafeTarget.(content.UnsafePusher)
+	unsafePusher, ok := dst.(content.UnsafePusher)
 	if !ok {
 		return ocispec.Descriptor{}, false, &oerrors.Error{
 			Err:            errors.New("destination does not support streamed uploads from stdin"),
@@ -474,6 +472,16 @@ func pushStdin(
 	desc, err := unsafePusher.UnsafePush(ctx, expected, stdin)
 	if err != nil {
 		if errors.Is(err, errdef.ErrAlreadyExists) {
+			if _, tracked := dst.(track.GraphTarget); tracked {
+				// Tracked UnsafePush already rendered StateExists in place; call
+				// PostCopy to mark desc committed so the manifest's PostCopy
+				// won't emit a duplicate Skipped row, and return true to skip
+				// OnCopySkipped's duplicate Exists report.
+				if err := statusHandler.PostCopy(ctx, desc); err != nil {
+					return ocispec.Descriptor{}, false, err
+				}
+				return desc, true, nil
+			}
 			return desc, false, nil
 		}
 		if errors.Is(err, errdef.ErrSizeExceedsLimit) {
@@ -488,11 +496,6 @@ func pushStdin(
 		}
 	}
 
-	if tracked, ok := trackedDst.(track.GraphTarget); ok {
-		if err := tracked.Report(desc, progress.StateTransmitted); err != nil {
-			return ocispec.Descriptor{}, false, err
-		}
-	}
 	if err := statusHandler.PostCopy(ctx, desc); err != nil {
 		return ocispec.Descriptor{}, false, err
 	}
@@ -527,12 +530,11 @@ func doPushCommand(
 	if err != nil {
 		return err
 	}
-	// Keep the unwrapped destination for scope hinting and UnsafePush;
-	// WithScopeHint relies on a concrete *remote.Repository type assertion and
-	// UnsafePush is not implemented by the TraversingTarget or track wrappers.
+	// Keep the unwrapped destination for scope hinting; WithScopeHint relies
+	// on a concrete *remote.Repository type assertion.
 	scopeHintDst := originalDst
 	if opts.force {
-		originalDst = &contentutil.TraversingTarget{GraphTarget: originalDst}
+		originalDst = contentutil.NewTraversingTarget(originalDst)
 	}
 	dst, stopTrack, err := statusHandler.TrackTarget(originalDst)
 	if err != nil {
@@ -546,7 +548,7 @@ func doPushCommand(
 	var stdinDesc ocispec.Descriptor
 	var stdinUploaded bool
 	if hasStdin {
-		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts, scopeHintDst, dst, statusHandler)
+		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts, dst, statusHandler)
 		if err != nil {
 			_ = stopTrack()
 			return err

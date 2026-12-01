@@ -67,7 +67,7 @@ func (m *messenger) Update(status progress.Status) error {
 			// drop message if channel is full or the messenger is closed
 		}
 	default:
-		m.send(updateStatusMessage(m.prompts[status.State], status.Offset))
+		m.send(updateStatus(m.prompts[status.State], status.Offset, status.Descriptor))
 	}
 	return nil
 }

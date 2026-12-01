@@ -105,6 +105,31 @@ func Test_messenger_Update(t *testing.T) {
 		t.Errorf("messenger channel is not empty")
 	default:
 	}
+
+	// test StateTransmitted with replacement Descriptor
+	unknownDesc := ocispec.Descriptor{
+		MediaType: desc.MediaType,
+		Size:      -1,
+	}
+	sUnknown := newStatus(unknownDesc)
+	if err := m.Update(progress.Status{
+		State:      progress.StateTransmitted,
+		Offset:     desc.Size,
+		Descriptor: &desc,
+	}); err != nil {
+		t.Fatalf("messenger.Update() error = %v, wantErr nil", err)
+	}
+	update = <-m.update
+	update(sUnknown)
+	if sUnknown.descriptor.Digest != desc.Digest || sUnknown.descriptor.Size != desc.Size {
+		t.Errorf("messenger.Update() descriptor = %+v, want %+v", sUnknown.descriptor, desc)
+	}
+	if sUnknown.offset != desc.Size {
+		t.Errorf("messenger.Update() offset = %d, want %d", sUnknown.offset, desc.Size)
+	}
+	if sUnknown.total.String() != "1.15 GB" {
+		t.Errorf("messenger.Update() total = %q, want %q", sUnknown.total.String(), "1.15 GB")
+	}
 }
 
 func Test_messenger_Fail(t *testing.T) {
