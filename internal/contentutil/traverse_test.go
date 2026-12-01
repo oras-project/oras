@@ -18,11 +18,14 @@ package contentutil
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/content/memory"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 )
@@ -130,4 +133,48 @@ func TestTraversingTarget_Exists(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewTraversingTarget_UnsafePusher(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("forwards UnsafePusher when underlying target implements it", func(t *testing.T) {
+		base := memory.New()
+		wrapped := NewTraversingTarget(base)
+
+		up, ok := wrapped.(content.UnsafePusher)
+		if !ok {
+			t.Fatalf("NewTraversingTarget(%T) does not implement content.UnsafePusher", base)
+		}
+
+		payload := "streamed through traversing target"
+		desc, err := up.UnsafePush(ctx, ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageLayer,
+			Size:      -1,
+		}, strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("UnsafePush() err = %v", err)
+		}
+		if desc.Digest != digest.FromString(payload) || desc.Size != int64(len(payload)) {
+			t.Fatalf("UnsafePush() desc = %+v, want digest %s and size %d", desc, digest.FromString(payload), len(payload))
+		}
+
+		// Manifest existence check still returns false.
+		exists, err := wrapped.Exists(ctx, ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromString("manifest"),
+			Size:      10,
+		})
+		if err != nil || exists {
+			t.Fatalf("Exists(manifest) = (%v, %v), want (false, nil)", exists, err)
+		}
+	})
+
+	t.Run("does not implement UnsafePusher when underlying target does not", func(t *testing.T) {
+		base := &fakeGraphTarget{}
+		wrapped := NewTraversingTarget(base)
+		if _, ok := wrapped.(content.UnsafePusher); ok {
+			t.Fatalf("NewTraversingTarget(%T) unexpectedly implements content.UnsafePusher", base)
+		}
+	})
 }

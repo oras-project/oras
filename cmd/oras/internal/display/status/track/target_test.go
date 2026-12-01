@@ -20,27 +20,68 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/testutils"
 )
+
+type testGraphTarget struct {
+	oras.GraphTarget
+}
 
 type testReferenceGraphTarget struct {
 	oras.GraphTarget
 }
 
+type testMounterGraphTarget struct {
+	oras.GraphTarget
+	registry.Mounter
+}
+
 type testReferenceMounterGraphTarget struct {
 	*testReferenceGraphTarget
 	registry.Mounter
+}
+
+type testUnsafePusherGraphTarget struct {
+	oras.GraphTarget
+	unsafePush func(ctx context.Context, expected ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, error)
+}
+
+func (t *testUnsafePusherGraphTarget) UnsafePush(ctx context.Context, expected ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, error) {
+	if t.unsafePush != nil {
+		return t.unsafePush(ctx, expected, r)
+	}
+	return t.GraphTarget.(content.UnsafePusher).UnsafePush(ctx, expected, r)
+}
+
+type testReferenceUnsafePusherGraphTarget struct {
+	*testReferenceGraphTarget
+	content.UnsafePusher
+}
+
+type testMounterUnsafePusherGraphTarget struct {
+	*testMounterGraphTarget
+	content.UnsafePusher
+}
+
+type testReferenceMounterUnsafePusherGraphTarget struct {
+	*testReferenceMounterGraphTarget
+	content.UnsafePusher
 }
 
 func (t *testReferenceGraphTarget) PushReference(ctx context.Context, expected ocispec.Descriptor, content io.Reader, reference string) error {
@@ -97,20 +138,43 @@ func TestNewTarget_mountCapabilityMatchesUnderlyingTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plainBase := &testGraphTarget{memory.New()}
+	refBase := &testReferenceGraphTarget{plainBase}
+	mountBase := &testMounterGraphTarget{GraphTarget: plainBase, Mounter: &remote.Repository{}}
+	refMountBase := &testReferenceMounterGraphTarget{
+		testReferenceGraphTarget: refBase,
+		Mounter:                  &remote.Repository{},
+	}
+	memUnsafe := memory.New()
+
 	for _, tc := range []struct {
-		name          string
-		underlying    oras.GraphTarget
-		wantMount     bool
-		wantReference bool
+		name             string
+		underlying       oras.GraphTarget
+		wantMount        bool
+		wantReference    bool
+		wantUnsafePusher bool
 	}{
-		{name: "memory", underlying: memory.New(), wantMount: false},
-		{name: "OCI layout", underlying: store, wantMount: false},
-		{name: "remote", underlying: &remote.Repository{}, wantMount: true, wantReference: true},
-		{name: "reference", underlying: &testReferenceGraphTarget{memory.New()}, wantReference: true},
-		{name: "reference and mount", underlying: &testReferenceMounterGraphTarget{
-			testReferenceGraphTarget: &testReferenceGraphTarget{memory.New()},
-			Mounter:                  &remote.Repository{},
-		}, wantMount: true, wantReference: true},
+		{name: "plain", underlying: plainBase},
+		{name: "memory", underlying: memUnsafe, wantUnsafePusher: true},
+		{name: "OCI layout", underlying: store, wantUnsafePusher: true},
+		{name: "remote", underlying: &remote.Repository{}, wantMount: true, wantReference: true, wantUnsafePusher: true},
+		{name: "reference", underlying: refBase, wantReference: true},
+		{name: "mounter", underlying: mountBase, wantMount: true},
+		{name: "reference and mount", underlying: refMountBase, wantMount: true, wantReference: true},
+		{name: "reference and unsafe pusher", underlying: &testReferenceUnsafePusherGraphTarget{
+			testReferenceGraphTarget: refBase,
+			UnsafePusher:             memUnsafe,
+		}, wantReference: true, wantUnsafePusher: true},
+		{name: "mounter and unsafe pusher", underlying: &testMounterUnsafePusherGraphTarget{
+			testMounterGraphTarget: mountBase,
+			UnsafePusher:           memUnsafe,
+		}, wantMount: true, wantUnsafePusher: true},
+		{name: "reference, mounter, and unsafe pusher", underlying: &testReferenceMounterUnsafePusherGraphTarget{
+			testReferenceMounterGraphTarget: refMountBase,
+			UnsafePusher:                    memUnsafe,
+		}, wantMount: true, wantReference: true, wantUnsafePusher: true},
+		{name: "traversing target over plain", underlying: contentutil.NewTraversingTarget(plainBase)},
+		{name: "traversing target over memory", underlying: contentutil.NewTraversingTarget(memUnsafe), wantUnsafePusher: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, device, err := testutils.NewPipe()
@@ -130,6 +194,10 @@ func TestNewTarget_mountCapabilityMatchesUnderlyingTarget(t *testing.T) {
 			_, reference := tracked.(registry.ReferencePusher)
 			if reference != tc.wantReference {
 				t.Errorf("registry.ReferencePusher supported = %v, want %v", reference, tc.wantReference)
+			}
+			_, unsafe := tracked.(content.UnsafePusher)
+			if unsafe != tc.wantUnsafePusher {
+				t.Errorf("content.UnsafePusher supported = %v, want %v", unsafe, tc.wantUnsafePusher)
 			}
 		})
 	}
@@ -158,7 +226,7 @@ func Test_graphTarget_Push_alreadyExists(t *testing.T) {
 	prompt := map[progress.State]string{
 		progress.StateTransmitted: donePrompt,
 	}
-	target, err := NewTarget(src, prompt, device)
+	target, err := NewTarget(&testGraphTarget{src}, prompt, device)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,10 +238,288 @@ func Test_graphTarget_Push_alreadyExists(t *testing.T) {
 			t.Fatal(err)
 		}
 	} else {
-		t.Fatal("not testing based on a referenceGraphTarget")
+		t.Fatal("not testing based on a graphTarget")
 	}
 	// validate
 	if err = testutils.MatchPipe(reader, device, donePrompt, desc.MediaType, "100.00%", desc.Digest.String()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func Test_unsafePusherGraphTarget_UnsafePush_liveProgress(t *testing.T) {
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	var mu sync.Mutex
+	var output bytes.Buffer
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		buf := make([]byte, 4096)
+		for {
+			n, err := reader.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				_, _ = output.Write(buf[:n])
+				mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	src := memory.New()
+	prompt := map[progress.State]string{
+		progress.StateInitialized:  "Uploading",
+		progress.StateTransmitting: "Uploading",
+		progress.StateTransmitted:  "Uploaded",
+		progress.StateExists:       "Exists",
+	}
+	target, err := NewTarget(src, prompt, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, ok := target.(content.UnsafePusher)
+	if !ok {
+		t.Fatalf("NewTarget(%T) does not implement content.UnsafePusher", src)
+	}
+
+	pr, pw := io.Pipe()
+	chunk := bytes.Repeat([]byte("a"), 1024)
+	tail := bytes.Repeat([]byte("b"), 1024)
+	var fullPayload bytes.Buffer
+
+	type pushResult struct {
+		desc ocispec.Descriptor
+		err  error
+	}
+	resCh := make(chan pushResult, 1)
+	go func() {
+		defer func() { _ = pr.Close() }()
+		desc, err := up.UnsafePush(context.Background(), ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageLayer,
+			Size:      -1,
+			Annotations: map[string]string{
+				ocispec.AnnotationTitle: "stream.bin",
+			},
+		}, pr)
+		resCh <- pushResult{desc: desc, err: err}
+	}()
+
+	const maxChunks = 256
+	deadline := time.Now().Add(5 * time.Second)
+	for i := 0; ; i++ {
+		if i < maxChunks {
+			if _, err := pw.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+			fullPayload.Write(chunk)
+		}
+		time.Sleep(25 * time.Millisecond)
+
+		mu.Lock()
+		snap := output.String()
+		mu.Unlock()
+		if strings.Contains(snap, "Uploading") &&
+			strings.Contains(snap, "stream.bin") &&
+			strings.Contains(snap, " KB ") {
+			if strings.Contains(snap, "Uploaded") {
+				_ = pw.Close()
+				t.Fatalf("unexpected Uploaded status before stream closed; output:\n%s", snap)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = pw.Close()
+			t.Fatalf("timed out waiting for live progress before stream closes; output so far:\n%s", snap)
+		}
+	}
+
+	if _, err := pw.Write(tail); err != nil {
+		t.Fatal(err)
+	}
+	fullPayload.Write(tail)
+	if err := pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	wantDigest := digest.FromBytes(fullPayload.Bytes())
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("UnsafePush() err = %v", res.err)
+	}
+	if res.desc.Digest != wantDigest || res.desc.Size != int64(fullPayload.Len()) {
+		t.Fatalf("UnsafePush() desc = %+v, want digest %s and size %d", res.desc, wantDigest, fullPayload.Len())
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = device.Close()
+	<-drainDone
+
+	mu.Lock()
+	finalOut := output.String()
+	mu.Unlock()
+	if err := testutils.OrderedMatch(finalOut, "Uploading", "stream.bin", " KB ", "Uploaded", "stream.bin", "100.00%", wantDigest.String()); err != nil {
+		t.Fatalf("final output mismatch: %v\noutput:\n%s", err, finalOut)
+	}
+}
+
+func Test_unsafePusherGraphTarget_UnsafePush_alreadyExists(t *testing.T) {
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	src := memory.New()
+	payload := []byte("existing stream content")
+	desc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(payload),
+		Size:      int64(len(payload)),
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "dup.bin",
+		},
+	}
+	if err := src.Push(context.Background(), desc, bytes.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := map[progress.State]string{
+		progress.StateInitialized:  "Uploading",
+		progress.StateTransmitting: "Uploading",
+		progress.StateTransmitted:  "Uploaded",
+		progress.StateExists:       "Exists",
+	}
+	target, err := NewTarget(src, prompt, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := target.(content.UnsafePusher)
+	gotDesc, err := up.UnsafePush(context.Background(), ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Size:      -1,
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "dup.bin",
+		},
+	}, bytes.NewReader(payload))
+	if !errors.Is(err, errdef.ErrAlreadyExists) {
+		t.Fatalf("UnsafePush() err = %v, want ErrAlreadyExists", err)
+	}
+	if gotDesc.Digest != desc.Digest || gotDesc.Size != desc.Size {
+		t.Fatalf("UnsafePush() desc = %+v, want %+v", gotDesc, desc)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = testutils.MatchPipe(reader, device, "Exists", "dup.bin", "100.00%", desc.Digest.String()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Test_unsafePusherGraphTarget_UnsafePush_error(t *testing.T) {
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	wantErr := errors.New("stream upload failed")
+	src := &testUnsafePusherGraphTarget{
+		GraphTarget: memory.New(),
+		unsafePush: func(_ context.Context, _ ocispec.Descriptor, _ io.Reader) (ocispec.Descriptor, error) {
+			return ocispec.Descriptor{}, wantErr
+		},
+	}
+	prompt := map[progress.State]string{
+		progress.StateInitialized:  "Uploading",
+		progress.StateTransmitting: "Uploading",
+		progress.StateTransmitted:  "Uploaded",
+	}
+	target, err := NewTarget(src, prompt, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := target.(content.UnsafePusher)
+	_, err = up.UnsafePush(context.Background(), ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Size:      -1,
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "fail.bin",
+		},
+	}, strings.NewReader("payload"))
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("UnsafePush() err = %v, want %v", err, wantErr)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = testutils.MatchPipe(reader, device, "✗", "fail.bin"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Test_unsafePusherGraphTarget_UnsafePush_alreadyExistsZeroDescriptor(t *testing.T) {
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	src := &testUnsafePusherGraphTarget{
+		GraphTarget: memory.New(),
+		unsafePush: func(_ context.Context, _ ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, error) {
+			if _, copyErr := io.Copy(io.Discard, r); copyErr != nil {
+				return ocispec.Descriptor{}, copyErr
+			}
+			return ocispec.Descriptor{}, errdef.ErrAlreadyExists
+		},
+	}
+	prompt := map[progress.State]string{
+		progress.StateInitialized:  "Uploading",
+		progress.StateTransmitting: "Uploading",
+		progress.StateTransmitted:  "Uploaded",
+		progress.StateExists:       "Exists",
+	}
+	target, err := NewTarget(src, prompt, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := target.(content.UnsafePusher)
+	payload := bytes.Repeat([]byte("x"), 2048)
+	_, err = up.UnsafePush(context.Background(), ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Size:      -1,
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "dup.bin",
+		},
+	}, bytes.NewReader(payload))
+	if !errors.Is(err, errdef.ErrAlreadyExists) {
+		t.Fatalf("UnsafePush() err = %v, want ErrAlreadyExists", err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(&buf, reader)
+	}()
+	_ = device.Close()
+	<-done
+
+	out := buf.String()
+	if err := testutils.OrderedMatch(out, "Exists", "dup.bin"); err != nil {
+		t.Fatalf("output mismatch: %v\noutput:\n%s", err, out)
+	}
+	if strings.Contains(out, "0/0  B") {
+		t.Fatalf("expected original descriptor to be preserved rather than overwritten with zero-value descriptor; output:\n%s", out)
 	}
 }

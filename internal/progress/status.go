@@ -15,6 +15,8 @@ limitations under the License.
 
 package progress
 
+import ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
 // State represents the state of a descriptor.
 type State int
 
@@ -38,4 +40,8 @@ type Status struct {
 	// Offset represents the current offset of the descriptor.
 	// Offset is discarded if set to a negative value.
 	Offset int64
+
+	// Descriptor optionally replaces the tracked descriptor once its final
+	// digest and size are known.
+	Descriptor *ocispec.Descriptor
 }

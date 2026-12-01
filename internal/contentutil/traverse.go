@@ -20,6 +20,7 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 )
@@ -48,6 +49,24 @@ func IsManifestMediaType(mediaType string) bool {
 // content that is already in the destination is not re-uploaded.
 type TraversingTarget struct {
 	oras.GraphTarget
+}
+
+type unsafePusherTraversingTarget struct {
+	*TraversingTarget
+	content.UnsafePusher
+}
+
+// NewTraversingTarget wraps target in a [TraversingTarget], forwarding
+// [content.UnsafePusher] when the underlying target implements it.
+func NewTraversingTarget(target oras.GraphTarget) oras.GraphTarget {
+	tt := &TraversingTarget{GraphTarget: target}
+	if up, ok := target.(content.UnsafePusher); ok {
+		return &unsafePusherTraversingTarget{
+			TraversingTarget: tt,
+			UnsafePusher:     up,
+		}
+	}
+	return tt
 }
 
 // Exists returns false for manifest descriptors regardless of the
