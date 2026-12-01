@@ -23,6 +23,6 @@ Allowed types:
 - `perf`: a code change that improves performance
 - `style`: changes that do not affect the meaning of the code
 - `revert`: reverting a previous commit
-- `bump`: tag and release a new version
+- `release`: a versioned release, titled `release: vX.Y.Z`
 
 Scope is optional, for example `fix(check): handle empty input`. For breaking changes, add `!` after the type or scope, for example `feat!: change public API`, and check the breaking-change item in the PR template.

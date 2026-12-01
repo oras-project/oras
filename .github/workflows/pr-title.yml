@@ -40,5 +40,5 @@ jobs:
             perf
             style
             revert
-            bump
+            release
           requireScope: false

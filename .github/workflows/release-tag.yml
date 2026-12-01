@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Tags a release when a "bump: tag and release ORAS CLI vX.Y.Z" PR with the
+# Tags a release when a "release: vX.Y.Z" PR with the
 # "release" label is merged into main. The tag is pushed with the release
 # GitHub App token, since a tag pushed with GITHUB_TOKEN does not start
 # release-github.yml / release-ghcr.yml and cannot bypass the tag ruleset.
@@ -40,7 +40,7 @@ jobs:
       pr: ${{ steps.lookup.outputs.pr }}
       sha: ${{ steps.lookup.outputs.sha }}
     steps:
-      - name: Find the bump PR merged as this commit
+      - name: Find the release PR merged as this commit
         id: lookup
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,8 +78,8 @@ jobs:
           number=$(jq -r .number <<<"$pr")
           title=$(jq -r .title <<<"$pr")
           semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?'
-          if [[ ! "$title" =~ ^bump:\ tag\ and\ release\ ORAS\ CLI\ v(${semver})$ ]]; then
-            echo "Error: PR #${number} is labelled 'release' but its title is not 'bump: tag and release ORAS CLI vX.Y.Z'"
+          if [[ ! "$title" =~ ^release:\ v(${semver})$ ]]; then
+            echo "Error: PR #${number} is labelled 'release' but its title is not 'release: vX.Y.Z'"
             echo "Title was: $title"
             exit 1
           fi
@@ -129,7 +129,7 @@ jobs:
                 | map(select(.state == "APPROVED" and .commit_id == $head
                     and ((.user.login | ascii_downcase) as $u | $maintainers | index($u))))
                 | map(.user.login)')
-            # A maintainer who opens the bump PR counts as one vote.
+            # A maintainer who opens the release PR counts as one vote.
             author=$(jq -r '.user.login' <<<"$pr")
             approvers=$(jq -c --arg a "$author" --argjson m "$maintainers" \
               'if ($m | index($a | ascii_downcase)) then . + [$a] else . end' <<<"$approvers")

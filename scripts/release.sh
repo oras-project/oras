@@ -247,7 +247,7 @@ do_prep() {
     info "Creating branch ${branch}..."
     run git checkout -b "$branch"
     run git add "$VERSION_FILE"
-    run git commit -s -m "bump: tag and release ORAS CLI v${version}"
+    run git commit -s -m "release: v${version}"
     run git push "${REMOTE}" "$branch"
 
     # The "release" label makes release-tag.yml tag the merge commit. The PR
@@ -261,7 +261,7 @@ do_prep() {
     else
         pr_url=$(gh pr create \
             --repo "$REPO" \
-            --title "bump: tag and release ORAS CLI v${version}" \
+            --title "release: v${version}" \
             --body "" \
             --label release \
             --head "$branch" \
