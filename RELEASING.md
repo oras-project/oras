@@ -24,7 +24,7 @@ Run commands from the repository root. Replace `VERSION` and `COMMIT_SHA` with t
 scripts/release.sh prep VERSION
 ```
 
-The script validates the version and release branch, updates `internal/version/version.go`, creates a signed-off (DCO) release-preparation commit, pushes a branch, and opens a pull request titled `bump: tag and release ORAS CLI vVERSION` with the `release` label.
+The script validates the version and release branch, updates `internal/version/version.go`, creates a signed-off (DCO) release-preparation commit, pushes a branch, and opens a pull request titled `release: vVERSION` with the `release` label.
 
 The pull request description starts empty and is published word for word as the release notes. Write the notes into it during review, or leave it empty to use GoReleaser's default changelog. Call the release vote in Slack `#oras-maintainers` by hand; the pull request must pass CI and be approved on its latest commit by [maintainers](MAINTAINERS.md) before merging: 2 votes for a patch release, 4 for a minor or major release, where a maintainer who opened the pull request counts as one vote. Pre-releases have no approval threshold.
 
