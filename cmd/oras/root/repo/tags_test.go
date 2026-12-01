@@ -521,16 +521,16 @@ func Test_doShowTags_directReferenceMatchSkipsResolveAndKeepsPosition(t *testing
 		finder := &fakeTagFinder{
 			pages: [][]string{{"t1", "target", "t3"}},
 			resolve: func(ctx context.Context, ref string) (ocispec.Descriptor, error) {
-				if ref == "target" {
+				switch ref {
+				case "target":
 					t.Error("expected Resolve not to be called for direct reference match")
-				}
-				if ref == "t1" {
+				case "t1":
 					select {
 					case <-t3Done:
 					case <-ctx.Done():
 						return ocispec.Descriptor{}, ctx.Err()
 					}
-				} else if ref == "t3" {
+				case "t3":
 					close(t3Done)
 				}
 				return ocispec.Descriptor{Digest: matchDigest}, nil
