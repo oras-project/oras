@@ -18,6 +18,7 @@ package trace
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,11 +38,16 @@ func (f *TextFormatter) Format(entry *logrus.Entry) ([]byte, error) {
 	timestamp := entry.Time.Format(time.RFC3339Nano)
 	levelText := strings.ToUpper(entry.Level.String())
 	fmt.Fprintf(&buf, "[%s][%s]: %s\n", timestamp, levelText, entry.Message)
-	// print data fields
+	// print data fields in sorted order so debug output is stable
 	if len(entry.Data) > 0 {
 		buf.WriteString("[Data]:\n")
-		for k, v := range entry.Data {
-			fmt.Fprintf(&buf, "  %s=%v\n", k, v)
+		keys := make([]string, 0, len(entry.Data))
+		for k := range entry.Data {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&buf, "  %s=%v\n", k, entry.Data[k])
 		}
 	}
 

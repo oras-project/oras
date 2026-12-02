@@ -124,7 +124,7 @@ func (remo *Remote) newConfiguredRepository(reference string, common Common, log
 	registry := repo.Registry.Reference.Registry
 	repo.Registry.PlainHTTP = remo.isPlainHTTP(registry)
 	repo.Registry.HandleWarning = remo.warningHandler(registry, logger)
-	if repo.Registry.Client, err = remo.authClientWithProperties(repo.Reference().Host(), repo.Registry.PlainHTTP, common.Debug, props, fallbackStore); err != nil {
+	if repo.Registry.Client, err = remo.authClientWithProperties(repo.Reference().Host(), repo.Registry.PlainHTTP, common.Debug, props, fallbackStore, logger); err != nil {
 		return nil, err
 	}
 	repo.SkipReferrersGC = true
@@ -156,7 +156,7 @@ func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger
 	}
 	reg.PlainHTTP = remo.isPlainHTTP(registry)
 	reg.HandleWarning = remo.warningHandler(registry, logger)
-	if reg.Client, err = remo.authClientWithProperties(reg.Reference.Host(), reg.PlainHTTP, common.Debug, props, remo.containersCredentialStore(configs)); err != nil {
+	if reg.Client, err = remo.authClientWithProperties(reg.Reference.Host(), reg.PlainHTTP, common.Debug, props, remo.containersCredentialStore(configs), logger); err != nil {
 		return nil, err
 	}
 	return reg, nil

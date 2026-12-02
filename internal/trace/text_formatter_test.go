@@ -83,6 +83,22 @@ func TestTextFormatter_Format(t *testing.T) {
 			want:    []byte("[2024-12-01T23:30:01.000000055Z][ERROR]: test warning with fields\n[Data]:\n  testkey=123\n\n\n"),
 			wantErr: false,
 		},
+		{
+			name: "data fields are sorted",
+			f:    &TextFormatter{},
+			entry: &logrus.Entry{
+				Time:    time.Date(2024, time.December, 1, 23, 30, 1, 55, time.UTC),
+				Level:   logrus.DebugLevel,
+				Message: "GET",
+				Data: logrus.Fields{
+					"url":    "https://example.com/v2/",
+					"id":     0,
+					"header": "   \"Foo\": \"*****\"",
+				},
+			},
+			want:    []byte("[2024-12-01T23:30:01.000000055Z][DEBUG]: GET\n[Data]:\n  header=   \"Foo\": \"*****\"\n  id=0\n  url=https://example.com/v2/\n\n\n"),
+			wantErr: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

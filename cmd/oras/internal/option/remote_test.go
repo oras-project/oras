@@ -172,7 +172,7 @@ func TestRemote_authClient_RawCredential(t *testing.T) {
 		Secret:   want.Password,
 		Configs:  []string{writeTestAuthConfig(t, nil)},
 	}
-	client, err := opts.authClient("hostname", false, false)
+	client, err := opts.authClient("hostname", false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestRemote_authClient_SharedCache(t *testing.T) {
 		Secret:     "test-password",
 		authCaches: newAuthCacheStore(),
 	}
-	first, err := opts.authClient("hostname", false, false)
+	first, err := opts.authClient("hostname", false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestRemote_authClient_SharedCache(t *testing.T) {
 		t.Fatalf("unexpected error when populating shared cache: %v", err)
 	}
 
-	second, err := opts.authClient("hostname", false, false)
+	second, err := opts.authClient("hostname", false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestRemote_authClient_SharedCacheByCredential(t *testing.T) {
 	newClient := func(t *testing.T, opts Remote) *auth.Client {
 		t.Helper()
 		opts.authCaches = store
-		client, err := opts.authClient(registry, false, false)
+		client, err := opts.authClient(registry, false, false, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -336,7 +336,7 @@ func TestRemote_authClient_StaticCredentialCacheScope(t *testing.T) {
 			newClient := func(t *testing.T, registry string, opts Remote) *auth.Client {
 				t.Helper()
 				opts.authCaches = store
-				client, err := opts.authClient(registry, false, false)
+				client, err := opts.authClient(registry, false, false, nil)
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
@@ -372,7 +372,7 @@ func TestRemote_authClient_SharedCacheByConfig(t *testing.T) {
 	newCache := func(t *testing.T, configs ...string) auth.Cache {
 		t.Helper()
 		opts := Remote{Configs: configs, authCaches: store}
-		client, err := opts.authClient("hostname", false, false)
+		client, err := opts.authClient("hostname", false, false, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -394,7 +394,7 @@ func TestRemote_authClient_InvocationScopedCache(t *testing.T) {
 	newClient := func(t *testing.T, store *authCacheStore, opts Remote) *auth.Client {
 		t.Helper()
 		opts.authCaches = store
-		client, err := opts.authClient(registry, false, false)
+		client, err := opts.authClient(registry, false, false, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -479,7 +479,7 @@ func TestRemote_authClient_skipTlsVerify(t *testing.T) {
 	opts := Remote{
 		Insecure: true,
 	}
-	client, err := opts.authClient("hostname", false, false)
+	client, err := opts.authClient("hostname", false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -503,7 +503,7 @@ func TestRemote_authClient_CARoots(t *testing.T) {
 	opts := Remote{
 		CACertFilePath: caPath,
 	}
-	client, err := opts.authClient("hostname", false, false)
+	client, err := opts.authClient("hostname", false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -529,7 +529,7 @@ func TestRemote_authClient_resolve(t *testing.T) {
 		resolveFlag: []string{fmt.Sprintf("%s:%s:%s", testHost, URL.Port(), URL.Hostname())},
 		Insecure:    true,
 	}
-	client, err := opts.authClient(testHost, false, false)
+	client, err := opts.authClient(testHost, false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error when creating auth client: %v", err)
 	}
@@ -1030,7 +1030,7 @@ func TestRemote_authClient_StaticCredentialDefaultPort(t *testing.T) {
 				Secret:   cliPass,
 				Configs:  []string{configPath},
 			}
-			client, err := opts.authClient(tt.registry, tt.plainHTTP, false)
+			client, err := opts.authClient(tt.registry, tt.plainHTTP, false, nil)
 			if err != nil {
 				t.Fatalf("authClient() error = %v", err)
 			}
@@ -1125,7 +1125,7 @@ func TestRemote_authClientScopesClientCertificateToRegistry(t *testing.T) {
 		CertFilePath:   clientCertPath,
 		KeyFilePath:    clientKeyPath,
 	}
-	client, err := opts.authClient(sourceURL.Host, false, false)
+	client, err := opts.authClient(sourceURL.Host, false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1253,7 +1253,7 @@ func TestRemote_authClientDoesNotSendClientCertificateToHTTPSProxy(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client, err := opts.authClient(tt.registry, tt.plainHTTP, false)
+			client, err := opts.authClient(tt.registry, tt.plainHTTP, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1327,7 +1327,7 @@ func TestRemote_authClientPreservesTLSHandshakeTimeout(t *testing.T) {
 		CertFilePath: clientCertPath,
 		KeyFilePath:  clientKeyPath,
 	}
-	client, err := opts.authClient(listener.Addr().String(), false, false)
+	client, err := opts.authClient(listener.Addr().String(), false, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1384,7 +1384,7 @@ func TestRemote_authClientScopesCustomHeadersToRegistry(t *testing.T) {
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	client, err := opts.authClient(sourceURL.Host, true, false)
+	client, err := opts.authClient(sourceURL.Host, true, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1420,10 +1420,10 @@ func TestRemote_authClientDoesNotShareHeaderState(t *testing.T) {
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := opts.authClient("registry.example", true, false); err != nil {
+	if _, err := opts.authClient("registry.example", true, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	client, err := opts.authClient("registry.example", true, false)
+	client, err := opts.authClient("registry.example", true, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1485,7 +1485,7 @@ func TestRemote_authClient_dockerHubCredential(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	opts := Remote{Configs: []string{configPath}}
-	client, err := opts.authClient("registry-1.docker.io", false, false)
+	client, err := opts.authClient("registry-1.docker.io", false, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1635,7 +1635,7 @@ func TestRemote_authClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
 			Configs:   []string{configPath},
 			plainHTTP: plainHTTPEnabled,
 		}
-		client, err := opts.authClient(registryURL.Host, true, false)
+		client, err := opts.authClient(registryURL.Host, true, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v", err)
 		}
@@ -1720,7 +1720,7 @@ func TestRemote_authClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
 			Configs:   []string{configPath},
 			plainHTTP: plainHTTPEnabled,
 		}
-		client, err := opts.authClient(parsedURL.Host, true, false)
+		client, err := opts.authClient(parsedURL.Host, true, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v", err)
 		}
@@ -1935,7 +1935,7 @@ func TestRemote_authClient_RedirectToOtherHostUsesStore(t *testing.T) {
 		redirectAuth = nil
 		mu.Unlock()
 
-		client, err := opts.authClient(sourceURL.Host, true, false)
+		client, err := opts.authClient(sourceURL.Host, true, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v", err)
 		}
@@ -1968,7 +1968,7 @@ func TestRemote_authClient_RedirectToOtherHostUsesStore(t *testing.T) {
 		redirectAuth = nil
 		mu.Unlock()
 
-		client, err := opts.authClient(sourceURL.Host, true, false)
+		client, err := opts.authClient(sourceURL.Host, true, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v", err)
 		}
@@ -2056,7 +2056,7 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 	}
 
 	t.Run("direct authClient with docker.io", func(t *testing.T) {
-		client, err := opts.authClient("docker.io", false, false)
+		client, err := opts.authClient("docker.io", false, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v", err)
 		}
@@ -2070,7 +2070,7 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 	})
 
 	t.Run("other registry falls back to docker hub store entry", func(t *testing.T) {
-		client, err := opts.authClient("other.example", false, false)
+		client, err := opts.authClient("other.example", false, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v", err)
 		}
@@ -2094,7 +2094,7 @@ func TestRemote_authClient_DeferredStoreError(t *testing.T) {
 
 	t.Run("empty CLI credential fails fast on invalid config", func(t *testing.T) {
 		opts := Remote{Configs: []string{invalidConfig}}
-		if _, err := opts.authClient("registry.example", false, false); err == nil {
+		if _, err := opts.authClient("registry.example", false, false, nil); err == nil {
 			t.Fatal("authClient() error = nil, want invalid config error")
 		}
 	})
@@ -2106,7 +2106,7 @@ func TestRemote_authClient_DeferredStoreError(t *testing.T) {
 			Secret:   want.Password,
 			Configs:  []string{invalidConfig},
 		}
-		client, err := opts.authClient("registry.example", false, false)
+		client, err := opts.authClient("registry.example", false, false, nil)
 		if err != nil {
 			t.Fatalf("authClient() error = %v, want nil when static credential is set", err)
 		}
