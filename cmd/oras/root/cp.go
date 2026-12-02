@@ -324,7 +324,20 @@ func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandle
 	}
 
 	filteredSource := manifestutil.NewFilteredIndexSource(src)
-	filteredSource.Add(opts.From.Reference, content.NewDescriptorFromBytes(root.MediaType, indexContent), indexContent)
+	filteredDesc := content.NewDescriptorFromBytes(root.MediaType, indexContent)
+	// oras-go rejects a digest reference that resolves to a different digest.
+	// A subset index has a new digest, so copy it by that digest. A tag still
+	// names the filtered index, and the user-facing source reference is unchanged.
+	reference := opts.From.Reference
+	if _, err := digest.Parse(reference); err == nil {
+		reference = filteredDesc.Digest.String()
+	}
+	filteredSource.Add(reference, filteredDesc, indexContent)
+	if reference != opts.From.Reference {
+		copied := *opts
+		copied.From.Reference = reference
+		opts = &copied
+	}
 	if opts.recursive {
 		referrers, err := registry.Referrers(ctx, src, root, "")
 		if err != nil || len(referrers) > 0 {
