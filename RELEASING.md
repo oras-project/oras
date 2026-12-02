@@ -20,6 +20,19 @@ Run commands from the repository root. Replace `VERSION` and `COMMIT_SHA` with t
 
 ### 1. Prepare the release
 
+On the 15th of each month at 14:00 UTC, two weeks after oras-go releases on the 1st, the [`release-pr`](.github/workflows/release-pr.yml) workflow opens the release pull request for `main`. It runs [`scripts/release-pr.sh`](scripts/release-pr.sh), which:
+
+- Skips the month if `main` has no commits since the latest stable tag, or if a pull request with the `release` label and a `release:` title is already open. Dependency updates count as changes, so most months get a release.
+- Picks the next version from the latest stable `vX.Y.Z` tag, ignoring release candidates and other tags. Any `feat` commit or breaking change (`!:` or a `BREAKING CHANGE:` footer) since then gives a minor release, anything else a patch release. A breaking change does not block the release or change the title. It is listed first in the notes.
+- Sets the version in `internal/version/version.go` and opens `release: vX.Y.Z` from `chore/release-vX.Y.Z` with the `release` label, as the `oras-project-release-bot` GitHub App. The commit is signed and signed off.
+- Writes draft release notes into the pull request description, grouped by commit type. Commits without a pull request, such as security fixes merged from an advisory fork, are listed as TODOs to replace with advisory links. A comment on the pull request lists the commits that decided the version.
+
+Before approving, check the version, since a pushed tag cannot be deleted. Then edit the notes into their final form: fill in Highlights, and move entries under Experimental, Behavior changes or Release and packaging where they fit. The bot is not a maintainer, so its pull request needs the full number of approvals.
+
+To preview a run, start the workflow by hand with `dry_run` checked (the default), or run `scripts/release-pr.sh --dry-run` in a clone with full history and tags. `scripts/release-pr_test.sh` tests the script.
+
+To prepare a release by hand, for example a release candidate or a patch release on a `release-X.Y` branch, run:
+
 ```sh
 scripts/release.sh prep VERSION
 ```
@@ -133,6 +146,7 @@ The attestations are Sigstore bundles, so they can also be downloaded with `gh a
 ## Implementation references
 
 - [`scripts/release.sh`](scripts/release.sh)
+- [`scripts/release-pr.sh`](scripts/release-pr.sh) and [`release-pr.yml`](.github/workflows/release-pr.yml)
 - [`release-tag.yml`](.github/workflows/release-tag.yml)
 - [`.goreleaser.yml`](.goreleaser.yml)
 - [Release workflows](.github/workflows)

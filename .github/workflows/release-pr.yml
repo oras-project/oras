@@ -1,0 +1,127 @@
+# Copyright The ORAS Authors.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Opens the monthly "release: vX.Y.Z" PR for main. Review, the vote and the
+# tag still go through RELEASING.md and release-tag.yml.
+name: release-pr
+
+on:
+  schedule:
+    # The 15th, two weeks after oras-go releases on the 1st.
+    - cron: '0 14 15 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print the version and draft notes
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.open.outputs.skip || steps.plan.outputs.skip }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All history and tags; the script reads origin/main and its tags.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Skip if a release PR is open
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --state open --label release \
+            --json number,title --jq '[.[] | select(.title | startswith("release:")) | "#\(.number)"] | join(", ")')
+          if [[ -n "$open" ]]; then
+            echo "Skipped: a release PR is already open: ${open}" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Plan the release
+        id: plan
+        if: steps.open.outputs.skip != 'true'
+        run: scripts/release-pr.sh --dry-run
+
+  open-pr:
+    needs: plan
+    if: needs.plan.outputs.skip == 'false' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set the version and write the notes
+        env:
+          RELEASE_PR_HEAD: ${{ needs.plan.outputs.sha }}
+          RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
+          RELEASE_COMMENT_FILE: ${{ runner.temp }}/release-comment.md
+        run: scripts/release-pr.sh
+
+      - name: Mint release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: oras
+          # contents: the branch and commit; pull-requests: the PR, its label and comment.
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the release PR
+        id: pr
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          # A PR opened with the App token starts CI, unlike one opened with GITHUB_TOKEN.
+          token: ${{ steps.app.outputs.token }}
+          base: main
+          branch: chore/release-${{ needs.plan.outputs.version }}
+          add-paths: internal/version/version.go
+          commit-message: 'release: ${{ needs.plan.outputs.version }}'
+          author: oras-project-release-bot[bot] <362079208+oras-project-release-bot[bot]@users.noreply.github.com>
+          committer: oras-project-release-bot[bot] <362079208+oras-project-release-bot[bot]@users.noreply.github.com>
+          sign-commits: true
+          signoff: true
+          title: 'release: ${{ needs.plan.outputs.version }}'
+          # Commit titles are in the body, so it is passed as a file, never through an expression.
+          body-path: ${{ runner.temp }}/release-notes.md
+          labels: release
+
+      - name: Explain the version
+        if: steps.pr.outputs.pull-request-operation == 'created'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.pr.outputs.pull-request-number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "${RUNNER_TEMP}/release-comment.md"
