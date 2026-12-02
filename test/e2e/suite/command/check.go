@@ -373,6 +373,26 @@ var _ = Describe("Common registry users:", func() {
 				MatchKeyWords("Referrers: 0", "0 failed").Exec()
 		})
 
+		It("should note the referrers of the index that --platform leaves out", func() {
+			srcRef := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
+			note := "Note: 2 referrers of the multi-platform index are not checked with --platform"
+
+			// The referrer of the selected manifest is checked. The two referrers of
+			// the index are not, and the note says so without failing the check.
+			out := ORAS("check", Flags.IncludeReferrers, "--platform", "linux/amd64", srcRef).
+				MatchKeyWords("Referrers: 1", "0 failed", note, ma.LinuxAMD64ReferrerStateKey.Digest).Exec().Out.Contents()
+			Expect(string(out)).NotTo(ContainSubstring(ma.IndexZOTReferrerStateKey.Digest))
+
+			// The note is about the index, so a manifest without referrers gets it too.
+			ORAS("check", Flags.IncludeReferrers, "--platform", "linux/arm64", srcRef).
+				MatchKeyWords("Referrers: 0", "0 failed", note).Exec()
+
+			// Without --platform the index is checked as a whole, so there is no gap.
+			out = ORAS("check", Flags.IncludeReferrers, srcRef).
+				MatchKeyWords("Referrers: 3", "0 failed", ma.IndexZOTReferrerStateKey.Digest).Exec().Out.Contents()
+			Expect(string(out)).NotTo(ContainSubstring("Note:"))
+		})
+
 		It("should fail when the tag is not in the registry", func() {
 			ORAS("check", RegistryRef(ZOTHost, ArtifactRepo, InvalidTag)).ExpectFailure().
 				MatchErrKeyWords(RegistryErrorPrefix, "failed to resolve").Exec()
