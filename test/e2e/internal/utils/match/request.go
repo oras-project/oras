@@ -33,7 +33,7 @@ type requestHeaderMatcher struct {
 	headers   []string
 }
 
-// MatchCpRequestHeaders returns a request header matcher
+// NewRequestHeaderMatcher returns a request header matcher
 // with the given url prefix.
 func NewRequestHeaderMatcher(urlPrefix string, headers []string) requestHeaderMatcher {
 	return requestHeaderMatcher{urlPrefix, headers}
@@ -59,42 +59,50 @@ func (r requestHeaderMatcher) Match(got *gbytes.Buffer) {
 	}
 }
 
-// getRequests parses raw debug output to a string slice
-// containing each request that match the given prefix.
+// getRequests parses --debug output into the request records whose url
+// contains urlPrefix. A request record is a debug entry with a url field
+// and an HTTP method message. Response entries are skipped.
 func getRequests(urlPrefix string, debugOutput string) []string {
-	reqs := strings.Split(debugOutput, "Request #")
-	Expect(len(reqs) > 0).To(BeTrue(), "should output requests in debug logs")
-	reqs = reqs[1:]
-	// trim the response content
-	for i, req := range reqs {
-		req = strings.Split(req, "Response #")[0]
-		reqs[i] = req
-	}
-	if urlPrefix == "" {
-		return reqs
-	}
-	// filter with the url prefix
-	filteredReqs := []string{}
-	for _, req := range reqs {
-		// extract request url to match the prefix
-		_, rest, ok := strings.Cut(req, urlPrefix)
-		if ok {
-			filteredReqs = append(filteredReqs, rest)
+	var reqs []string
+	for _, entry := range strings.Split(debugOutput, "\n\n\n") {
+		if !isRequestEntry(entry) {
+			continue
 		}
+		if urlPrefix != "" && !strings.Contains(entry, urlPrefix) {
+			continue
+		}
+		reqs = append(reqs, entry)
 	}
-	return filteredReqs
+	Expect(len(reqs) > 0).To(BeTrue(), "should output requests in debug logs")
+	return reqs
 }
 
-// getRequestHeaders takes a string slice containing requests
-// and extract request headers from them.
+// isRequestEntry reports whether entry is an HTTP request debug record.
+// Response records use the message "Response" and also carry a url only on
+// the request side.
+func isRequestEntry(entry string) bool {
+	if !strings.Contains(entry, "\n  url=") {
+		return false
+	}
+	_, message, ok := strings.Cut(entry, "]: ")
+	if !ok {
+		return false
+	}
+	message, _, _ = strings.Cut(message, "\n")
+	return message != "Response" && message != ""
+}
+
+// getRequestHeaders takes request records and returns each header field.
 func getRequestHeaders(reqs []string) []string {
 	headers := make([]string, len(reqs))
 	for i, req := range reqs {
-		// extract the header content from each request
-		_, header, ok := strings.Cut(req, "> Request headers:\n")
-		if ok {
-			headers[i] = header
+		_, header, ok := strings.Cut(req, "\n  header=")
+		if !ok {
+			continue
 		}
+		// header, id, and url are emitted in sorted field order.
+		header, _, _ = strings.Cut(header, "\n  id=")
+		headers[i] = header
 	}
 	return headers
 }

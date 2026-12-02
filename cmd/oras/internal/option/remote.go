@@ -44,7 +44,6 @@ import (
 	"oras.land/oras/internal/logutil"
 	onet "oras.land/oras/internal/net"
 	"oras.land/oras/internal/repository"
-	"oras.land/oras/internal/trace"
 	"oras.land/oras/internal/version"
 )
 
@@ -335,6 +334,18 @@ func (t *registryCredentialTransport) RoundTrip(req *http.Request) (*http.Respon
 	return t.fallbackTransport.RoundTrip(req)
 }
 
+// debugTransport wraps base with oras-go LoggingTransport when debug is set.
+// Logging is applied by the caller inside retry so each attempt is recorded.
+// A nil logger leaves base unchanged.
+func debugTransport(base http.RoundTripper, debug bool, logger logrus.FieldLogger, sensitiveHeaders []string) http.RoundTripper {
+	if !debug || logger == nil {
+		return base
+	}
+	logging := remote.NewLoggingTransport(base, debugSlogLogger(logger))
+	logging.SensitiveHeaders = slices.Clone(sensitiveHeaders)
+	return logging
+}
+
 func removeHeaders(header http.Header, names []string) {
 	for key := range header {
 		for _, name := range names {
@@ -415,14 +426,14 @@ func sameCredentialHost(resourceRegistry, registry string, plainHTTP bool) bool 
 }
 
 // authClient assembles a oras auth client.
-func (remo *Remote) authClient(registry string, plainHTTP, debug bool) (client *auth.Client, err error) {
-	return remo.authClientWithProperties(registry, plainHTTP, debug, nil, nil)
+func (remo *Remote) authClient(registry string, plainHTTP, debug bool, logger logrus.FieldLogger) (client *auth.Client, err error) {
+	return remo.authClientWithProperties(registry, plainHTTP, debug, nil, nil, logger)
 }
 
 // authClientWithProperties assembles a oras auth client, applying the
 // registry properties and credential fallback resolved from the containers
 // configuration when they are not nil.
-func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug bool, props *properties.Registry, fallbackStore credentials.Store) (client *auth.Client, err error) {
+func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug bool, props *properties.Registry, fallbackStore credentials.Store, logger logrus.FieldLogger) (client *auth.Client, err error) {
 	var transportProps *properties.Transport
 	if props != nil {
 		transportProps = &props.Transport
@@ -475,14 +486,17 @@ func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug b
 			return tlsConn, nil
 		}
 	}
-	registryTransport := retry.NewTransport(baseTransport)
+	// Logging sits inside retry, matching ClientBuilder.wrapTransport, so each
+	// attempt is recorded. SensitiveHeaders are the --header names for this
+	// client; oras-go does not take them from properties.Transport.HeaderFlags.
+	registryTransport := retry.NewTransport(debugTransport(baseTransport, debug, logger, sensitiveHeaders))
 	var fallbackTransport http.RoundTripper = registryTransport
 	if hasClientCertificate {
 		withoutCertificate := baseTransport.Clone()
 		fallbackConfig := config.Clone()
 		fallbackConfig.Certificates = nil
 		withoutCertificate.TLSClientConfig = fallbackConfig
-		fallbackTransport = retry.NewTransport(withoutCertificate)
+		fallbackTransport = retry.NewTransport(debugTransport(withoutCertificate, debug, logger, sensitiveHeaders))
 	}
 	var transport http.RoundTripper = registryTransport
 	if hasClientCertificate || len(sensitiveHeaders) != 0 {
@@ -511,9 +525,6 @@ func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug b
 		Header: remo.headers.Clone(),
 	}
 	client.SetUserAgent("oras/" + version.GetVersion())
-	if debug {
-		client.Client.Transport = trace.NewTransport(client.Client.Transport, sensitiveHeaders...)
-	}
 	// oras-go v3 defaults to the OAuth2 password grant for username/password
 	// credentials. Keep the v2 behavior of the distribution-spec token flow,
 	// which is the only flow some registries implement. Set after SetUserAgent
@@ -635,7 +646,7 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.Fi
 	registry = reg.Reference.Registry
 	reg.PlainHTTP = remo.isPlainHTTP(registry)
 	reg.HandleWarning = remo.warningHandler(registry, logger)
-	if reg.Client, err = remo.authClient(reg.Reference.Host(), reg.PlainHTTP, common.Debug); err != nil {
+	if reg.Client, err = remo.authClient(reg.Reference.Host(), reg.PlainHTTP, common.Debug, logger); err != nil {
 		return nil, err
 	}
 	return
@@ -662,7 +673,7 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 	registry := repo.Registry.Reference.Registry
 	repo.Registry.PlainHTTP = remo.isPlainHTTP(registry)
 	repo.Registry.HandleWarning = remo.warningHandler(registry, logger)
-	if repo.Registry.Client, err = remo.authClient(repo.Reference().Host(), repo.Registry.PlainHTTP, common.Debug); err != nil {
+	if repo.Registry.Client, err = remo.authClient(repo.Reference().Host(), repo.Registry.PlainHTTP, common.Debug, logger); err != nil {
 		return nil, err
 	}
 	repo.SkipReferrersGC = true

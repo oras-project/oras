@@ -47,8 +47,9 @@ const payloadSizeLimit int64 = 16 * 1024 // 16 KiB
 
 const redactedValue = "REDACTED"
 
-// Transport is an http.RoundTripper that keeps track of the in-flight
-// request and add hooks to report HTTP tracing events.
+// Transport is the legacy HTTP debug RoundTripper.
+// CLI clients log through oras-go LoggingTransport instead.
+// This type stays until that cleanup lands separately.
 type Transport struct {
 	http.RoundTripper
 	sensitiveHeaders []string

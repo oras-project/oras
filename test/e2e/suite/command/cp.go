@@ -201,8 +201,10 @@ var _ = Describe("1.1 registry users:", func() {
 			src := RegistryRef(ZOTHost, ArtifactRepo, blob.Tag)
 			dst := RegistryRef(ZOTHost, cpTestRepo("debug-log"), "copied")
 			session := ORAS("cp", src, dst, "-d").Exec()
-			Expect(session.Err).To(gbytes.Say("Request #0"))
-			Expect(session.Err).NotTo(gbytes.Say("Request #0"))
+			// Request records are the ones whose id is followed by url.
+			// The response for that same id must not count as a second request.
+			Expect(session.Err).To(gbytes.Say(`id=0\n  url=`))
+			Expect(session.Err).NotTo(gbytes.Say(`id=0\n  url=`))
 			CompareRef(src, dst)
 		})
 
