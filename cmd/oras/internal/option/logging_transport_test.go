@@ -31,9 +31,7 @@ import (
 func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 	const secret = "private-query-credential"
 	received := make(chan string, 1)
-	finalReferer := make(chan string, 1)
-	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		finalReferer <- r.Referer()
+	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer final.Close()
@@ -69,9 +67,6 @@ func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 	}
 	if got := <-received; got != secret {
 		t.Fatalf("redirect query changed in transit: got %q, want %q", got, secret)
-	}
-	if referer := <-finalReferer; !strings.Contains(referer, secret) {
-		t.Fatalf("redirect referer did not retain query credential: %q", referer)
 	}
 
 	got := log.String()

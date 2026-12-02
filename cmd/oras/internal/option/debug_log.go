@@ -30,7 +30,8 @@ import (
 // debugSlogLogger forwards debug records to the CLI logrus logger.
 // Response bodies are checked again for credential fields, including JSON
 // unicode escapes, so a truncated body cannot print a secret that oras-go's
-// literal key scan missed.
+// containsCredentialFields missed.
+// Tracking issue: https://github.com/oras-project/oras-go/issues/1846
 func debugSlogLogger(logger logrus.FieldLogger) *slog.Logger {
 	return slog.New(&credentialBodyHandler{next: logutil.NewSlogLogger(logger).Handler()})
 }
@@ -86,7 +87,7 @@ func (h *credentialBodyHandler) WithGroup(name string) slog.Handler {
 // JSON \u escapes are decoded first so a truncated body still matches.
 func bodyHasCredential(body string) bool {
 	decoded := jsonUnicodeEscape.ReplaceAllStringFunc(body, func(match string) string {
-		r, err := strconv.ParseUint(match[2:], 16, 32)
+		r, err := strconv.ParseUint(match[2:], 16, 16)
 		if err != nil || r > unicode.MaxRune {
 			return match
 		}

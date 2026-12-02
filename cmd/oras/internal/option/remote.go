@@ -335,19 +335,14 @@ func (t *registryCredentialTransport) RoundTrip(req *http.Request) (*http.Respon
 }
 
 // debugTransport wraps base with oras-go LoggingTransport when debug is set.
-// The slog logger and extra sensitive header names come from ClientBuilder.Logger
-// and ClientBuilder.SensitiveHeaders, the same fields ClientBuilder uses to build
-// its logging transport. Logging is applied by the caller inside retry so each
-// attempt is recorded. A nil logger leaves base unchanged.
+// Logging is applied by the caller inside retry so each attempt is recorded.
+// A nil logger leaves base unchanged.
 func debugTransport(base http.RoundTripper, debug bool, logger logrus.FieldLogger, sensitiveHeaders []string) http.RoundTripper {
 	if !debug || logger == nil {
 		return base
 	}
-	builder := remote.NewClientBuilder()
-	builder.Logger = debugSlogLogger(logger)
-	builder.SensitiveHeaders = slices.Clone(sensitiveHeaders)
-	logging := remote.NewLoggingTransport(base, builder.Logger)
-	logging.SensitiveHeaders = slices.Clone(builder.SensitiveHeaders)
+	logging := remote.NewLoggingTransport(base, debugSlogLogger(logger))
+	logging.SensitiveHeaders = slices.Clone(sensitiveHeaders)
 	return logging
 }
 
