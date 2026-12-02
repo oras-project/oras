@@ -92,3 +92,142 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*_checksums.txt
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The files GoReleaser uploaded to the draft; validate checks this copy.
+          name: release-files
+          path: |
+            dist/oras_*.tar.gz
+            dist/oras_*.zip
+            dist/oras_*.json
+            dist/oras_*.asc
+            dist/oras_*_checksums.txt
+          if-no-files-found: error
+
+  validate:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      manifest: ${{ steps.manifest.outputs.manifest }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FILES: release-files
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?'
+          if [[ ! "$TAG" =~ ^v(${semver})$ ]]; then
+            echo "Error: tag '${TAG}' is not vX.Y.Z or vX.Y.Z-<pre-release>"
+            exit 1
+          fi
+          {
+            echo "version=${BASH_REMATCH[1]}"
+            echo "sha=$(git rev-parse "${TAG}^{commit}")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check maintainer approvals
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.version.outputs.sha }}
+        run: scripts/release-verify.sh approvals "$VERSION" "$SHA"
+      - name: Wait for the tag's release-ghcr run
+        env:
+          SHA: ${{ steps.version.outputs.sha }}
+        run: scripts/release-verify.sh wait-ghcr "$GITHUB_REF_NAME" "$SHA"
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ env.FILES }}
+      - name: Check checksums, signatures and the linux/amd64 binary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.version.outputs.sha }}
+        run: scripts/release-verify.sh assets "$VERSION" "$SHA" "$FILES"
+      - name: Check build provenance attestations
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release-verify.sh attestations "$VERSION" "$FILES"
+      - name: Record the validated files
+        id: manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          manifest=$(scripts/release-verify.sh manifest "$VERSION" "$FILES")
+          {
+            echo "manifest<<EOF_MANIFEST"
+            echo "$manifest"
+            echo "EOF_MANIFEST"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    # Required reviewers give the final go. The Environment holds no secrets.
+    environment: publish
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the draft release
+        env:
+          MANIFEST: ${{ needs.validate.outputs.manifest }}
+        run: |
+          tag="v${VERSION}"
+          echo "$MANIFEST" > "${RUNNER_TEMP}/manifest.txt"
+          releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[]' | jq -s .)
+          # A re-run after the release went out goes straight to the snap dispatch.
+          if jq -e --arg tag "$tag" 'any(.[]; (.draft | not) and .tag_name == $tag)' <<<"$releases" > /dev/null; then
+            echo "${tag} is already published"
+            exit 0
+          fi
+          # The draft is bound to untagged-<hash> until it is published, so find it by ID.
+          id=$(scripts/release-verify.sh draft-id "$tag" <<<"$releases")
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" > "${RUNNER_TEMP}/release.json"
+          scripts/release-verify.sh digests "${RUNNER_TEMP}/manifest.txt" < "${RUNNER_TEMP}/release.json"
+
+          body="${RUNNER_TEMP}/body.md"
+          jq -r '.body // ""' "${RUNNER_TEMP}/release.json" > "$body"
+          if ! grep -q '^## Verification' "$body"; then
+            { echo; scripts/release-verify.sh notes "$VERSION"; } >> "$body"
+          fi
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+          make_latest=$(scripts/release-verify.sh make-latest "$VERSION" "$latest")
+          prerelease=false
+          if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
+          echo "Publishing ${tag} (release ${id}), prerelease=${prerelease}, make_latest=${make_latest} (latest is ${latest})"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" \
+            -f tag_name="$tag" -F draft=false -F prerelease="$prerelease" \
+            -f make_latest="$make_latest" -F body=@"$body" > /dev/null
+
+          published=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '"\(.id) \(.draft)"')
+          if [[ "$published" != "${id} false" ]]; then
+            echo "Error: ${tag} resolves to '${published}', want release ${id} published"
+            exit 1
+          fi
+      - name: Start the snap release
+        run: |
+          stable=true
+          if [[ "$VERSION" == *-* ]]; then stable=false; fi
+          gh workflow run release-snap.yml --repo "$GITHUB_REPOSITORY" --ref "v${VERSION}" \
+            -f version="v${VERSION}" -f isStable="$stable"

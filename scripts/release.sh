@@ -543,8 +543,10 @@ do_publish() {
             info "Release notes already carry a Verification section, leaving them as they are"
         else
             info "Adding verification info to release notes..."
-            local note="## Verification\n\nRelease artifacts are signed with the ORAS project release key \`${RELEASE_SIGNING_KEY}\`. Signatures (\`.asc\` files) are attached to this release.\n\nPublic keys are available in the [KEYS](https://github.com/${REPO}/blob/main/KEYS) file.\n\nRelease archives and the checksums file also have GitHub build provenance attestations. Verify an archive with:\n\n\`\`\`sh\ngh attestation verify oras_${version}_linux_amd64.tar.gz --repo ${REPO}\n\`\`\`\n\nThe attestations are Sigstore bundles, so they can also be downloaded with \`gh attestation download\` and checked with \`cosign verify-blob-attestation\`."
-            gh release edit "v${version}" --repo "$REPO" --notes "$(printf '%s\n\n%b' "$existing_notes" "$note")"
+            # Shared with release-github.yml so both add the same text.
+            local note
+            note=$(scripts/release-verify.sh notes "$version")
+            gh release edit "v${version}" --repo "$REPO" --notes "$(printf '%s\n\n%s' "$existing_notes" "$note")"
             success "Release notes updated with verification info"
         fi
     fi
