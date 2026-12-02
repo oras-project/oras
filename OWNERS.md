@@ -5,6 +5,7 @@ Owners:
   - Sajay Antony (@sajayantony)
   - Shiwei Zhang (@shizhMSFT)
   - Terry Howe (@TerryHowe)
+  - Tanvir Ahmed Tian (@TanvirTian)
 
 Emeritus:
   - Avi Deitcher (@deitch)
