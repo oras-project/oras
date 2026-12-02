@@ -42,6 +42,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 	orasio "oras.land/oras/internal/io"
@@ -93,7 +94,7 @@ func backupCmd() *cobra.Command {
 		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
-With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) and attestations inside the index are not kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
+With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
 
 Example - Back up a single artifact to a directory:
   oras backup --output hello localhost:5000/hello:v1
@@ -106,6 +107,9 @@ Example - Back up an artifact along with its referrers (e.g. attestations, SBOMs
 
 Example - Back up only one platform of a multi-platform artifact (the stored tag points at that platform's manifest, not the index):
   oras backup --output hello --platform linux/arm64 localhost:5000/hello:v1
+
+Example - Back up two platforms of a multi-platform artifact (the stored tag points at an index of the matching manifests):
+  oras backup --output hello --platform linux/amd64,linux/arm64 localhost:5000/hello:v1
 
 Example - Back up multiple specific tags:
   oras backup --output hello localhost:5000/hello:v1,v2,v3
@@ -136,10 +140,6 @@ Example - Set custom concurrency level:
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
-			if len(opts.Platforms.Platforms) > 1 {
-				return errors.New("multiple platforms are not supported yet")
-			}
-
 			// parse repositories and references
 			var err error
 			opts.sources, err = parseBackupSources(args)
@@ -168,7 +168,7 @@ Example - Set custom concurrency level:
 	_ = cmd.MarkFlagRequired("output")
 	// optional flags
 	cmd.Flags().BoolVarP(&opts.includeReferrers, "include-referrers", "", false, "back up the artifact with its referrers (e.g., attestations, SBOMs)")
-	opts.FlagDescription = "back up only the manifest matching the platform"
+	opts.FlagDescription = "back up only the manifests matching the platforms"
 	opts.EnableDistributionSpecFlag()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())
@@ -363,9 +363,16 @@ func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.Fi
 		return backupSet{}, err
 	}
 	skipped := 0
-	if len(opts.Platforms.Platforms) == 1 {
+	if len(opts.Platforms.Platforms) > 0 {
 		var replaced map[string]ocispec.Descriptor
-		tags, roots, replaced, skipped, err = selectPlatformRoots(ctx, srcRepo, tags, roots, opts.Platforms.Platforms[0], len(source.tags) > 0, logger)
+		named := len(source.tags) > 0
+		if len(opts.Platforms.Platforms) == 1 {
+			tags, roots, replaced, skipped, err = selectPlatformRoots(ctx, srcRepo, tags, roots, opts.Platforms.Platforms[0], named, logger)
+		} else {
+			filtered := manifestutil.NewFilteredIndexSource(srcRepo)
+			tags, roots, replaced, skipped, err = selectPlatformsRoots(ctx, filtered, tags, roots, opts.Platforms.Platforms, named, logger)
+			srcRepo = filtered.Target()
+		}
 		if err != nil {
 			return backupSet{}, err
 		}
@@ -576,6 +583,83 @@ func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags 
 	return keptTags, keptRoots, replaced, skipped, nil
 }
 
+// selectPlatformsRoots is selectPlatformRoots for more than one platform. A tag that
+// matches only some of them is backed up with a warning if named, else a debug message.
+func selectPlatformsRoots(ctx context.Context, src *manifestutil.FilteredIndexSource, tags []string, roots []ocispec.Descriptor, platforms []*ocispec.Platform, named bool, logger logrus.FieldLogger) (keptTags []string, keptRoots []ocispec.Descriptor, replaced map[string]ocispec.Descriptor, skipped int, err error) {
+	replaced = make(map[string]ocispec.Descriptor)
+	for i, tag := range tags {
+		root, unmatched, err := selectPlatforms(ctx, src, roots[i], platforms)
+		if err != nil {
+			if errors.Is(err, errPlatformMismatch) && !named {
+				logger.Warnf("skipping tag %q: %v", tag, err)
+				skipped++
+				continue
+			}
+			return nil, nil, nil, 0, fmt.Errorf("failed to select the platforms for tag %q: %w", tag, err)
+		}
+		if len(unmatched) > 0 {
+			logf := logger.Debugf
+			if named {
+				logf = logger.Warnf
+			}
+			logf("tag %q has no manifest for platform(s) [%s]; backing up the matching ones", tag, strings.Join(unmatched, ", "))
+		}
+		if root.Digest != roots[i].Digest {
+			replaced[tag] = roots[i]
+		}
+		keptTags = append(keptTags, tag)
+		keptRoots = append(keptRoots, root)
+	}
+	return keptTags, keptRoots, replaced, skipped, nil
+}
+
+// selectPlatforms returns root filtered to platforms, and the platforms it has no manifest
+// for. A filtered index is added to src, which serves it under its new digest.
+func selectPlatforms(ctx context.Context, src *manifestutil.FilteredIndexSource, root ocispec.Descriptor, platforms []*ocispec.Platform) (ocispec.Descriptor, []string, error) {
+	if !descriptor.IsIndex(root) {
+		var unmatched []string
+		for _, platform := range platforms {
+			if _, err := selectPlatform(ctx, src, root, platform); errors.Is(err, errPlatformMismatch) {
+				unmatched = append(unmatched, manifestutil.FormatPlatform(platform))
+			} else if err != nil {
+				return ocispec.Descriptor{}, nil, err
+			}
+		}
+		if len(unmatched) == len(platforms) {
+			return ocispec.Descriptor{}, nil, errPlatformMismatch
+		}
+		return root, unmatched, nil
+	}
+	indexContent, err := content.FetchAll(ctx, src, root)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(indexContent, &index); err != nil {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("failed to parse %s %s: %w", root.MediaType, root.Digest, err)
+	}
+	if !slices.ContainsFunc(index.Manifests, func(m ocispec.Descriptor) bool { return m.Platform != nil }) {
+		return root, nil, nil
+	}
+	kept, unmatched := manifestutil.FilterIndex(index, platforms)
+	switch {
+	case len(unmatched) == len(platforms):
+		return ocispec.Descriptor{}, nil, errPlatformMismatch
+	case len(kept) == len(index.Manifests):
+		return root, unmatched, nil
+	case len(kept) == 1 && index.Manifests[kept[0]].Platform != nil:
+		// Like cp, store the manifest rather than an index of one entry.
+		return index.Manifests[kept[0]], unmatched, nil
+	}
+	filteredContent, err := manifestutil.FilterIndexContent(indexContent, kept)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("failed to filter %s %s: %w", root.MediaType, root.Digest, err)
+	}
+	filtered := content.NewDescriptorFromBytes(root.MediaType, filteredContent)
+	src.Add("", filtered, filteredContent)
+	return filtered, unmatched, nil
+}
+
 // attestationManifestType is the vnd.docker.reference.type of an attestation manifest
 // that BuildKit puts in an index, usually holding the SBOM and provenance.
 const attestationManifestType = "attestation-manifest"
@@ -591,11 +675,14 @@ func warnDroppedIndexReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget
 	} else if len(referrers) > 0 {
 		dropped = append(dropped, fmt.Sprintf("%d referrer(s)", len(referrers)))
 	}
-	var manifests ocispec.Index
-	if err := fetchJSON(ctx, src, index, &manifests); err != nil {
-		logger.Debugf("failed to read the multi-platform index for tag %q: %v", tag, err)
-	} else if n := countAttestationManifests(manifests); n > 0 {
-		dropped = append(dropped, fmt.Sprintf("%d attestation manifest(s)", n))
+	// A filtered index keeps the attestation manifests of the images it keeps.
+	if !descriptor.IsIndex(selected) {
+		var manifests ocispec.Index
+		if err := fetchJSON(ctx, src, index, &manifests); err != nil {
+			logger.Debugf("failed to read the multi-platform index for tag %q: %v", tag, err)
+		} else if n := countAttestationManifests(manifests); n > 0 {
+			dropped = append(dropped, fmt.Sprintf("%d attestation manifest(s)", n))
+		}
 	}
 	if len(dropped) == 0 {
 		return
