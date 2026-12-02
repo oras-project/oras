@@ -216,9 +216,9 @@ func (target *Target) validateOCILayoutDir() error {
 	return nil
 }
 
-// newDeletionOCIStore opens an existing OCI image layout for deletion without
-// initializing it when the path does not exist or is not a valid layout.
-func (target *Target) newDeletionOCIStore() (*oci.Store, error) {
+// newExistingOCIStore opens an existing OCI image layout without initializing
+// it when the path does not exist or is not a valid layout.
+func (target *Target) newExistingOCIStore() (*oci.Store, error) {
 	if err := target.validateOCILayoutDir(); err != nil {
 		return nil, err
 	}
@@ -252,10 +252,20 @@ func (target *Target) NewTarget(common Common, logger logrus.FieldLogger) (oras.
 	)
 }
 
+// NewExistingTarget generates a new target based on target, like NewTarget, but
+// fails instead of creating an OCI image layout that does not exist yet.
+func (target *Target) NewExistingTarget(common Common, logger logrus.FieldLogger) (oras.GraphTarget, error) {
+	return resolveByTargetType(
+		target,
+		func() (oras.GraphTarget, error) { return target.newExistingOCIStore() },
+		func() (oras.GraphTarget, error) { return target.newRepository(common, logger) },
+	)
+}
+
 func (target *Target) newDeleter(common Common, logger logrus.FieldLogger, selectDeleter func(*remote.Repository) ResolvableDeleter) (ResolvableDeleter, error) {
 	return resolveByTargetType(
 		target,
-		func() (ResolvableDeleter, error) { return target.newDeletionOCIStore() },
+		func() (ResolvableDeleter, error) { return target.newExistingOCIStore() },
 		func() (ResolvableDeleter, error) {
 			repo, err := target.newRepository(common, logger)
 			if err != nil {

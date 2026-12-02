@@ -174,7 +174,7 @@ func runAttach(cmd *cobra.Command, opts *attachOptions) error {
 	}
 	defer func() { _ = store.Close() }()
 
-	dst, err := opts.NewTarget(opts.Common, logger)
+	dst, err := opts.NewExistingTarget(opts.Common, logger)
 	if err != nil {
 		return err
 	}
