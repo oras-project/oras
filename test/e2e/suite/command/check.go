@@ -364,6 +364,15 @@ var _ = Describe("Common registry users:", func() {
 				MatchKeyWords("Unable to check:", foobar.SignatureImageReferrer.Digest.String()).Exec()
 		})
 
+		It("should check a tar backup made without referrers", func() {
+			srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+			plainTar := filepath.Join(GinkgoT().TempDir(), "plain.tar")
+			ORAS("backup", "--output", plainTar, srcRef).Exec()
+
+			ORAS("check", Flags.IncludeReferrers, ociLayoutPath, plainTar, srcRef).
+				MatchKeyWords("Referrers: 0", "0 failed").Exec()
+		})
+
 		It("should fail when the tag is not in the registry", func() {
 			ORAS("check", RegistryRef(ZOTHost, ArtifactRepo, InvalidTag)).ExpectFailure().
 				MatchErrKeyWords(RegistryErrorPrefix, "failed to resolve").Exec()
