@@ -16,6 +16,7 @@ limitations under the License.
 package option
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -492,5 +493,198 @@ func TestRemote_containersConfigSharesAuthCache(t *testing.T) {
 	}
 	if opts.authCaches != common.authCaches {
 		t.Error("NewRegistry did not bind the invocation's auth cache")
+	}
+}
+
+// Each client scrubs only its own --header names. oras cp builds the source
+// and the destination separately, so their debug logs do not share that list.
+func TestRemote_containersConfigDebugScrubsOwnHeaders(t *testing.T) {
+	useContainersConfig(t, "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+	}))
+	defer server.Close()
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference := "localhost:" + u.Port() + "/repo"
+
+	var log bytes.Buffer
+	logger := logrus.New()
+	logger.SetLevel(logrus.DebugLevel)
+	logger.SetOutput(&log)
+
+	fetch := func(headerName, value string) {
+		t.Helper()
+		opts := Remote{
+			headerFlags: []string{headerName + ": " + value},
+			plainHTTP:   plainHTTPNotSpecified,
+		}
+		if err := opts.parseCustomHeaders(); err != nil {
+			t.Fatal(err)
+		}
+		repo, err := opts.NewRepository(reference, Common{Debug: true}, logger)
+		if err != nil {
+			t.Fatalf("NewRepository() error = %v", err)
+		}
+		if err := repo.Tags(context.Background(), "", func([]string) error { return nil }); err != nil {
+			t.Fatalf("Tags() error = %v", err)
+		}
+	}
+	const sourceValue = "source-header-value"
+	const destValue = "dest-header-value"
+	fetch("X-Source-Header", sourceValue)
+	fetch("X-Dest-Header", destValue)
+
+	got := log.String()
+	if strings.Contains(got, sourceValue) || strings.Contains(got, destValue) {
+		t.Fatalf("debug log kept a --header value:\n%s", got)
+	}
+	if strings.Count(got, "*****") < 2 {
+		t.Fatalf("debug log = %q, want both header values scrubbed", got)
+	}
+}
+
+func TestRemote_containersConfigMissingClientCert(t *testing.T) {
+	useContainersConfig(t, "")
+	opts := Remote{
+		CertFilePath: filepath.Join(t.TempDir(), "missing.pem"),
+		KeyFilePath:  filepath.Join(t.TempDir(), "missing.key"),
+		plainHTTP:    plainHTTPNotSpecified,
+	}
+	if _, err := opts.NewRepository("example.com/app", Common{}, logrus.New()); err == nil {
+		t.Fatal("NewRepository() error = nil, want a missing client certificate error")
+	}
+	if _, err := opts.NewRegistry("example.com", Common{}, logrus.New()); err == nil {
+		t.Fatal("NewRegistry() error = nil, want a missing client certificate error")
+	}
+}
+
+func TestRemote_containersConfigResolveError(t *testing.T) {
+	useContainersConfig(t, "")
+	opts := Remote{resolveFlag: []string{"not-a-resolve-flag"}, plainHTTP: plainHTTPNotSpecified}
+	if _, err := opts.NewRepository("localhost:5000/app", Common{}, logrus.New()); err == nil {
+		t.Fatal("NewRepository() error = nil, want a --resolve parse error")
+	}
+	if _, err := opts.NewRegistry("localhost:5000", Common{}, logrus.New()); err == nil {
+		t.Fatal("NewRegistry() error = nil, want a --resolve parse error")
+	}
+}
+
+func TestRemote_containersConfigCredentialStoreError(t *testing.T) {
+	useContainersConfig(t, "")
+	invalidConfig := filepath.Join(t.TempDir(), "invalid.json")
+	if err := os.WriteFile(invalidConfig, []byte(`{invalid`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("empty CLI credential fails when the store cannot be opened", func(t *testing.T) {
+		opts := Remote{Configs: []string{invalidConfig}, plainHTTP: plainHTTPNotSpecified}
+		if _, err := opts.NewRepository("localhost:5000/app", Common{}, logrus.New()); err == nil {
+			t.Fatal("NewRepository() error = nil, want the credential store error")
+		}
+		if _, err := opts.NewRegistry("localhost:5000", Common{}, logrus.New()); err == nil {
+			t.Fatal("NewRegistry() error = nil, want the credential store error")
+		}
+	})
+
+	t.Run("static CLI credential is kept for its host", func(t *testing.T) {
+		opts := Remote{
+			Username:  "cli-user",
+			Secret:    "cli-pass",
+			Configs:   []string{invalidConfig},
+			plainHTTP: plainHTTPNotSpecified,
+		}
+		repo, err := opts.NewRepository("registry.example/app", Common{}, logrus.New())
+		if err != nil {
+			t.Fatalf("NewRepository() error = %v, want nil when a static credential is set", err)
+		}
+		client := repo.Registry.Client.(*auth.Client)
+		got, err := client.CredentialFunc(context.Background(), properties.Resource{Registry: "registry.example"})
+		if err != nil {
+			t.Fatalf("CredentialFunc(registry.example) error = %v", err)
+		}
+		if got.Username != "cli-user" || got.Password != "cli-pass" {
+			t.Errorf("CredentialFunc(registry.example) = %+v, want the CLI credential", got)
+		}
+		got, err = client.CredentialFunc(context.Background(), properties.Resource{Registry: "other.example"})
+		if err != nil {
+			t.Fatalf("CredentialFunc(other.example) error = %v", err)
+		}
+		if !got.IsEmpty() {
+			t.Errorf("CredentialFunc(other.example) = %+v, want an empty credential", got)
+		}
+	})
+
+	t.Run("auth.json remains when the oras store cannot be opened", func(t *testing.T) {
+		dockerDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{invalid`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+		const mirror = "mirror.example"
+		useFullContainersConfig(t, mirror, "")
+		opts := Remote{
+			Username:  "cli-user",
+			Secret:    "cli-pass",
+			plainHTTP: plainHTTPNotSpecified,
+		}
+		repo, err := opts.NewRepository("registry.example/app", Common{}, logrus.New())
+		if err != nil {
+			t.Fatalf("NewRepository() error = %v", err)
+		}
+		client := repo.Registry.Client.(*auth.Client)
+		got, err := client.CredentialFunc(context.Background(), properties.Resource{Registry: "registry.example"})
+		if err != nil {
+			t.Fatalf("CredentialFunc(registry.example) error = %v", err)
+		}
+		if got.Username != "cli-user" || got.Password != "cli-pass" {
+			t.Errorf("CredentialFunc(registry.example) = %+v, want the CLI credential", got)
+		}
+		got, err = client.CredentialFunc(context.Background(), properties.Resource{Registry: mirror})
+		if err != nil {
+			t.Fatalf("CredentialFunc(%s) error = %v", mirror, err)
+		}
+		if got.Username != "authuser" || got.Password != "authpass" {
+			t.Errorf("CredentialFunc(%s) = %+v, want the auth.json credential", mirror, got)
+		}
+	})
+}
+
+func TestApplyPrimaryTransportFlags(t *testing.T) {
+	opts := Remote{
+		CACertFilePath: "ca.pem",
+		CertFilePath:   "client.pem",
+		Insecure:       true,
+		headers: http.Header{
+			"X-Test":  {"one", "two"},
+			"X-Empty": nil,
+		},
+	}
+	transport := &properties.Transport{
+		CACerts: []string{"certs.d/ca.crt"},
+		Cert:    "certs.d/client.cert",
+		Key:     "certs.d/client.key",
+	}
+	opts.applyPrimaryTransportFlags(transport)
+	if transport.CACert != "ca.pem" {
+		t.Errorf("CACert = %q, want %q", transport.CACert, "ca.pem")
+	}
+	if len(transport.CACerts) != 1 || transport.CACerts[0] != "certs.d/ca.crt" {
+		t.Errorf("CACerts = %v, want the certs.d CA kept", transport.CACerts)
+	}
+	if transport.Cert != "client.pem" || transport.Key != "" {
+		t.Errorf("client certificate = %s / %s, want --cert-file to replace certs.d", transport.Cert, transport.Key)
+	}
+	if !transport.Insecure {
+		t.Error("Insecure = false, want true")
+	}
+	if got, want := transport.HeaderFlags["X-Test"], "two"; got != want {
+		t.Errorf("HeaderFlags[X-Test] = %q, want %q", got, want)
+	}
+	if _, ok := transport.HeaderFlags["X-Empty"]; ok {
+		t.Error("HeaderFlags contains X-Empty, want the empty value skipped")
 	}
 }
