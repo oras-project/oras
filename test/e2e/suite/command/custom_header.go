@@ -33,9 +33,9 @@ var _ = Describe("1.1 registry users:", func() {
 	// carry credentials, so only the header names are expected in the logs.
 	var (
 		FoobarHeaderInput = "Foo:bar"
-		FoobarHeader      = "\"Foo\": \"*****\""
+		FoobarHeader      = "\"Foo\": \"*****\"\n"
 		AbHeaderInput     = "A: b"
-		AbHeader          = "\"A\": \"*****\""
+		AbHeader          = "\"A\": \"*****\"\n"
 	)
 	When("custom header is provided", func() {
 		It("attach", func() {
