@@ -213,6 +213,11 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 		if cred.IsEmpty() {
 			return nil, storeErr
 		}
+		// The oras store failed to open. Keep containers auth.json for other
+		// hosts, including mirrors, instead of dropping every stored credential.
+		if fallbackStore != nil {
+			builder.CredentialStore = fallbackStore
+		}
 	} else {
 		if fallbackStore != nil {
 			store = credentials.NewStoreWithFallbacks(store, fallbackStore)

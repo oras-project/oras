@@ -617,9 +617,43 @@ func TestRemote_containersConfigCredentialStoreError(t *testing.T) {
 			t.Errorf("CredentialFunc(other.example) = %+v, want an empty credential", got)
 		}
 	})
+
+	t.Run("auth.json remains when the oras store cannot be opened", func(t *testing.T) {
+		dockerDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{invalid`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DOCKER_CONFIG", dockerDir)
+		const mirror = "mirror.example"
+		useFullContainersConfig(t, mirror, "")
+		opts := Remote{
+			Username:  "cli-user",
+			Secret:    "cli-pass",
+			plainHTTP: plainHTTPNotSpecified,
+		}
+		repo, err := opts.NewRepository("registry.example/app", Common{}, logrus.New())
+		if err != nil {
+			t.Fatalf("NewRepository() error = %v", err)
+		}
+		client := repo.Registry.Client.(*auth.Client)
+		got, err := client.CredentialFunc(context.Background(), properties.Resource{Registry: "registry.example"})
+		if err != nil {
+			t.Fatalf("CredentialFunc(registry.example) error = %v", err)
+		}
+		if got.Username != "cli-user" || got.Password != "cli-pass" {
+			t.Errorf("CredentialFunc(registry.example) = %+v, want the CLI credential", got)
+		}
+		got, err = client.CredentialFunc(context.Background(), properties.Resource{Registry: mirror})
+		if err != nil {
+			t.Fatalf("CredentialFunc(%s) error = %v", mirror, err)
+		}
+		if got.Username != "authuser" || got.Password != "authpass" {
+			t.Errorf("CredentialFunc(%s) = %+v, want the auth.json credential", mirror, got)
+		}
+	})
 }
 
-func TestApplyPrimaryTransportFlags_nilHeaderMap(t *testing.T) {
+func TestApplyPrimaryTransportFlags(t *testing.T) {
 	opts := Remote{
 		CACertFilePath: "ca.pem",
 		CertFilePath:   "client.pem",
