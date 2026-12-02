@@ -47,6 +47,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -664,7 +665,7 @@ func Test_getMountPoint(t *testing.T) {
 		})
 	}
 
-	filtered := &filteredIndexSource{ReadOnlyGraphTarget: registry1Repo1}
+	filtered := manifestutil.NewFilteredIndexSource(registry1Repo1)
 	gotMount, gotRepo := getMountPoint(filtered, registry1Repo2, &copyOptions{})
 	if !gotRepo || gotMount != "repo1" {
 		t.Fatalf("getMountPoint() through filtered source = (%q, %v), want (%q, true)", gotMount, gotRepo, "repo1")
@@ -965,7 +966,7 @@ func newMultiPlatformSource(t *testing.T) (*memory.Store, ocispec.Descriptor, oc
 			Versioned: specs.Versioned{SchemaVersion: 2},
 			MediaType: ocispec.MediaTypeImageManifest,
 			Annotations: map[string]string{
-				"test.platform": formatPlatform(platform),
+				"test.platform": manifestutil.FormatPlatform(platform),
 			},
 			Config: configDesc,
 			Layers: []ocispec.Descriptor{},
@@ -1035,7 +1036,7 @@ func newBuildxMultiPlatformSource(t *testing.T) (*memory.Store, ocispec.Descript
 			Size:      int64(len(contentBytes)),
 			Platform:  &ocispec.Platform{OS: "unknown", Architecture: "unknown"},
 			Annotations: map[string]string{
-				dockerReferenceDigestAnnotation: manifest.Digest.String(),
+				manifestutil.DockerReferenceDigestAnnotation: manifest.Digest.String(),
 			},
 		}
 		if err := src.Push(ctx, desc, bytes.NewReader(contentBytes)); err != nil {
@@ -1187,7 +1188,7 @@ func Test_filterManifestByPlatform_recommendsUniqueImagePlatforms(t *testing.T) 
 		Size:      10,
 		Platform:  &ocispec.Platform{OS: "unknown", Architecture: "unknown"},
 		Annotations: map[string]string{
-			dockerReferenceDigestAnnotation: amd64.Digest.String(),
+			manifestutil.DockerReferenceDigestAnnotation: amd64.Digest.String(),
 		},
 	}
 	index := ocispec.Index{
@@ -1246,80 +1247,6 @@ func Test_filterManifestByPlatform_selectsSharedDigestByPosition(t *testing.T) {
 	}
 	if !slices.Equal(kept, []int{0, 2}) {
 		t.Fatalf("kept positions = %v, want [0 2]", kept)
-	}
-}
-
-func Test_platformMatches(t *testing.T) {
-	manifestPlatform := &ocispec.Platform{OS: "windows", Architecture: "amd64", Variant: "v2", OSVersion: "10.0"}
-	tests := []struct {
-		name     string
-		manifest *ocispec.Platform
-		target   *ocispec.Platform
-		want     bool
-	}{
-		{name: "nil manifest", target: manifestPlatform},
-		{name: "nil target", manifest: manifestPlatform},
-		{name: "OS mismatch", manifest: &ocispec.Platform{OS: "linux", Architecture: "amd64"}, target: manifestPlatform},
-		{name: "architecture mismatch", manifest: &ocispec.Platform{OS: "windows", Architecture: "arm64"}, target: manifestPlatform},
-		{name: "variant mismatch", manifest: &ocispec.Platform{OS: "windows", Architecture: "amd64", Variant: "v1"}, target: manifestPlatform},
-		{name: "OS version mismatch", manifest: &ocispec.Platform{OS: "windows", Architecture: "amd64", OSVersion: "11"}, target: manifestPlatform},
-		{name: "omitted optional fields match", manifest: manifestPlatform, target: &ocispec.Platform{OS: "windows", Architecture: "amd64"}, want: true},
-		{name: "all fields match", manifest: manifestPlatform, target: manifestPlatform, want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := platformMatches(tt.manifest, tt.target); got != tt.want {
-				t.Fatalf("platformMatches(%#v, %#v) = %t, want %t", tt.manifest, tt.target, got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_formatPlatform(t *testing.T) {
-	tests := []struct {
-		name string
-		in   *ocispec.Platform
-		want string
-	}{
-		{name: "unknown", in: nil, want: "<unknown>"},
-		{name: "basic", in: &ocispec.Platform{OS: "linux", Architecture: "amd64"}, want: "linux/amd64"},
-		{name: "variant and OS version", in: &ocispec.Platform{OS: "windows", Architecture: "amd64", Variant: "v2", OSVersion: "10.0"}, want: "windows/amd64/v2:10.0"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := formatPlatform(tt.in); got != tt.want {
-				t.Fatalf("formatPlatform(%#v) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_keepsManifest(t *testing.T) {
-	selected := ocispec.Descriptor{Digest: digest.FromString("selected"), Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"}}
-	tests := []struct {
-		name              string
-		manifest          ocispec.Descriptor
-		unselectedSibling *ocispec.Descriptor
-		selected          map[int]bool
-		want              bool
-	}{
-		{name: "platformless entry is retained", manifest: ocispec.Descriptor{Digest: digest.FromString("unknown")}, want: true},
-		{name: "platformless alias of an unselected manifest is dropped", manifest: ocispec.Descriptor{Digest: digest.FromString("unselected")}, unselectedSibling: &ocispec.Descriptor{Digest: digest.FromString("unselected"), Platform: &ocispec.Platform{OS: "linux", Architecture: "arm64"}}, selected: map[int]bool{0: true}, want: false},
-		{name: "selected buildx attestation is retained", manifest: ocispec.Descriptor{Annotations: map[string]string{dockerReferenceDigestAnnotation: selected.Digest.String()}}, selected: map[int]bool{0: true}, want: true},
-		{name: "unselected buildx attestation is dropped", manifest: ocispec.Descriptor{Annotations: map[string]string{dockerReferenceDigestAnnotation: digest.FromString("other").String()}}, want: false},
-		{name: "unselected platform is dropped", manifest: ocispec.Descriptor{Platform: &ocispec.Platform{OS: "linux", Architecture: "arm64"}}, want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			manifests := []ocispec.Descriptor{selected}
-			if tt.unselectedSibling != nil {
-				manifests = append(manifests, *tt.unselectedSibling)
-			}
-			manifests = append(manifests, tt.manifest)
-			if got := keepsManifest(len(manifests)-1, tt.manifest, manifests, tt.selected); got != tt.want {
-				t.Fatalf("keepsManifest(%#v) = %t, want %t", tt.manifest, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -1518,7 +1445,7 @@ func Test_copyMultiplePlatforms_buildxSubsetKeepsOnlySelectedAttestations(t *tes
 		t.Fatalf("filtered index has %d entries, want two platforms and two attestations", len(filtered.Manifests))
 	}
 	for _, manifest := range filtered.Manifests {
-		if manifest.Platform != nil && manifest.Platform.OS == "unknown" && manifest.Annotations[dockerReferenceDigestAnnotation] == "" {
+		if manifest.Platform != nil && manifest.Platform.OS == "unknown" && manifest.Annotations[manifestutil.DockerReferenceDigestAnnotation] == "" {
 			t.Fatal("retained buildx attestation has no subject reference")
 		}
 		if manifest.Platform != nil && manifest.Platform.Architecture == "arm" && manifest.Platform.Variant == "v6" {
@@ -1666,90 +1593,6 @@ func (s *testReferrerSource) Referrers(_ context.Context, _ ocispec.Descriptor, 
 	return fn(nil)
 }
 
-func Test_filteredIndexReferrerSource(t *testing.T) {
-	root := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageIndex, Digest: digest.FromString("root"), Size: 4}
-	underlying := &testReferrerSource{Store: memory.New()}
-	base := &filteredIndexSource{ReadOnlyGraphTarget: underlying, root: root}
-	wrapped := &filteredIndexReferrerSource{filteredIndexSource: base, ReferrerLister: underlying}
-
-	if got := wrapped.Unwrap(); got != underlying {
-		t.Fatal("Unwrap() did not return the underlying source")
-	}
-	if err := wrapped.Referrers(context.Background(), root, "", func([]ocispec.Descriptor) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if underlying.called {
-		t.Fatal("root referrers should be suppressed for a filtered root")
-	}
-	other := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("other"), Size: 5}
-	if err := wrapped.Referrers(context.Background(), other, "", func([]ocispec.Descriptor) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if !underlying.called {
-		t.Fatal("underlying Referrers API was not used for a child")
-	}
-}
-
-func Test_filteredIndexSource_delegatesNonRootOperations(t *testing.T) {
-	ctx := context.Background()
-	underlying := memory.New()
-	childContent := []byte("child")
-	child := content.NewDescriptorFromBytes("application/octet-stream", childContent)
-	if err := underlying.Push(ctx, child, bytes.NewReader(childContent)); err != nil {
-		t.Fatal(err)
-	}
-	if err := underlying.Tag(ctx, child, "child"); err != nil {
-		t.Fatal(err)
-	}
-	rootContent := []byte(`{"schemaVersion":2,"manifests":[]}`)
-	root := content.NewDescriptorFromBytes(ocispec.MediaTypeImageIndex, rootContent)
-	source := &filteredIndexSource{
-		ReadOnlyGraphTarget: underlying,
-		reference:           "source",
-		root:                root,
-		content:             rootContent,
-	}
-
-	if got, err := source.Resolve(ctx, "source"); err != nil || !content.Equal(got, root) {
-		t.Fatalf("Resolve(source) = %v, %v, want %v, nil", got, err, root)
-	}
-	if got, err := source.Resolve(ctx, "child"); err != nil || !content.Equal(got, child) {
-		t.Fatalf("Resolve(child) = %v, %v, want %v, nil", got, err, child)
-	}
-	reader, err := source.Fetch(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotRootContent, err := io.ReadAll(reader)
-	_ = reader.Close()
-	if err != nil || !bytes.Equal(gotRootContent, rootContent) {
-		t.Fatalf("Fetch(root) = %q, %v, want %q, nil", gotRootContent, err, rootContent)
-	}
-	reader, err = source.Fetch(ctx, child)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotChildContent, err := io.ReadAll(reader)
-	_ = reader.Close()
-	if err != nil || !bytes.Equal(gotChildContent, childContent) {
-		t.Fatalf("Fetch(child) = %q, %v, want %q, nil", gotChildContent, err, childContent)
-	}
-	for _, target := range []ocispec.Descriptor{root, child} {
-		if exists, err := source.Exists(ctx, target); err != nil || !exists {
-			t.Fatalf("Exists(%v) = %v, %v, want true, nil", target.Digest, exists, err)
-		}
-	}
-	if exists, err := source.Exists(ctx, ocispec.Descriptor{Digest: digest.FromString("missing")}); err != nil || exists {
-		t.Fatalf("Exists(missing) = %v, %v, want false, nil", exists, err)
-	}
-	if predecessors, err := source.Predecessors(ctx, root); err != nil || predecessors != nil {
-		t.Fatalf("Predecessors(root) = %v, %v, want nil, nil", predecessors, err)
-	}
-	if predecessors, err := source.Predecessors(ctx, child); err != nil || predecessors != nil {
-		t.Fatalf("Predecessors(child) = %v, %v, want nil, nil", predecessors, err)
-	}
-}
-
 func Test_doMultipleCopy_usesReferrerListerWrapper(t *testing.T) {
 	ctx := context.Background()
 	src := &testReferrerSource{Store: memory.New()}
@@ -1797,86 +1640,6 @@ func Test_doMultipleCopy_usesReferrerListerWrapper(t *testing.T) {
 		t.Fatal(err)
 	} else if got.Digest == root.Digest {
 		t.Fatal("filtered copy retained the original root digest")
-	}
-}
-
-func Test_filterIndexContent_preservesExtensions(t *testing.T) {
-	indexContent := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","x-vendor":{"future":true},"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":10,"platform":{"os":"linux","architecture":"amd64","features":["sse4"]},"x-descriptor":"keep"},{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":11,"platform":{"os":"linux","architecture":"arm64"}}]}`)
-	filtered, err := filterIndexContent(indexContent, []int{0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(filtered, &raw); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := raw["x-vendor"]; !ok {
-		t.Fatal("filtered index dropped the top-level extension")
-	}
-	if !strings.Contains(string(filtered), `"features":["sse4"]`) || !strings.Contains(string(filtered), `"x-descriptor":"keep"`) {
-		t.Fatalf("filtered index dropped descriptor extensions: %s", filtered)
-	}
-	keys := []string{`"schemaVersion"`, `"mediaType"`, `"x-vendor"`, `"manifests"`}
-	last := -1
-	for _, key := range keys {
-		position := strings.Index(string(filtered), key)
-		if position <= last {
-			t.Fatalf("filtered index changed the source field order for %s: %s", key, filtered)
-		}
-		last = position
-	}
-	var manifests []json.RawMessage
-	if err := json.Unmarshal(raw["manifests"], &manifests); err != nil {
-		t.Fatal(err)
-	}
-	if len(manifests) != 1 {
-		t.Fatalf("filtered manifest count = %d, want 1", len(manifests))
-	}
-}
-
-func Test_filterIndexContent_errors(t *testing.T) {
-	tests := []struct {
-		name    string
-		content []byte
-	}{
-		{name: "invalid index", content: []byte("{")},
-		{name: "non-object index", content: []byte(`[]`)},
-		{name: "missing manifests", content: []byte(`{"schemaVersion":2}`)},
-		{name: "invalid manifests", content: []byte(`{"manifests":{}}`)},
-		{name: "invalid descriptor", content: []byte(`{"manifests":[1]}`)},
-		{name: "trailing index value", content: []byte(`{"manifests":[]} {}`)},
-		{name: "trailing manifests value", content: []byte(`{"manifests":[] []}`)},
-		{name: "duplicate manifests arrays", content: []byte(`{"manifests":[],"manifests":[]}`)},
-		{name: "truncated index object", content: []byte(`{"manifests":[]`)},
-		{name: "malformed index value", content: []byte(`{"manifests":[],"extension":invalid}`)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := filterIndexContent(tt.content, nil); err == nil {
-				t.Fatal("filterIndexContent() error = nil, want an error")
-			}
-		})
-	}
-}
-
-func Test_filterManifestArray_errors(t *testing.T) {
-	tests := []struct {
-		name    string
-		content []byte
-	}{
-		{name: "not an array", content: []byte(`{}`)},
-		{name: "invalid descriptor", content: []byte(`[1]`)},
-		{name: "invalid array value", content: []byte(`[{},]`)},
-		{name: "truncated array", content: []byte(`[{} `)},
-		{name: "trailing JSON value", content: []byte(`[{}] {}`)},
-		{name: "malformed trailing data", content: []byte(`[{}] x`)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if _, err := filterManifestArray(tt.content, nil); err == nil {
-				t.Fatal("filterManifestArray() error = nil, want an error")
-			}
-		})
 	}
 }
 

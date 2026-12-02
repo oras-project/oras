@@ -45,6 +45,7 @@ import (
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 	orasio "oras.land/oras/internal/io"
+	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/repository"
 )
 
@@ -628,7 +629,7 @@ func selectPlatform(ctx context.Context, src content.ReadOnlyStorage, root ocisp
 				continue
 			}
 			hasPlatform = true
-			if platformMatches(m.Platform, platform) {
+			if manifestutil.PlatformMatches(m.Platform, platform) {
 				return m, nil
 			}
 		}
@@ -651,7 +652,7 @@ func selectPlatform(ctx context.Context, src content.ReadOnlyStorage, root ocisp
 		if config.OS == "" && config.Architecture == "" {
 			return root, nil
 		}
-		if platformMatches(&config, platform) {
+		if manifestutil.PlatformMatches(&config, platform) {
 			return root, nil
 		}
 		return ocispec.Descriptor{}, errPlatformMismatch
