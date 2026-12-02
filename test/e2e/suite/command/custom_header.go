@@ -33,9 +33,9 @@ var _ = Describe("1.1 registry users:", func() {
 	// carry credentials, so only the header names are expected in the logs.
 	var (
 		FoobarHeaderInput = "Foo:bar"
-		FoobarHeader      = "\"Foo\": \"*****\"\n"
+		FoobarHeader      = "\"Foo\": \"*****\""
 		AbHeaderInput     = "A: b"
-		AbHeader          = "\"A\": \"*****\"\n"
+		AbHeader          = "\"A\": \"*****\""
 	)
 	When("custom header is provided", func() {
 		It("attach", func() {
@@ -84,7 +84,7 @@ var _ = Describe("1.1 registry users:", func() {
 		})
 		It("login", func() {
 			ORAS("login", Host, "-u", Username, "-p", Password, "--registry-config", filepath.Join(GinkgoT().TempDir(), "test.config"),
-				"-H", FoobarHeaderInput, "-H", AbHeaderInput).
+				"-d", "-H", FoobarHeaderInput, "-H", AbHeaderInput).
 				MatchRequestHeaders(FoobarHeader, AbHeader).Exec()
 		})
 		It("copy and add custom headers in source registry requests", func() {

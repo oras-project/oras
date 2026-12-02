@@ -17,6 +17,7 @@ package option
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +56,11 @@ func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 	logger.SetFormatter(&trace.TextFormatter{})
 
 	client := &http.Client{Transport: debugTransport(http.DefaultTransport, true, logger, nil)}
-	resp, err := client.Get(redirector.URL)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, redirector.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +86,7 @@ func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 func TestDebugTransport_RedactsCredentialResponseBody(t *testing.T) {
 	const secret = "oversized-json-token"
 	body := []byte(`{"access\u005ftoken":"` + secret + `","pad":"` + strings.Repeat("x", 16*1024) + `"}`)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	}))
@@ -94,7 +99,7 @@ func TestDebugTransport_RedactsCredentialResponseBody(t *testing.T) {
 	logger.SetFormatter(&trace.TextFormatter{})
 
 	client := &http.Client{Transport: debugTransport(http.DefaultTransport, true, logger, []string{"X-API-Key"})}
-	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

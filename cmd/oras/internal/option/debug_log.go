@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sirupsen/logrus"
 	"oras.land/oras/internal/logutil"
@@ -86,7 +87,7 @@ func (h *credentialBodyHandler) WithGroup(name string) slog.Handler {
 func bodyHasCredential(body string) bool {
 	decoded := jsonUnicodeEscape.ReplaceAllStringFunc(body, func(match string) string {
 		r, err := strconv.ParseUint(match[2:], 16, 32)
-		if err != nil {
+		if err != nil || r > unicode.MaxRune {
 			return match
 		}
 		return string(rune(r))
