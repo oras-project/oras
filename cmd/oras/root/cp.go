@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -69,6 +70,21 @@ type copyOptions struct {
 	extraRefs []string
 	// Deprecated: verbose is deprecated and will be removed in the future.
 	verbose bool
+}
+
+type manifestCopyStatus struct {
+	status.CopyHandler
+	mu     sync.Mutex
+	copied map[digest.Digest]struct{}
+}
+
+func (s *manifestCopyStatus) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
+	if descriptor.IsManifest(desc) {
+		s.mu.Lock()
+		s.copied[desc.Digest] = struct{}{}
+		s.mu.Unlock()
+	}
+	return s.CopyHandler.PostCopy(ctx, desc)
 }
 
 func copyCmd() *cobra.Command {
@@ -165,14 +181,21 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 	ctx = registryutil.WithScopeHint(ctx, dst, auth.ActionPull, auth.ActionPush)
 	statusHandler, metadataHandler := display.NewCopyHandler(opts.Printer, opts.TTY, dst)
 
-	// Check if multiple platforms are specified
-	if len(opts.Platforms.Platforms) > 1 {
-		// Handle multiple platforms - copy manifests that match the specified platforms
-		return copyMultiplePlatforms(ctx, logger, statusHandler, metadataHandler, src, dst, opts)
+	var summary *manifestCopyStatus
+	if opts.recursive {
+		summary = &manifestCopyStatus{CopyHandler: statusHandler, copied: make(map[digest.Digest]struct{})}
+		statusHandler = summary
 	}
 
-	// Handle single platform or recursive mode
-	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
+	if len(opts.Platforms.Platforms) > 1 {
+		err = copyMultiplePlatforms(ctx, logger, statusHandler, metadataHandler, src, dst, opts)
+	} else {
+		err = copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
+	}
+	if err != nil || summary == nil {
+		return err
+	}
+	return opts.Printer.Printf("Manifests copied: %d\n", len(summary.copied))
 }
 
 func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, rootInSource bool) error {

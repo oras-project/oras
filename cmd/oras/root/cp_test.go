@@ -2121,6 +2121,62 @@ func Test_copyCmd_platformSelection(t *testing.T) {
 	}
 }
 
+func Test_copyCmd_reportsRecursiveManifests(t *testing.T) {
+	ctx := context.Background()
+	sourcePath := filepath.Join(t.TempDir(), "source")
+	source, err := oci.New(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := oras.PackManifest(ctx, source, oras.PackManifestVersion1_1, "application/vnd.test.root", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Tag(ctx, root, "source"); err != nil {
+		t.Fatal(err)
+	}
+	referrer, err := oras.PackManifest(ctx, source, oras.PackManifestVersion1_1, "application/vnd.test.referrer", oras.PackManifestOptions{Subject: &root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested, err := oras.PackManifest(ctx, source, oras.PackManifestVersion1_1, "application/vnd.test.nested", oras.PackManifestOptions{Subject: &referrer})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	destinationPath := filepath.Join(t.TempDir(), "destination")
+	for _, wantCopied := range []int{3, 0} {
+		var output bytes.Buffer
+		cmd := copyCmd()
+		cmd.SetContext(ctx)
+		cmd.SetOut(&output)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{
+			"--from-oci-layout", "--to-oci-layout", "--include-referrers", "--verbose=false",
+			sourcePath + ":source", destinationPath + ":destination",
+		})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("copy command failed: %v", err)
+		}
+		got := output.String()
+		if want := fmt.Sprintf("Manifests copied: %d\n", wantCopied); !strings.Contains(got, want) {
+			t.Errorf("output missing summary %q:\n%s", want, got)
+		}
+		if wantCopied == 0 {
+			continue
+		}
+		for _, manifest := range []ocispec.Descriptor{root, referrer, nested} {
+			want := "Copied  " + manifest.Digest.Encoded()[:12] + " " + manifest.MediaType
+			if !strings.Contains(got, want) {
+				t.Errorf("output missing status %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, ocispec.MediaTypeEmptyJSON) {
+			t.Errorf("output unexpectedly includes unnamed blobs:\n%s", got)
+		}
+	}
+}
+
 func Test_copyCmd_usesDestinationCredentials(t *testing.T) {
 	const (
 		fromUser = "from-user"

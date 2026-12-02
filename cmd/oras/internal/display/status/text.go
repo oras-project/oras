@@ -164,12 +164,12 @@ func (ch *TextCopyHandler) StopTracking() error {
 // OnCopySkipped is called when an object already exists.
 func (ch *TextCopyHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
 	ch.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	return ch.printer.PrintStatus(desc, copyPromptExists)
+	return ch.printStatus(desc, copyPromptExists)
 }
 
 // PreCopy implements PreCopy of CopyHandler.
 func (ch *TextCopyHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
-	return ch.printer.PrintStatus(desc, copyPromptCopying)
+	return ch.printStatus(desc, copyPromptCopying)
 }
 
 // PostCopy implements PostCopy of CopyHandler.
@@ -180,11 +180,19 @@ func (ch *TextCopyHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor
 		return err
 	}
 	for _, successor := range deduplicated {
-		if err = ch.printer.PrintStatus(successor, copyPromptSkipped); err != nil {
+		if err = ch.printStatus(successor, copyPromptSkipped); err != nil {
 			return err
 		}
 	}
-	return ch.printer.PrintStatus(desc, copyPromptCopied)
+	return ch.printStatus(desc, copyPromptCopied)
+}
+
+func (ch *TextCopyHandler) printStatus(desc ocispec.Descriptor, prompt string) error {
+	if descriptor.IsManifest(desc) {
+		name, _ := descriptor.GetTitleOrMediaType(desc)
+		return ch.printer.Println(prompt, descriptor.ShortDigest(desc), name)
+	}
+	return ch.printer.PrintStatus(desc, prompt)
 }
 
 // OnMounted implements OnMounted of CopyHandler.
