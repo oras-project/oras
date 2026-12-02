@@ -28,6 +28,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -363,30 +364,63 @@ func listTags(t *testing.T, opts *Remote, common Common, reference string) {
 }
 
 // oras cp builds the source and the destination from two Remote options of
-// one invocation. The auth cache is keyed by repository, so the sharing shows
-// when both name the same repository, as in copying a tag to another tag.
-//
-// This runs only without the containers configuration: newConfiguredRepository
-// does not bind the invocation's auth cache today, so there the destination
-// does not reuse the source's cache.
+// one invocation. The auth cache is keyed by credential, so the sharing shows
+// when both use the same credential for the same repository, as in copying a
+// tag to another tag. The containers-config path binds that cache through
+// ClientBuilder.CacheFactory.
 func TestCharacterization_copySharesAuthCacheForSameCredential(t *testing.T) {
-	t.Setenv(ContainersConfigEnv, "")
-	server, unauthenticated := newBasicAuthServer(t)
-	host := localhostAddress(t, server)
-	common := Common{authCaches: newAuthCacheStore()}
+	for _, mode := range registryClientModes {
+		t.Run(mode.name, func(t *testing.T) {
+			mode.setup(t)
+			server, unauthenticated := newBasicAuthServer(t)
+			host := localhostAddress(t, server)
+			common := Common{authCaches: newAuthCacheStore()}
 
-	from := Remote{Username: "user", Secret: "password", plainHTTP: plainHTTPNotSpecified}
-	to := Remote{Username: "user", Secret: "password", plainHTTP: plainHTTPNotSpecified}
-	listTags(t, &from, common, host+"/repo")
-	listTags(t, &to, common, host+"/repo")
-	if got := unauthenticated(); got != 1 {
-		t.Errorf("unauthenticated requests = %d, want 1: the destination should reuse the source's auth cache", got)
+			from := Remote{Username: "user", Secret: "password", plainHTTP: plainHTTPNotSpecified}
+			to := Remote{Username: "user", Secret: "password", plainHTTP: plainHTTPNotSpecified}
+			listTags(t, &from, common, host+"/repo")
+			listTags(t, &to, common, host+"/repo")
+			if got := unauthenticated(); got != 1 {
+				t.Errorf("unauthenticated requests = %d, want 1: the destination should reuse the source's auth cache", got)
+			}
+
+			other := Remote{Username: "other", Secret: "password", plainHTTP: plainHTTPNotSpecified}
+			listTags(t, &other, common, host+"/repo")
+			if got := unauthenticated(); got != 2 {
+				t.Errorf("unauthenticated requests = %d, want 2: another credential must not reuse the cache", got)
+			}
+		})
 	}
+}
 
-	other := Remote{Username: "other", Secret: "password", plainHTTP: plainHTTPNotSpecified}
-	listTags(t, &other, common, host+"/repo")
-	if got := unauthenticated(); got != 2 {
-		t.Errorf("unauthenticated requests = %d, want 2: another credential must not reuse the cache", got)
+// HeaderFlags is map[string]string and buildHeader uses Header.Set, so a
+// repeated --header name keeps one value on the containers-config path. The
+// value kept is the last one parsed.
+func TestCharacterization_repeatedHeaderKeepsOneValue(t *testing.T) {
+	useContainersConfig(t, "")
+	var log requestLog
+	server := newBlobServer(t, false, "", &log)
+	opts := Remote{
+		headerFlags: []string{
+			characterizationHeader + ": one",
+			characterizationHeader + ": two",
+		},
+		plainHTTP: plainHTTPEnabled,
+	}
+	if err := opts.parseCustomHeaders(); err != nil {
+		t.Fatal(err)
+	}
+	fetchCharacterizationBlob(t, &opts, serverHost(t, server)+"/repo")
+
+	requests := log.all()
+	if len(requests) == 0 {
+		t.Fatal("no request reached the registry")
+	}
+	for _, r := range requests {
+		values := r.header.Values(characterizationHeader)
+		if len(values) != 1 || strings.TrimSpace(values[0]) != "two" {
+			t.Errorf("%s = %q, want one value %q: HeaderFlags keeps a single value per name", characterizationHeader, values, "two")
+		}
 	}
 }
 
@@ -564,12 +598,22 @@ func TestCharacterization_flagsTakePrecedenceOverCertsDir(t *testing.T) {
 }
 
 // newManifestServer answers a manifest request for repo:tag, or 404s every
-// request when serve is false, as a mirror without the image does.
-func newManifestServer(t *testing.T, serve bool, log *requestLog) *httptest.Server {
+// request when serve is false, as a mirror without the image does. When
+// basicUser is set, the manifest is served only to that Basic credential;
+// other requests are challenged and never served.
+func newManifestServer(t *testing.T, serve bool, basicUser string, log *requestLog) *httptest.Server {
 	t.Helper()
 	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.record(r)
+		if basicUser != "" {
+			user, _, ok := r.BasicAuth()
+			if !ok || user != basicUser {
+				w.Header().Set("WWW-Authenticate", `Basic realm="characterization"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
 		if !serve || r.URL.Path != "/v2/repo/manifests/tag" {
 			http.NotFound(w, r)
 			return
@@ -589,8 +633,10 @@ func newManifestServer(t *testing.T, serve bool, log *requestLog) *httptest.Serv
 
 func TestCharacterization_containersConfigFlagsApplyToPrimaryOnly(t *testing.T) {
 	var primaryLog, mirrorLog requestLog
-	primary := newManifestServer(t, true, &primaryLog)
-	mirror := newManifestServer(t, false, &mirrorLog)
+	primary := newManifestServer(t, true, "primary-user", &primaryLog)
+	// The mirror challenges every request and never accepts the CLI user, so a
+	// credential sent to it shows up as Authorization and still falls back.
+	mirror := newManifestServer(t, false, "primary-user", &mirrorLog)
 	primaryHost, mirrorHost := serverHost(t, primary), serverHost(t, mirror)
 	useContainersConfig(t, fmt.Sprintf(`
 [[registry]]
@@ -602,6 +648,8 @@ insecure = true
 `, primaryHost, mirrorHost))
 
 	opts := clientCertificateFlags(t)
+	opts.Username = "primary-user"
+	opts.Secret = "primary-password"
 	opts.headerFlags = []string{characterizationHeader + ": secret"}
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
@@ -625,12 +673,16 @@ insecure = true
 		if r.clientCertificate != nil {
 			t.Error("--cert-file certificate sent to the mirror")
 		}
+		if authz := r.header.Get("Authorization"); authz != "" {
+			t.Errorf("CLI credential sent to the mirror: Authorization %q", authz)
+		}
 	}
 	primaryRequests := primaryLog.all()
 	if len(primaryRequests) == 0 {
 		t.Fatal("the primary registry was not reached after the mirror missed")
 	}
 	want := localhostClientCertificateDER(t)
+	sawPrimaryAuth := false
 	for _, r := range primaryRequests {
 		if len(r.header.Values(characterizationHeader)) == 0 {
 			t.Error("--header not sent to the primary registry")
@@ -638,5 +690,24 @@ insecure = true
 		if !bytes.Equal(r.clientCertificate, want) {
 			t.Error("--cert-file certificate not sent to the primary registry")
 		}
+		if user, pass, ok := parseBasic(r.header.Get("Authorization")); ok && user == "primary-user" && pass == "primary-password" {
+			sawPrimaryAuth = true
+		}
 	}
+	if !sawPrimaryAuth {
+		t.Error("primary registry did not receive the CLI username and password")
+	}
+}
+
+func parseBasic(authorization string) (user, password string, ok bool) {
+	const prefix = "Basic "
+	if !strings.HasPrefix(authorization, prefix) {
+		return "", "", false
+	}
+	raw, err := base64.StdEncoding.DecodeString(authorization[len(prefix):])
+	if err != nil {
+		return "", "", false
+	}
+	user, password, ok = strings.Cut(string(raw), ":")
+	return user, password, ok
 }

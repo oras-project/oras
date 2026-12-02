@@ -18,6 +18,7 @@ package option
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -25,12 +26,14 @@ import (
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/policy"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/oras-project/oras-go/v3/registry/remote/signature"
 	"github.com/sirupsen/logrus"
+	"oras.land/oras/internal/logutil"
 	"oras.land/oras/internal/version"
 )
 
@@ -101,32 +104,22 @@ func (remo *Remote) newConfiguredRepository(reference string, common Common, log
 		return nil, err
 	}
 
-	// The builder assembles the repository with its mirrors and policy. The
-	// primary registry client is then replaced with the oras client, which
-	// carries --resolve, --header, the client certificate scoping and the
-	// --debug trace.
-	builder := remote.NewClientBuilder()
-	builder.UserAgent = "oras/" + version.GetVersion()
+	// The builder's client carries the CLI flags. Mirrors keep the clients
+	// built from their own registries.conf entries.
+	builder, err := remo.configuredClientBuilder(props, common, logger, fallbackStore)
+	if err != nil {
+		return nil, err
+	}
 	builder.PolicyEvaluator = evaluator
-	if fallbackStore != nil {
-		builder.CredentialStore = fallbackStore
-	}
-	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
-		// Keep the distribution-spec token flow that oras uses without the
-		// containers configuration, for mirrors too.
-		props.Attributes.TokenFlow = properties.TokenFlowDistribution
-	}
 	repo, err := builder.NewRepository(props)
 	if err != nil {
 		return nil, err
 	}
 
 	registry := repo.Registry.Reference.Registry
-	repo.Registry.PlainHTTP = remo.isPlainHTTP(registry)
+	// Share one warning handler per registry across the clients of this
+	// command, matching the builder's per-registry deduplication.
 	repo.Registry.HandleWarning = remo.warningHandler(registry, logger)
-	if repo.Registry.Client, err = remo.authClientWithProperties(repo.Reference().Host(), repo.Registry.PlainHTTP, common.Debug, props, fallbackStore, logger); err != nil {
-		return nil, err
-	}
 	repo.SkipReferrersGC = true
 	// The --distribution-spec flag takes precedence over referrers-api in
 	// registries.conf.
@@ -149,17 +142,123 @@ func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger
 	if err != nil {
 		return nil, err
 	}
-	registry = reg.Reference.Registry
 	props, err := registryHostProperties(configs, reg.Reference)
 	if err != nil {
 		return nil, err
 	}
-	reg.PlainHTTP = remo.isPlainHTTP(registry)
-	reg.HandleWarning = remo.warningHandler(registry, logger)
-	if reg.Client, err = remo.authClientWithProperties(reg.Reference.Host(), reg.PlainHTTP, common.Debug, props, remo.containersCredentialStore(configs), logger); err != nil {
+	builder, err := remo.configuredClientBuilder(props, common, logger, remo.containersCredentialStore(configs))
+	if err != nil {
 		return nil, err
 	}
-	return reg, nil
+	configured, err := builder.NewRegistry(props)
+	if err != nil {
+		return nil, err
+	}
+	configured.HandleWarning = remo.warningHandler(configured.Reference.Registry, logger)
+	return configured, nil
+}
+
+// configuredClientBuilder returns a ClientBuilder whose client already applies
+// the CLI flags for the primary registry in props. Flags are written onto
+// props.Transport after the registries.conf and certs.d values. Mirrors are
+// not modified: they are built from their own transport, without the primary
+// credential.
+func (remo *Remote) configuredClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
+	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
+		// Keep the distribution-spec token flow that oras uses without the
+		// containers configuration, for mirrors too.
+		props.Attributes.TokenFlow = properties.TokenFlowDistribution
+	}
+	// PlainHTTP is set before Build. Origin scoping reads the scheme from it.
+	props.Transport.PlainHTTP = remo.isPlainHTTP(props.Reference.Registry)
+	remo.applyPrimaryTransportFlags(&props.Transport)
+
+	cred := remo.Credential()
+	if !cred.IsEmpty() {
+		// ClientBuilder limits this credential to the primary registry host.
+		props.Credential = cred
+	}
+
+	builder := remote.NewClientBuilder()
+	builder.UserAgent = "oras/" + version.GetVersion()
+	builder.WarningLogger = logutil.NewSlogLogger(logger)
+	if common.Debug {
+		// --debug goes through ClientBuilder.Logger. SensitiveHeaders are the
+		// --header names of this client, so source and destination on oras cp
+		// keep their own names.
+		builder.Logger = debugSlogLogger(logger)
+		builder.SensitiveHeaders = headerNames(remo.headers)
+	}
+
+	// BaseTransport stays an *http.Transport so the builder can apply TLS.
+	// Wrapping it would drop CA, client certificate and insecure settings.
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	dial, err := remo.parseResolve(base.DialContext)
+	if err != nil {
+		return nil, err
+	}
+	base.DialContext = dial
+	builder.BaseTransport = base
+
+	if remo.authCaches == nil {
+		remo.authCaches = newAuthCacheStore()
+	}
+	identity := newCredentialIdentity(cred, props.Reference.Host(), remo.Configs)
+	builder.CacheFactory = func(string) auth.Cache {
+		return remo.authCaches.cache(identity)
+	}
+
+	store, storeErr := remo.credentialStore()
+	if storeErr != nil {
+		if cred.IsEmpty() {
+			return nil, storeErr
+		}
+	} else {
+		if fallbackStore != nil {
+			store = credentials.NewStoreWithFallbacks(store, fallbackStore)
+		}
+		builder.CredentialStore = store
+	}
+	return builder, nil
+}
+
+// applyPrimaryTransportFlags merges CLI transport flags into the primary
+// registry transport. --ca-file is added to the certs.d CAs. --cert-file and
+// --key-file replace the certs.d client certificate. --insecure sets Insecure.
+// HeaderFlags keeps one value per name, so a repeated --header name keeps the
+// last value.
+func (remo *Remote) applyPrimaryTransportFlags(transport *properties.Transport) {
+	if remo.CACertFilePath != "" {
+		transport.CACerts = append(transport.CACerts, remo.CACertFilePath)
+	}
+	if remo.CertFilePath != "" || remo.KeyFilePath != "" {
+		transport.Cert = remo.CertFilePath
+		transport.Key = remo.KeyFilePath
+	}
+	if remo.Insecure {
+		transport.Insecure = true
+	}
+	if len(remo.headers) == 0 {
+		return
+	}
+	if transport.HeaderFlags == nil {
+		transport.HeaderFlags = make(map[string]string, len(remo.headers))
+	}
+	for name, values := range remo.headers {
+		if len(values) == 0 {
+			continue
+		}
+		transport.HeaderFlags[name] = values[len(values)-1]
+	}
+}
+
+// headerNames returns the custom header names configured for this client.
+func headerNames(headers http.Header) []string {
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	return names
 }
 
 // registryHostProperties resolves the registries.conf entry and certs.d
