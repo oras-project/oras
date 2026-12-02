@@ -7,7 +7,7 @@ ORAS CLI releases are managed by [`scripts/release.sh`](scripts/release.sh), whi
 Before starting a release:
 
 - Install the GitHub CLI (`gh`) v2.68.0 or later and authenticate it. `validate` uses `gh attestation verify` with `--source-ref`, which older versions do not have.
-- Ensure the `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` GitHub Actions secrets are configured for release signing, and that the `release` Environment holds the `RELEASE_APP_ID` variable and `RELEASE_APP_KEY` secret of the release GitHub App.
+- Ensure the `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` GitHub Actions secrets are configured for release signing, and that the `release` Environment holds the `RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_KEY` secret of the release GitHub App.
 - Configure Git commit and tag signing (GPG or SSH).
 - Install `gpg`; `publish` uses it to verify artifact signatures even if you sign with SSH.
 - Ensure the ORAS project release public key is available in [`KEYS`](KEYS) for artifact signature verification.
