@@ -204,6 +204,8 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 		remo.authCaches = newAuthCacheStore()
 	}
 	identity := newCredentialIdentity(cred, props.Reference.Host(), remo.Configs)
+	// Mirror clients share this cache too. auth.Cache is keyed by host, and
+	// mirror credentials come from the same store, so tokens do not mix.
 	builder.CacheFactory = func(string) auth.Cache {
 		return remo.authCaches.cache(identity)
 	}
