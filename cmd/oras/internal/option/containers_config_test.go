@@ -516,10 +516,10 @@ func TestRemote_containersConfigDebugScrubsOwnHeaders(t *testing.T) {
 	logger.SetLevel(logrus.DebugLevel)
 	logger.SetOutput(&log)
 
-	fetch := func(headerName, secret string) {
+	fetch := func(headerName, value string) {
 		t.Helper()
 		opts := Remote{
-			headerFlags: []string{headerName + ": " + secret},
+			headerFlags: []string{headerName + ": " + value},
 			plainHTTP:   plainHTTPNotSpecified,
 		}
 		if err := opts.parseCustomHeaders(); err != nil {
@@ -533,13 +533,13 @@ func TestRemote_containersConfigDebugScrubsOwnHeaders(t *testing.T) {
 			t.Fatalf("Tags() error = %v", err)
 		}
 	}
-	const sourceSecret = "source-header-secret"
-	const destSecret = "dest-header-secret"
-	fetch("X-Source-Secret", sourceSecret)
-	fetch("X-Dest-Secret", destSecret)
+	const sourceValue = "source-header-value"
+	const destValue = "dest-header-value"
+	fetch("X-Source-Header", sourceValue)
+	fetch("X-Dest-Header", destValue)
 
 	got := log.String()
-	if strings.Contains(got, sourceSecret) || strings.Contains(got, destSecret) {
+	if strings.Contains(got, sourceValue) || strings.Contains(got, destValue) {
 		t.Fatalf("debug log kept a --header value:\n%s", got)
 	}
 	if strings.Count(got, "*****") < 2 {
