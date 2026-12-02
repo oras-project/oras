@@ -230,13 +230,13 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 }
 
 // applyPrimaryTransportFlags merges CLI transport flags into the primary
-// registry transport. --ca-file is added to the certs.d CAs. --cert-file and
-// --key-file replace the certs.d client certificate. --insecure sets Insecure.
-// HeaderFlags keeps one value per name, so a repeated --header name keeps the
-// last value.
+// registry transport. --ca-file sets CACert, which replaces the system roots,
+// and leaves the certs.d CAs in CACerts. --cert-file and --key-file replace
+// the certs.d client certificate. --insecure sets Insecure. HeaderFlags keeps
+// one value per name, so a repeated --header name keeps the last value.
 func (remo *Remote) applyPrimaryTransportFlags(transport *properties.Transport) {
 	if remo.CACertFilePath != "" {
-		transport.CACerts = append(transport.CACerts, remo.CACertFilePath)
+		transport.CACert = remo.CACertFilePath
 	}
 	if remo.CertFilePath != "" || remo.KeyFilePath != "" {
 		transport.Cert = remo.CertFilePath

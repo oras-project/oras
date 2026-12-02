@@ -663,10 +663,17 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 			"X-Empty": nil,
 		},
 	}
-	transport := &properties.Transport{Cert: "certs.d/client.cert", Key: "certs.d/client.key"}
+	transport := &properties.Transport{
+		CACerts: []string{"certs.d/ca.crt"},
+		Cert:    "certs.d/client.cert",
+		Key:     "certs.d/client.key",
+	}
 	opts.applyPrimaryTransportFlags(transport)
-	if got, want := transport.CACerts, []string{"ca.pem"}; len(got) != 1 || got[0] != want[0] {
-		t.Errorf("CACerts = %v, want %v", got, want)
+	if transport.CACert != "ca.pem" {
+		t.Errorf("CACert = %q, want %q", transport.CACert, "ca.pem")
+	}
+	if len(transport.CACerts) != 1 || transport.CACerts[0] != "certs.d/ca.crt" {
+		t.Errorf("CACerts = %v, want the certs.d CA kept", transport.CACerts)
 	}
 	if transport.Cert != "client.pem" || transport.Key != "" {
 		t.Errorf("client certificate = %s / %s, want --cert-file to replace certs.d", transport.Cert, transport.Key)
