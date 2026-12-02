@@ -419,6 +419,29 @@ func Test_doRestore_nonLayoutDirectory(t *testing.T) {
 	}
 }
 
+func Test_doRestore_emptyLayoutDirectory(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		input := newRestoreTestLayout(t)
+		opts := &restoreOptions{input: input, target: "localhost:5000/example", dryRun: dryRun}
+		recorder := &displaytest.CallRecorder{}
+		statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
+		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
+		newTarget, stores := newRestoreTestTargets()
+
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !strings.Contains(oerr.Error(), "no tags found") {
+			t.Fatalf("dryRun=%v: doRestore() error = %v, want a no tags found error", dryRun, err)
+		}
+		if !strings.Contains(oerr.Recommendation, "oras repo tags --oci-layout") {
+			t.Errorf("dryRun=%v: recommendation %q does not suggest listing tags", dryRun, oerr.Recommendation)
+		}
+		if len(stores) != 0 {
+			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
+		}
+	}
+}
+
 func Test_doRestore_collision(t *testing.T) {
 	refs := []string{"docker.io/library/nginx:1.25", "mirror.gcr.io/library/nginx:1.25"}
 	for _, dryRun := range []bool{false, true} {
