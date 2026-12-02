@@ -404,6 +404,10 @@ func Test_doRestore_nonLayoutDirectory(t *testing.T) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("dryRun=%v: doRestore() error = %v, want error wrapping fs.ErrNotExist", dryRun, err)
 		}
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "oras backup") {
+			t.Errorf("dryRun=%v: doRestore() error = %v, want a recommendation to use an OCI layout from oras backup", dryRun, err)
+		}
 		if len(stores) != 0 {
 			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
 		}

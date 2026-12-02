@@ -205,7 +205,10 @@ func doRestore(
 	case fi.IsDir():
 		srcOCI, err = oci.NewFromFS(ctx, os.DirFS(opts.input))
 		if err != nil {
-			return fmt.Errorf("failed to prepare OCI store from directory %q: %w", opts.input, err)
+			return &oerrors.Error{
+				Err:            fmt.Errorf("failed to prepare OCI store from directory %q: %w", opts.input, err),
+				Recommendation: fmt.Sprintf(`Make sure %q is an OCI image layout, such as one created by "oras backup"`, opts.input),
+			}
 		}
 	default:
 		return fmt.Errorf("input path %q must be a directory or a tar archive", opts.input)
