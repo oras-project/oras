@@ -16,12 +16,10 @@ limitations under the License.
 package root
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -48,14 +46,9 @@ import (
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 	"oras.land/oras/internal/listener"
+	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/registryutil"
 )
-
-// dockerReferenceDigestAnnotation links a BuildKit attestation manifest in an
-// index to the image manifest it describes. Other attestation association
-// conventions are not inferred by platform filtering.
-// Reference: https://github.com/moby/buildkit/blob/master/docs/attestations/attestation-storage.md
-const dockerReferenceDigestAnnotation = "vnd.docker.reference.digest"
 
 type copyOptions struct {
 	option.Common
@@ -314,320 +307,31 @@ func filterManifestByPlatform(ctx context.Context, src oras.ReadOnlyGraphTarget,
 		}
 	}
 
-	// Find the platform-bearing manifests selected by the request first. This
-	// lets us retain associated attestations even when they use unknown/unknown
-	// or omit the platform field.
-	var availablePlatforms []string
-	availablePlatformSet := make(map[string]bool)
-	selected := make(map[int]bool, len(index.Manifests))
-	for i, manifest := range index.Manifests {
-		if manifest.Platform == nil {
-			continue
-		}
-		platform := formatPlatform(manifest.Platform)
-		if manifest.Annotations[dockerReferenceDigestAnnotation] == "" && !availablePlatformSet[platform] {
-			availablePlatforms = append(availablePlatforms, platform)
-			availablePlatformSet[platform] = true
-		}
-		if matchesAnyPlatform(manifest.Platform, opts.Platforms.Platforms) {
-			selected[i] = true
-		}
-	}
-
-	// Check if any platforms were unmatched
-	var unmatchedPlatforms []string
-	for _, platform := range opts.Platforms.Platforms {
-		platformStr := formatPlatform(platform)
-		contains := slices.ContainsFunc(index.Manifests, func(manifest ocispec.Descriptor) bool {
-			return manifest.Annotations[dockerReferenceDigestAnnotation] == "" && platformMatches(manifest.Platform, platform)
-		})
-		if !contains {
-			unmatchedPlatforms = append(unmatchedPlatforms, platformStr)
-		}
-	}
-	// Return error with details about unmatched platforms
-	if len(unmatchedPlatforms) > 0 {
+	kept, unmatched := manifestutil.FilterIndex(index, opts.Platforms.Platforms)
+	if len(unmatched) > 0 {
 		return nil, ocispec.Index{}, nil, &oerrors.Error{
-			Err:            fmt.Errorf("unmatched platforms: [%s]", strings.Join(unmatchedPlatforms, ", ")),
-			Recommendation: fmt.Sprintf("available platforms in index: [%s]", strings.Join(availablePlatforms, ", ")),
-		}
-	}
-
-	var kept []int
-	for i, manifest := range index.Manifests {
-		if keepsManifest(i, manifest, index.Manifests, selected) {
-			kept = append(kept, i)
+			Err:            fmt.Errorf("unmatched platforms: [%s]", strings.Join(unmatched, ", ")),
+			Recommendation: fmt.Sprintf("available platforms in index: [%s]", strings.Join(manifestutil.AvailablePlatforms(index), ", ")),
 		}
 	}
 	return indexContent, index, kept, nil
 }
 
-// keepsManifest reports whether the index entry at position i survives platform
-// filtering, given the positions selected by platform matching. BuildKit
-// attestations using dockerReferenceDigestAnnotation follow their subject
-// manifest. A platform-less entry is retained only when it is not another
-// reference to a manifest excluded by platform filtering. Other entries are
-// kept only when their own position was selected.
-func keepsManifest(i int, manifest ocispec.Descriptor, manifests []ocispec.Descriptor, selected map[int]bool) bool {
-	if referenceDigest := manifest.Annotations[dockerReferenceDigestAnnotation]; referenceDigest != "" {
-		for j := range manifests {
-			if selected[j] && manifests[j].Digest.String() == referenceDigest {
-				return true
-			}
-		}
-		return false
-	}
-	if manifest.Platform == nil {
-		for j, candidate := range manifests {
-			if candidate.Platform != nil && !selected[j] && candidate.Digest == manifest.Digest {
-				return false
-			}
-		}
-		return true
-	}
-	return selected[i]
-}
-
-func formatPlatform(platform *ocispec.Platform) string {
-	if platform == nil {
-		return "<unknown>"
-	}
-	result := platform.OS + "/" + platform.Architecture
-	if platform.Variant != "" {
-		result += "/" + platform.Variant
-	}
-	if platform.OSVersion != "" {
-		result += ":" + platform.OSVersion
-	}
-	return result
-}
-
 func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, root ocispec.Descriptor, originalIndexContent []byte, kept []int) error {
-	indexContent, err := filterIndexContent(originalIndexContent, kept)
+	indexContent, err := manifestutil.FilterIndexContent(originalIndexContent, kept)
 	if err != nil {
 		return fmt.Errorf("failed to filter index: %w", err)
 	}
 
-	filteredRoot := content.NewDescriptorFromBytes(root.MediaType, indexContent)
-	filteredSource := &filteredIndexSource{
-		ReadOnlyGraphTarget: src,
-		reference:           opts.From.Reference,
-		root:                filteredRoot,
-		content:             indexContent,
-	}
-	var filteredTarget oras.ReadOnlyGraphTarget = filteredSource
-	if referrerLister, ok := src.(registry.ReferrerLister); ok {
-		filteredTarget = &filteredIndexReferrerSource{
-			filteredIndexSource: filteredSource,
-			ReferrerLister:      referrerLister,
-		}
-	}
+	filteredSource := manifestutil.NewFilteredIndexSource(src)
+	filteredSource.Add(opts.From.Reference, content.NewDescriptorFromBytes(root.MediaType, indexContent), indexContent)
 	if opts.recursive {
 		referrers, err := registry.Referrers(ctx, src, root, "")
 		if err != nil || len(referrers) > 0 {
 			logger.Warn("referrers of the source index are not copied because selecting a subset of platforms produces a new index digest")
 		}
 	}
-	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredTarget, dst, opts, false)
-}
-
-// filterIndexContent rewrites only the manifests array, preserving source key
-// order and the raw JSON for all retained descriptors and other index fields.
-func filterIndexContent(indexContent []byte, kept []int) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(indexContent))
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	if token != json.Delim('{') {
-		return nil, errors.New("index is not a JSON object")
-	}
-	var buffer bytes.Buffer
-	buffer.WriteByte('{')
-	var foundManifests bool
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return nil, errors.New("index contains a non-string key")
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		if key == "manifests" {
-			if foundManifests {
-				return nil, errors.New("index contains multiple manifests arrays")
-			}
-			foundManifests = true
-			value, err = filterManifestArray(value, kept)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if buffer.Len() > 1 {
-			buffer.WriteByte(',')
-		}
-		encodedKey, err := json.Marshal(key)
-		if err != nil {
-			return nil, err
-		}
-		buffer.Write(encodedKey)
-		buffer.WriteByte(':')
-		buffer.Write(value)
-	}
-	if !foundManifests {
-		return nil, errors.New("index does not contain a manifests array")
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return nil, errors.New("index contains trailing JSON values")
-		}
-		return nil, err
-	}
-	buffer.WriteByte('}')
-	return buffer.Bytes(), nil
-}
-
-func filterManifestArray(manifestContent json.RawMessage, kept []int) (json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(manifestContent))
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	if token != json.Delim('[') {
-		return nil, errors.New("index manifests is not an array")
-	}
-	keep := make(map[int]bool, len(kept))
-	for _, i := range kept {
-		keep[i] = true
-	}
-	filtered := make([]json.RawMessage, 0, len(kept))
-	for i := 0; decoder.More(); i++ {
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return nil, err
-		}
-		var manifest ocispec.Descriptor
-		if err := json.Unmarshal(raw, &manifest); err != nil {
-			return nil, err
-		}
-		if keep[i] {
-			filtered = append(filtered, raw)
-		}
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return nil, errors.New("index manifests contains trailing JSON values")
-		}
-		return nil, err
-	}
-	var buffer bytes.Buffer
-	buffer.WriteByte('[')
-	for i, raw := range filtered {
-		if i > 0 {
-			buffer.WriteByte(',')
-		}
-		buffer.Write(raw)
-	}
-	buffer.WriteByte(']')
-	return buffer.Bytes(), nil
-}
-
-// filteredIndexSource presents a filtered index at the original source
-// reference while delegating all other content and predecessor lookups to the
-// source target. This lets the normal copy machinery handle manifests, blobs,
-// referrers, force traversal, status reporting, and tagging consistently.
-type filteredIndexSource struct {
-	oras.ReadOnlyGraphTarget
-	reference string
-	root      ocispec.Descriptor
-	content   []byte
-}
-
-func (s *filteredIndexSource) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
-	if reference == s.reference {
-		return s.root, nil
-	}
-	return s.ReadOnlyGraphTarget.Resolve(ctx, reference)
-}
-
-func (s *filteredIndexSource) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
-	if content.Equal(target, s.root) {
-		return io.NopCloser(bytes.NewReader(s.content)), nil
-	}
-	return s.ReadOnlyGraphTarget.Fetch(ctx, target)
-}
-
-func (s *filteredIndexSource) Exists(ctx context.Context, target ocispec.Descriptor) (bool, error) {
-	if content.Equal(target, s.root) {
-		return true, nil
-	}
-	return s.ReadOnlyGraphTarget.Exists(ctx, target)
-}
-
-func (s *filteredIndexSource) Predecessors(ctx context.Context, target ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-	if content.Equal(target, s.root) {
-		// The filtered root has a new digest, so referrers of the original root
-		// cannot be attached to it without rewriting their subjects.
-		return nil, nil
-	}
-	return s.ReadOnlyGraphTarget.Predecessors(ctx, target)
-}
-
-func (s *filteredIndexSource) Unwrap() oras.ReadOnlyGraphTarget {
-	return s.ReadOnlyGraphTarget
-}
-
-type filteredIndexReferrerSource struct {
-	*filteredIndexSource
-	registry.ReferrerLister
-}
-
-func (s *filteredIndexReferrerSource) Referrers(ctx context.Context, desc ocispec.Descriptor, artifactType string, fn func([]ocispec.Descriptor) error) error {
-	if content.Equal(desc, s.root) {
-		return nil
-	}
-	return s.ReferrerLister.Referrers(ctx, desc, artifactType, fn)
-}
-
-// matchesAnyPlatform checks if a manifest platform matches any of the specified platforms
-func matchesAnyPlatform(manifestPlatform *ocispec.Platform, platforms []*ocispec.Platform) bool {
-	return slices.ContainsFunc(platforms, func(platform *ocispec.Platform) bool {
-		return platformMatches(manifestPlatform, platform)
-	})
-}
-
-// platformMatches checks if two platforms match
-func platformMatches(manifestPlatform, targetPlatform *ocispec.Platform) bool {
-	if manifestPlatform == nil || targetPlatform == nil {
-		return false
-	}
-	if manifestPlatform.OS != targetPlatform.OS || manifestPlatform.Architecture != targetPlatform.Architecture {
-		return false
-	}
-
-	// An omitted variant or OS version is a wildcard. When supplied, the
-	// requested value must match the descriptor exactly.
-	if targetPlatform.Variant != "" && manifestPlatform.Variant != targetPlatform.Variant {
-		return false
-	}
-	if targetPlatform.OSVersion != "" && manifestPlatform.OSVersion != targetPlatform.OSVersion {
-		return false
-	}
-
-	return true
+	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource.Target(), dst, opts, false)
 }
 
 func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, err error) {

@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ import (
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/internal/manifestutil"
 )
 
 func TestParseArtifactReferences(t *testing.T) {
@@ -749,15 +751,282 @@ func Test_selectPlatformRoots_replaced(t *testing.T) {
 	}
 }
 
-func Test_backupCmd_multiplePlatforms(t *testing.T) {
-	cmd := backupCmd()
-	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{"--output", t.TempDir(), "--platform", "linux/amd64,linux/arm64", "localhost:5000/repo:v1"})
-	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "multiple platforms are not supported yet") {
-		t.Fatalf("Execute() error = %v, want multiple platforms are not supported yet", err)
+// newBackupMultiPlatformSource adds "v6" to newBackupPlatformSource: an index of amd64, arm64
+// and s390x images, a child without a platform and attestations of the amd64 and s390x images.
+func newBackupMultiPlatformSource(t *testing.T) (src *oci.Store, v6 ocispec.Index) {
+	t.Helper()
+	ctx := context.Background()
+	src, amd64, arm64 := newBackupPlatformSource(t)
+	pack := func(artifactType string) ocispec.Descriptor {
+		desc, err := oras.PackManifest(ctx, src, oras.PackManifestVersion1_1, artifactType, oras.PackManifestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return desc
 	}
+	s390x := pack("application/example.s390x")
+	s390x.Platform = &ocispec.Platform{OS: "linux", Architecture: "s390x"}
+	attest := func(artifactType string, subject ocispec.Descriptor) ocispec.Descriptor {
+		desc := pack(artifactType)
+		desc.Platform = &ocispec.Platform{OS: "unknown", Architecture: "unknown"}
+		desc.Annotations = map[string]string{
+			manifestutil.DockerReferenceDigestAnnotation: subject.Digest.String(),
+			"vnd.docker.reference.type":                  attestationManifestType,
+		}
+		return desc
+	}
+	v6 = ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: []ocispec.Descriptor{
+			amd64,
+			arm64,
+			s390x,
+			pack("application/example.noplatform"),
+			attest("application/example.amd64.attestation", amd64),
+			attest("application/example.s390x.attestation", s390x),
+		},
+	}
+	// Indented, so an index rewritten with every child kept would get a new digest.
+	indexBytes, err := json.MarshalIndent(v6, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := oras.PushBytes(ctx, src, ocispec.MediaTypeImageIndex, indexBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Tag(ctx, desc, "v6"); err != nil {
+		t.Fatal(err)
+	}
+	return src, v6
+}
+
+func Test_doBackup_multiplePlatforms(t *testing.T) {
+	ctx := context.Background()
+	amd64Platform := &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	arm64Platform := &ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	s390xPlatform := &ocispec.Platform{OS: "linux", Architecture: "s390x"}
+	ppc64lePlatform := &ocispec.Platform{OS: "linux", Architecture: "ppc64le"}
+	riscv64Platform := &ocispec.Platform{OS: "linux", Architecture: "riscv64"}
+
+	run := func(t *testing.T, src oras.GraphTarget, opts *backupOptions, logger logrus.FieldLogger) (*oci.Store, error) {
+		t.Helper()
+		dstRoot := t.TempDir()
+		dst, err := oci.New(dstRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.output = dstRoot
+		opts.outputFormat = outputFormatDir
+		opts.sources[0].repository = "example"
+		recorder := &displaytest.CallRecorder{}
+		err = doBackup(ctx, opts, logger, backupTestSources(src), dst, dstRoot, time.Now(),
+			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+			&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+		return dst, err
+	}
+	platformsOpts := func(platforms []*ocispec.Platform, tags ...string) *backupOptions {
+		opts := &backupOptions{sources: []backupSource{{tags: tags}}}
+		opts.Platforms.Platforms = platforms
+		return opts
+	}
+	resolve := func(t *testing.T, target oras.ReadOnlyTarget, ref string) ocispec.Descriptor {
+		t.Helper()
+		desc, err := target.Resolve(ctx, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return desc
+	}
+	// backedUpIndex backs up v6 with platforms and returns the stored index and the store.
+	backedUpIndex := func(t *testing.T, platforms ...*ocispec.Platform) (ocispec.Index, ocispec.Index, *oci.Store) {
+		t.Helper()
+		src, v6 := newBackupMultiPlatformSource(t)
+		dst, err := run(t, src, platformsOpts(platforms, "v6"), logrus.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := resolve(t, dst, "example:v6")
+		if root.Digest == resolve(t, src, "v6").Digest {
+			t.Fatal("example:v6 kept the original index digest, want a filtered index")
+		}
+		var got ocispec.Index
+		if err := fetchJSON(ctx, dst, root, &got); err != nil {
+			t.Fatal(err)
+		}
+		return v6, got, dst
+	}
+	digests := func(manifests []ocispec.Descriptor) []digest.Digest {
+		var ds []digest.Digest
+		for _, m := range manifests {
+			ds = append(ds, m.Digest)
+		}
+		return ds
+	}
+
+	t.Run("filtered index is written", func(t *testing.T) {
+		v6, got, dst := backedUpIndex(t, amd64Platform, arm64Platform)
+		want := []ocispec.Descriptor{v6.Manifests[0], v6.Manifests[1], v6.Manifests[3], v6.Manifests[4]}
+		if !reflect.DeepEqual(digests(got.Manifests), digests(want)) {
+			t.Errorf("filtered index manifests = %v, want %v", digests(got.Manifests), digests(want))
+		}
+		if ok, _ := dst.Exists(ctx, v6.Manifests[2]); ok {
+			t.Error("the s390x manifest was backed up, want only the selected platforms")
+		}
+	})
+
+	t.Run("children without a platform are kept", func(t *testing.T) {
+		v6, got, dst := backedUpIndex(t, amd64Platform, s390xPlatform)
+		if !slices.ContainsFunc(got.Manifests, func(m ocispec.Descriptor) bool { return m.Digest == v6.Manifests[3].Digest }) {
+			t.Errorf("filtered index manifests = %v, want the child without a platform", digests(got.Manifests))
+		}
+		if ok, _ := dst.Exists(ctx, v6.Manifests[3]); !ok {
+			t.Error("the child without a platform was not backed up")
+		}
+	})
+
+	t.Run("buildx attestations follow their subject image", func(t *testing.T) {
+		v6, got, dst := backedUpIndex(t, arm64Platform, s390xPlatform)
+		want := []ocispec.Descriptor{v6.Manifests[1], v6.Manifests[2], v6.Manifests[3], v6.Manifests[5]}
+		if !reflect.DeepEqual(digests(got.Manifests), digests(want)) {
+			t.Errorf("filtered index manifests = %v, want %v", digests(got.Manifests), digests(want))
+		}
+		if ok, _ := dst.Exists(ctx, v6.Manifests[4]); ok {
+			t.Error("the attestation of the amd64 image was backed up without its image")
+		}
+	})
+
+	t.Run("all platforms match keeps the original digest", func(t *testing.T) {
+		src, _ := newBackupMultiPlatformSource(t)
+		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform, s390xPlatform}, "v6"), logrus.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := resolve(t, dst, "example:v6").Digest, resolve(t, src, "v6").Digest; got != want {
+			t.Errorf("example:v6 digest = %v, want the original index %v", got, want)
+		}
+	})
+
+	t.Run("one matching child stores the manifest", func(t *testing.T) {
+		src, v6 := newBackupMultiPlatformSource(t)
+		logger, hook := logrustest.NewNullLogger()
+		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{arm64Platform, ppc64lePlatform}, "v1"), logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolve(t, dst, "example:v1").Digest; got != v6.Manifests[1].Digest {
+			t.Errorf("example:v1 digest = %v, want the arm64 manifest %v", got, v6.Manifests[1].Digest)
+		}
+		warned := warnings(hook)
+		if len(warned) != 1 || !strings.Contains(warned[0], `tag "v1" has no manifest for platform(s) [linux/ppc64le]`) {
+			t.Errorf("warnings = %q, want one naming the missing platform of the named tag", warned)
+		}
+	})
+
+	t.Run("listed tag is skipped and named tag fails when nothing matches", func(t *testing.T) {
+		src, _ := newBackupMultiPlatformSource(t)
+		platforms := []*ocispec.Platform{ppc64lePlatform, riscv64Platform}
+		logger, hook := logrustest.NewNullLogger()
+		dst, err := run(t, src, platformsOpts(platforms), logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range []string{"v3", "v4"} {
+			if got, want := resolve(t, dst, "example:"+tag).Digest, resolve(t, src, tag).Digest; got != want {
+				t.Errorf("example:%s digest = %v, want the unchanged root %v", tag, got, want)
+			}
+		}
+		for _, tag := range []string{"v1", "v2", "v5", "v6"} {
+			if _, err := dst.Resolve(ctx, "example:"+tag); !errors.Is(err, errdef.ErrNotFound) {
+				t.Errorf("Resolve(example:%s) error = %v, want %v", tag, err, errdef.ErrNotFound)
+			}
+		}
+		if warned := warnings(hook); len(warned) != 4 {
+			t.Errorf("warnings = %q, want one for each skipped tag", warned)
+		}
+
+		for _, tag := range []string{"v1", "v5"} {
+			_, err := run(t, src, platformsOpts(platforms, tag), logrus.New())
+			if !errors.Is(err, errPlatformMismatch) {
+				t.Errorf("tag %s: doBackup() error = %v, want %v", tag, err, errPlatformMismatch)
+			}
+		}
+	})
+
+	t.Run("listed tag that partly matches is logged at debug level", func(t *testing.T) {
+		src, _ := newBackupMultiPlatformSource(t)
+		logger, hook := logrustest.NewNullLogger()
+		logger.SetLevel(logrus.DebugLevel)
+		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform}), logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// v2 has only amd64, and v5 is an image built for arm64.
+		for _, tag := range []string{"v1", "v2", "v3", "v4", "v5"} {
+			if got, want := resolve(t, dst, "example:"+tag).Digest, resolve(t, src, tag).Digest; got != want {
+				t.Errorf("example:%s digest = %v, want the unchanged root %v", tag, got, want)
+			}
+		}
+		if warned := warnings(hook); len(warned) != 0 {
+			t.Errorf("warnings = %q, want none", warned)
+		}
+		for tag, missing := range map[string]string{"v2": "linux/arm64", "v5": "linux/amd64"} {
+			want := fmt.Sprintf("tag %q has no manifest for platform(s) [%s]", tag, missing)
+			if !slices.ContainsFunc(hook.AllEntries(), func(entry *logrus.Entry) bool {
+				return entry.Level == logrus.DebugLevel && strings.Contains(entry.Message, want)
+			}) {
+				t.Errorf("no debug message for %s, want one naming %s", tag, missing)
+			}
+		}
+	})
+
+	t.Run("named image that partly matches is backed up with a warning", func(t *testing.T) {
+		src, _ := newBackupMultiPlatformSource(t)
+		logger, hook := logrustest.NewNullLogger()
+		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{arm64Platform, ppc64lePlatform}, "v5"), logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := resolve(t, dst, "example:v5").Digest, resolve(t, src, "v5").Digest; got != want {
+			t.Errorf("example:v5 digest = %v, want the unchanged image %v", got, want)
+		}
+		warned := warnings(hook)
+		if len(warned) != 1 || !strings.Contains(warned[0], `tag "v5" has no manifest for platform(s) [linux/ppc64le]`) {
+			t.Errorf("warnings = %q, want one naming the missing platform of the named image", warned)
+		}
+	})
+
+	t.Run("referrers of a filtered index are reported", func(t *testing.T) {
+		src, v6 := newBackupMultiPlatformSource(t)
+		attach := func(subject ocispec.Descriptor) ocispec.Descriptor {
+			desc, err := oras.PackManifest(ctx, src, oras.PackManifestVersion1_1, "application/example.sbom", oras.PackManifestOptions{Subject: &subject})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return desc
+		}
+		amd64Referrer := attach(v6.Manifests[0])
+		indexReferrer := attach(resolve(t, src, "v6"))
+
+		opts := platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform}, "v6")
+		opts.includeReferrers = true
+		logger, hook := logrustest.NewNullLogger()
+		dst, err := run(t, src, opts, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := dst.Exists(ctx, amd64Referrer); !ok {
+			t.Error("the referrer of the amd64 manifest was not backed up")
+		}
+		if ok, _ := dst.Exists(ctx, indexReferrer); ok {
+			t.Error("the referrer of the original index was backed up")
+		}
+		warned := warnings(hook)
+		if len(warned) != 1 || !strings.Contains(warned[0], `tag "v6": 1 referrer(s) of the multi-platform index are not backed up`) {
+			t.Errorf("warnings = %q, want one naming only the index referrer", warned)
+		}
+	})
 }
 
 func Test_backupCmd_failedBackupToTar(t *testing.T) {

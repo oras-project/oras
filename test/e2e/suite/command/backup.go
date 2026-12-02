@@ -519,6 +519,25 @@ var _ = Describe("ORAS users:", func() {
 			Expect(string(restored)).To(Equal(ma.LinuxAMD64Manifest))
 		})
 
+		It("should back up and restore two platforms as a filtered index", func() {
+			backupDir := filepath.Join(GinkgoT().TempDir(), "backup-platforms-round-trip")
+			srcRef := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
+			ORAS("backup", "--output", backupDir, "--platform", "linux/amd64,linux/arm64", srcRef).
+				MatchKeyWords("Successfully backed up 1 tag(s)").
+				Exec()
+			verifyBackupDirectoryStructure(backupDir)
+
+			testRepo := backupTestRepo("restore-platforms")
+			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, fmt.Sprintf("%s/%s", ZOTHost, testRepo)).Exec()
+
+			restored := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo+"/"+ArtifactRepo, ma.Tag)).Exec().Out.Contents()
+			var index ocispec.Index
+			Expect(json.Unmarshal(restored, &index)).ShouldNot(HaveOccurred())
+			Expect(index.Manifests).To(HaveLen(2))
+			Expect(index.Manifests[0].Digest).To(Equal(ma.LinuxAMD64.Digest))
+			Expect(index.Manifests[1].Digest).To(Equal(ma.LinuxARM64.Digest))
+		})
+
 		It("should warn when restore replaces a multi-arch tag with a platform manifest", func() {
 			backupDir := filepath.Join(GinkgoT().TempDir(), "backup-platform-warning")
 			srcRef := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
