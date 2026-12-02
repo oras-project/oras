@@ -38,8 +38,8 @@ func debugSlogLogger(logger logrus.FieldLogger) *slog.Logger {
 
 const redactedResponseBody = "   Response body redacted (potential credentials)"
 
-// credentialJSONKeys are object keys the CLI refuses to print. This includes
-// the keys internal/trace scanned and the extra keys oras-go scans.
+// credentialJSONKeys are object keys the CLI refuses to print. The list
+// matches the keys oras-go scans, plus identity_token.
 var credentialJSONKeys = []string{
 	"token",
 	"access_token",
