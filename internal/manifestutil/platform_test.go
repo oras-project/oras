@@ -17,6 +17,7 @@ package manifestutil
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,5 +176,51 @@ func Test_filterManifestArray_errors(t *testing.T) {
 				t.Fatal("filterManifestArray() error = nil, want an error")
 			}
 		})
+	}
+}
+
+func TestFilterIndex(t *testing.T) {
+	amd64 := ocispec.Descriptor{Digest: digest.FromString("amd64"), Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"}}
+	arm64 := ocispec.Descriptor{Digest: digest.FromString("arm64"), Platform: &ocispec.Platform{OS: "linux", Architecture: "arm64"}}
+	noPlatform := ocispec.Descriptor{Digest: digest.FromString("sbom")}
+	attestation := ocispec.Descriptor{
+		Digest:      digest.FromString("attestation"),
+		Platform:    &ocispec.Platform{OS: "unknown", Architecture: "unknown"},
+		Annotations: map[string]string{DockerReferenceDigestAnnotation: amd64.Digest.String()},
+	}
+	index := ocispec.Index{Manifests: []ocispec.Descriptor{amd64, arm64, noPlatform, attestation}}
+	tests := []struct {
+		name          string
+		platforms     []*ocispec.Platform
+		wantKept      []int
+		wantUnmatched []string
+	}{
+		{name: "every platform matches", platforms: []*ocispec.Platform{amd64.Platform, arm64.Platform}, wantKept: []int{0, 1, 2, 3}},
+		{name: "unmatched platforms are returned with the kept entries", platforms: []*ocispec.Platform{arm64.Platform, {OS: "linux", Architecture: "s390x"}}, wantKept: []int{1, 2}, wantUnmatched: []string{"linux/s390x"}},
+		{name: "attestation follows its subject", platforms: []*ocispec.Platform{amd64.Platform}, wantKept: []int{0, 2, 3}},
+		{name: "attestation platform is not an image platform", platforms: []*ocispec.Platform{attestation.Platform}, wantKept: []int{2}, wantUnmatched: []string{"unknown/unknown"}},
+		{name: "nothing matches", platforms: []*ocispec.Platform{{OS: "windows", Architecture: "amd64"}}, wantKept: []int{2}, wantUnmatched: []string{"windows/amd64"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kept, unmatched := FilterIndex(index, tt.platforms)
+			if !slices.Equal(kept, tt.wantKept) || !slices.Equal(unmatched, tt.wantUnmatched) {
+				t.Fatalf("FilterIndex() = %v, %q, want %v, %q", kept, unmatched, tt.wantKept, tt.wantUnmatched)
+			}
+		})
+	}
+}
+
+func TestAvailablePlatforms(t *testing.T) {
+	amd64 := &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	index := ocispec.Index{Manifests: []ocispec.Descriptor{
+		{Platform: amd64},
+		{Platform: &ocispec.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}},
+		{Platform: amd64},
+		{},
+		{Platform: &ocispec.Platform{OS: "unknown", Architecture: "unknown"}, Annotations: map[string]string{DockerReferenceDigestAnnotation: "sha256:abc"}},
+	}}
+	if got, want := AvailablePlatforms(index), []string{"linux/amd64", "linux/arm/v7"}; !slices.Equal(got, want) {
+		t.Fatalf("AvailablePlatforms() = %q, want %q", got, want)
 	}
 }
