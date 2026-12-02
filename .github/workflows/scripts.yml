@@ -19,14 +19,18 @@ on:
       - main
     paths:
       - 'scripts/**'
+      - '.github/workflows/release-github.yml'
       - '.github/workflows/release-pr.yml'
+      - '.github/workflows/release-tag.yml'
       - '.github/workflows/scripts.yml'
   pull_request:
     branches:
       - main
     paths:
       - 'scripts/**'
+      - '.github/workflows/release-github.yml'
       - '.github/workflows/release-pr.yml'
+      - '.github/workflows/release-tag.yml'
       - '.github/workflows/scripts.yml'
 
 permissions:
@@ -42,6 +46,8 @@ jobs:
           persist-credentials: false
       - name: Run shellcheck
         # -x follows the "source" of version-file.sh from the repository root.
-        run: shellcheck -x scripts/release-pr.sh scripts/release-pr_test.sh scripts/version-file.sh
+        run: shellcheck -x scripts/release-pr.sh scripts/release-pr_test.sh scripts/version-file.sh scripts/release-verify.sh scripts/release-verify_test.sh
       - name: Test release-pr.sh
         run: scripts/release-pr_test.sh
+      - name: Test release-verify.sh
+        run: scripts/release-verify_test.sh
