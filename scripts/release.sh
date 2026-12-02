@@ -18,6 +18,9 @@ set -euo pipefail
 # Usage: scripts/release.sh <phase> <version> [args...]
 # Phases: prep, tag, validate, publish
 
+# shellcheck source=scripts/version-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/version-file.sh"
+
 REPO="oras-project/oras"
 VERSION_FILE="internal/version/version.go"
 # Resolved lazily by detect_remote() once we're inside the repo. Do not assume
@@ -231,9 +234,7 @@ do_prep() {
     if [ "$DRY_RUN" = true ]; then
         info "[DRY-RUN] Would set Version to ${version} and clear BuildMetadata in ${VERSION_FILE}"
     else
-        sed -i.bak -E "s/Version = \"[^\"]+\"/Version = \"${version}\"/" "$VERSION_FILE"
-        sed -i.bak -E "s/BuildMetadata = \"[^\"]*\"/BuildMetadata = \"\"/" "$VERSION_FILE"
-        rm -f "${VERSION_FILE}.bak"
+        set_release_version "$VERSION_FILE" "$version"
         success "Version set to ${version}"
 
         # Show the diff
