@@ -4,8 +4,8 @@ Owners:
   - Andrew Block (@sabre1041)
   - Sajay Antony (@sajayantony)
   - Shiwei Zhang (@shizhMSFT)
-  - Terry Howe (@TerryHowe)
   - Tanvir Ahmed Tian (@TanvirTian)
+  - Terry Howe (@TerryHowe)
 
 Emeritus:
   - Avi Deitcher (@deitch)
