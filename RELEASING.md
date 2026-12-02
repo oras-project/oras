@@ -79,25 +79,45 @@ The rolling tags are recalculated from all tags in the repository each time the 
 
 ### 3. Validate the release
 
-Run `validate` right after tagging; it waits up to 30 minutes for the tag-triggered workflows to finish:
+The tag starts [`release-github`](.github/workflows/release-github.yml). Its `build` job runs GoReleaser, which signs the artifacts and uploads them to a draft GitHub Release. It then attests the archives and the checksums file, and uploads the same files as the `release-files` workflow artifact.
 
-```sh
-scripts/release.sh validate VERSION
-```
+The `validate` job checks that copy with [`scripts/release-verify.sh`](scripts/release-verify.sh). It has read-only permissions and:
 
-The script downloads release artifacts, checks their SHA-256 checksums, verifies the build provenance attestations of every archive and the checksums file, and verifies the binary version and available commit information. It fails if any of these has no valid attestation. A tag on a maintenance branch must include the attestation step in `release-github.yml`, or `validate` fails.
+- Checks that the tag is `vX.Y.Z` or `vX.Y.Z-<pre-release>`.
+- For a stable release, runs the maintainer approval check from `release-tag` again, so a tag pushed by hand needs the votes too. A tag without a merged `release: vVERSION` pull request fails here. Pre-releases are not checked.
+- Waits for the tag's own `release-ghcr` run to pass. The `main` run builds the same commit and does not count.
+- Checks every file in the checksums file, the `.asc` signature of every archive and of the checksums file against the ORAS project release key from [`KEYS`](KEYS), and that the linux/amd64 binary reports exactly `Version: VERSION` and `Git commit:` the tagged commit.
+- Verifies the build provenance attestations of every archive and the checksums file, made by `release-github.yml` for `refs/tags/vVERSION` on a GitHub-hosted runner.
+- Records the SHA-256 of every validated file for `publish`.
 
-Review the release notes and verify that the GitHub Release is associated with the intended `vVERSION` tag and commit, not a GoReleaser placeholder tag such as `untagged-<hash>`.
+Every check fails when it finds nothing to check.
 
 ### 4. Publish the release
 
-After validation succeeds, run:
+The `publish` job runs in the `publish` Environment, so it waits for one maintainer to approve the deployment. The vote on the release pull request is the real gate, and this approval is the final go or no-go. Review the draft release notes before approving. After approval, the job:
+
+- Finds the one draft release for `vVERSION` by ID. It fails if there is none or more than one, for example when a re-run of `build` left a second draft.
+- Checks that the draft's assets are exactly the validated files, by name and SHA-256 digest.
+- Adds the Verification section to the release notes unless they already have one.
+- Publishes the release. A pre-release is marked as a pre-release. A stable release becomes the latest release only if it sorts at or above the current latest release, so a backport to an older series does not.
+- Checks that `vVERSION` resolves to the published release, then starts [`release-snap`](.github/workflows/release-snap.yml) for the tag (with `isStable=false` for pre-releases).
+
+The `publish` Environment has the maintainers as required reviewers, a deployment rule for `v*` tags, and no secrets. Prevent self-review is off.
+
+A failed job can be re-run. A re-run of `publish` after the release went out only starts the Snap workflow again.
+
+#### Manual fallback
+
+If `validate` or `publish` keeps failing, or an emergency release does not have the votes, validate and publish by hand. `validate` waits up to 30 minutes for the tag-triggered workflows to finish:
 
 ```sh
+scripts/release.sh validate VERSION
 scripts/release.sh publish VERSION
 ```
 
-The script verifies artifact signatures against the ORAS project release key, adds verification information to the release notes (the GPG instructions and the `gh attestation verify` steps), publishes the GitHub Release, and triggers the Snap publishing workflow (with `isStable=false` for pre-releases).
+`validate` downloads the release artifacts, checks their SHA-256 checksums, verifies the build provenance attestations of every archive and the checksums file, and verifies the binary version and available commit information. A tag on a maintenance branch must include the attestation step in `release-github.yml`, or `validate` fails. Review the release notes and verify that the GitHub Release is associated with the intended `vVERSION` tag and commit, not a GoReleaser placeholder tag such as `untagged-<hash>`.
+
+`publish` verifies the artifact signatures against the ORAS project release key, adds the same Verification section to the release notes, publishes the GitHub Release, and triggers the Snap publishing workflow (with `isStable=false` for pre-releases).
 
 ## Dry runs
 
@@ -108,7 +128,7 @@ scripts/release.sh --dry-run prep VERSION
 scripts/release.sh --dry-run tag VERSION COMMIT_SHA
 ```
 
-`validate` and `publish` need a real tag and the `_dist/` directory downloaded by `validate`, so they cannot be dry-run before a release.
+`validate` and `publish` need a real tag and the `_dist/` directory downloaded by `validate`, so they cannot be dry-run before a release. The same goes for the `validate` and `publish` jobs. `scripts/release-verify_test.sh` tests their checks against fixture files.
 
 ## Post-release tasks
 
@@ -148,5 +168,6 @@ The attestations are Sigstore bundles, so they can also be downloaded with `gh a
 - [`scripts/release.sh`](scripts/release.sh)
 - [`scripts/release-pr.sh`](scripts/release-pr.sh) and [`release-pr.yml`](.github/workflows/release-pr.yml)
 - [`release-tag.yml`](.github/workflows/release-tag.yml)
+- [`scripts/release-verify.sh`](scripts/release-verify.sh) and [`release-github.yml`](.github/workflows/release-github.yml)
 - [`.goreleaser.yml`](.goreleaser.yml)
 - [Release workflows](.github/workflows)
