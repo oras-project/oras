@@ -292,6 +292,23 @@ var _ = Describe("1.1 registry users:", func() {
 			Expect(viaDigest).ShouldNot(gbytes.Say(multi_arch.Tag))
 		})
 
+		It("should list out tags associated to the provided digest with --concurrency", func() {
+			// prepare
+			repo := repoWithName("filter-tag-concurrency")
+			tags := []string{foobar.Tag, "bax", "bay", "baz"}
+			refWithTags := fmt.Sprintf("%s:%s", RegistryRef(ZOTHost, repo, ""), strings.Join(tags, ","))
+			ORAS("cp", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), refWithTags).
+				WithDescription("prepare: copy and create multiple tags to " + refWithTags).
+				Exec()
+			ORAS("cp", RegistryRef(ZOTHost, ImageRepo, multi_arch.Tag), RegistryRef(ZOTHost, repo, multi_arch.Tag)).
+				WithDescription("prepare: copy tag with different digest").
+				Exec()
+			// test
+			viaDigest := ORAS("repo", "tags", "--concurrency", "2", RegistryRef(ZOTHost, repo, foobar.Digest)).
+				MatchKeyWords(tags...).
+				MatchErrKeyWords(feature.Experimental.Mark, foobar.Digest).Exec().Out
+			Expect(viaDigest).ShouldNot(gbytes.Say(multi_arch.Tag))
+		})
 	})
 
 	When("running `repo tags` with JSON format", func() {

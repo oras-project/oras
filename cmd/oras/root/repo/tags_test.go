@@ -20,12 +20,20 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"oras.land/oras/cmd/oras/internal/display"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 func newTagsTestLayout(t *testing.T) *oci.Store {
@@ -212,5 +220,407 @@ func Test_showTags_ociLayoutPathWithMissingDigest(t *testing.T) {
 		if _, err := runShowTags(t, "--oci-layout-path", root, ref); !errors.Is(err, errdef.ErrNotFound) {
 			t.Errorf("repo tags %s error = %v, want %v", ref, err, errdef.ErrNotFound)
 		}
+	}
+}
+
+type fakeTagFinder struct {
+	option.ReadOnlyGraphTagFinderTarget
+	pages   [][]string
+	resolve func(ctx context.Context, reference string) (ocispec.Descriptor, error)
+}
+
+func (f *fakeTagFinder) Tags(_ context.Context, _ string, fn func(tags []string) error) error {
+	for _, page := range f.pages {
+		if err := fn(page); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *fakeTagFinder) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
+	return f.resolve(ctx, reference)
+}
+
+type capturingTagsHandler struct {
+	tags     []string
+	rendered bool
+}
+
+func (h *capturingTagsHandler) OnTagListed(tag string) error {
+	h.tags = append(h.tags, tag)
+	return nil
+}
+
+func (h *capturingTagsHandler) Render() error {
+	h.rendered = true
+	return nil
+}
+
+var _ metadata.RepoTagsHandler = (*capturingTagsHandler)(nil)
+
+func updateAtomicMax(dst *atomic.Int32, val int32) {
+	for {
+		cur := dst.Load()
+		if val <= cur {
+			return
+		}
+		if dst.CompareAndSwap(cur, val) {
+			return
+		}
+	}
+}
+
+func Test_showTagsCmd_concurrencyFlag(t *testing.T) {
+	cmd := showTagsCmd()
+	f := cmd.Flags().Lookup("concurrency")
+	if f == nil {
+		t.Fatal("expected --concurrency flag to be registered")
+	}
+	if f.DefValue != "8" {
+		t.Fatalf("--concurrency default = %q, want %q", f.DefValue, "8")
+	}
+	if !strings.Contains(f.Usage, "tag or digest") {
+		t.Fatalf("--concurrency usage = %q, want note about tag or digest", f.Usage)
+	}
+
+	for _, val := range []string{"0", "-1"} {
+		_, err := runShowTags(t, "--concurrency", val, "localhost:5000/hello:v1")
+		if err == nil || err.Error() != "concurrency value should be at least 1" {
+			t.Fatalf("--concurrency %s: got %v, want concurrency validation error", val, err)
+		}
+	}
+}
+
+func Test_doShowTags_concurrentPreservesOrder(t *testing.T) {
+	matchDigest := digest.FromString("match")
+	otherDigest := digest.FromString("other")
+
+	formats := []struct {
+		name    string
+		format  option.Format
+		wantOut string
+	}{
+		{
+			name:    "text",
+			format:  option.Format{Type: option.FormatTypeText.Name},
+			wantOut: "t1\nt3\nt4\nt5\nt6\n",
+		},
+		{
+			name:    "json",
+			format:  option.Format{Type: option.FormatTypeJSON.Name},
+			wantOut: "{\n  \"tags\": [\n    \"t1\",\n    \"t3\",\n    \"t4\",\n    \"t5\",\n    \"t6\"\n  ]\n}\n",
+		},
+		{
+			name: "go-template",
+			format: option.Format{
+				Type:     option.FormatTypeGoTemplate.Name,
+				Template: "{{range .tags}}{{.}},{{end}}",
+			},
+			wantOut: "t1,t3,t4,t5,t6,",
+		},
+	}
+
+	for _, tt := range formats {
+		t.Run(tt.name, func(t *testing.T) {
+			t4Done := make(chan struct{})
+			finder := &fakeTagFinder{
+				pages: [][]string{
+					{"t1", "t2", "t3", "t4"},
+					{"t5", "t6"},
+				},
+				resolve: func(ctx context.Context, ref string) (ocispec.Descriptor, error) {
+					switch ref {
+					case "t1", "t3":
+						// Force earlier tags to finish after t4.
+						select {
+						case <-t4Done:
+						case <-ctx.Done():
+							return ocispec.Descriptor{}, ctx.Err()
+						}
+						return ocispec.Descriptor{Digest: matchDigest}, nil
+					case "t2":
+						return ocispec.Descriptor{Digest: otherDigest}, nil
+					case "t4":
+						close(t4Done)
+						return ocispec.Descriptor{Digest: matchDigest}, nil
+					default:
+						return ocispec.Descriptor{Digest: matchDigest}, nil
+					}
+				},
+			}
+
+			var out bytes.Buffer
+			handler, err := display.NewRepoTagsHandler(output.NewPrinter(&out, &bytes.Buffer{}), tt.format)
+			if err != nil {
+				t.Fatalf("NewRepoTagsHandler() error = %v", err)
+			}
+			opts := &showTagsOptions{
+				Concurrency: option.Concurrency{Concurrency: 4},
+			}
+			if err := doShowTags(t.Context(), finder, opts, "", matchDigest.String(), handler); err != nil {
+				t.Fatalf("doShowTags() error = %v", err)
+			}
+			if got := out.String(); got != tt.wantOut {
+				t.Fatalf("output = %q, want %q", got, tt.wantOut)
+			}
+		})
+	}
+}
+
+func Test_doShowTags_concurrentLimitsInFlight(t *testing.T) {
+	matchDigest := digest.FromString("match")
+	const limit = 2
+
+	var inFlight, maxInFlight, reached atomic.Int32
+	release := make(chan struct{})
+
+	tags := []string{"t1", "t2", "t3", "t4", "t5", "t6"}
+	finder := &fakeTagFinder{
+		pages: [][]string{tags},
+		resolve: func(ctx context.Context, _ string) (ocispec.Descriptor, error) {
+			cur := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			updateAtomicMax(&maxInFlight, cur)
+
+			if reached.Add(1) == limit {
+				close(release)
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ocispec.Descriptor{}, ctx.Err()
+			}
+			return ocispec.Descriptor{Digest: matchDigest}, nil
+		},
+	}
+
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{
+		Concurrency: option.Concurrency{Concurrency: limit},
+	}
+	if err := doShowTags(t.Context(), finder, opts, "", matchDigest.String(), handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if got := maxInFlight.Load(); got != limit {
+		t.Fatalf("max in-flight resolves = %d, want %d", got, limit)
+	}
+	if !reflect.DeepEqual(handler.tags, tags) {
+		t.Fatalf("tags = %v, want %v", handler.tags, tags)
+	}
+	if !handler.rendered {
+		t.Fatal("expected Render to be called")
+	}
+}
+
+func Test_doShowTags_concurrentResolveErrorSkipsRender(t *testing.T) {
+	matchDigest := digest.FromString("match")
+	wantedErr := errors.New("resolve failed")
+
+	t1Started := make(chan struct{})
+	var t1Canceled atomic.Bool
+
+	finder := &fakeTagFinder{
+		pages: [][]string{{"t1", "t2", "t3", "t4"}},
+		resolve: func(ctx context.Context, ref string) (ocispec.Descriptor, error) {
+			switch ref {
+			case "t1":
+				close(t1Started)
+				<-ctx.Done()
+				t1Canceled.Store(true)
+				return ocispec.Descriptor{}, ctx.Err()
+			case "t2":
+				select {
+				case <-t1Started:
+				case <-ctx.Done():
+					return ocispec.Descriptor{}, ctx.Err()
+				}
+				return ocispec.Descriptor{}, wantedErr
+			default:
+				return ocispec.Descriptor{Digest: matchDigest}, nil
+			}
+		},
+	}
+
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{
+		Concurrency: option.Concurrency{Concurrency: 2},
+	}
+	err := doShowTags(t.Context(), finder, opts, "", matchDigest.String(), handler)
+	if !errors.Is(err, wantedErr) {
+		t.Fatalf("doShowTags() error = %v, want %v", err, wantedErr)
+	}
+	if !t1Canceled.Load() {
+		t.Fatal("expected sibling resolve context to be canceled")
+	}
+	if handler.rendered {
+		t.Fatal("expected Render not to be called on resolve error")
+	}
+	if len(handler.tags) != 0 {
+		t.Fatalf("expected no tags emitted for failed page, got %v", handler.tags)
+	}
+}
+
+func Test_doShowTags_concurrencyOneMatchesSequential(t *testing.T) {
+	matchDigest := digest.FromString("match")
+	otherDigest := digest.FromString("other")
+	digestTag := "sha256-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+	pages := [][]string{
+		{"t1", "t2", digestTag, "t3"},
+		{"t4", "t5"},
+	}
+	runWith := func(concurrency int) ([]string, int32) {
+		t.Helper()
+		var inFlight, maxInFlight atomic.Int32
+		finder := &fakeTagFinder{
+			pages: pages,
+			resolve: func(_ context.Context, ref string) (ocispec.Descriptor, error) {
+				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				updateAtomicMax(&maxInFlight, cur)
+				if ref == "t2" || ref == "t4" {
+					return ocispec.Descriptor{Digest: otherDigest}, nil
+				}
+				return ocispec.Descriptor{Digest: matchDigest}, nil
+			},
+		}
+		handler := &capturingTagsHandler{}
+		opts := &showTagsOptions{
+			Concurrency:      option.Concurrency{Concurrency: concurrency},
+			excludeDigestTag: true,
+		}
+		if err := doShowTags(t.Context(), finder, opts, "", matchDigest.String(), handler); err != nil {
+			t.Fatalf("doShowTags(concurrency=%d) error = %v", concurrency, err)
+		}
+		if !handler.rendered {
+			t.Fatalf("doShowTags(concurrency=%d): expected Render to be called", concurrency)
+		}
+		return handler.tags, maxInFlight.Load()
+	}
+
+	gotSeq, maxSeq := runWith(1)
+	if maxSeq != 1 {
+		t.Fatalf("max in-flight with --concurrency 1 = %d, want 1", maxSeq)
+	}
+	want := []string{"t1", "t3", "t5"}
+	if !reflect.DeepEqual(gotSeq, want) {
+		t.Fatalf("tags with --concurrency 1 = %v, want %v", gotSeq, want)
+	}
+	gotConc, _ := runWith(4)
+	if !reflect.DeepEqual(gotConc, gotSeq) {
+		t.Fatalf("tags with --concurrency 4 = %v, want %v", gotConc, gotSeq)
+	}
+}
+
+func Test_doShowTags_directReferenceMatchSkipsResolveAndKeepsPosition(t *testing.T) {
+	matchDigest := digest.FromString("match")
+
+	t.Run("unprefixed reference", func(t *testing.T) {
+		t3Done := make(chan struct{})
+		finder := &fakeTagFinder{
+			pages: [][]string{{"t1", "target", "t3"}},
+			resolve: func(ctx context.Context, ref string) (ocispec.Descriptor, error) {
+				switch ref {
+				case "target":
+					t.Error("expected Resolve not to be called for direct reference match")
+				case "t1":
+					select {
+					case <-t3Done:
+					case <-ctx.Done():
+						return ocispec.Descriptor{}, ctx.Err()
+					}
+				case "t3":
+					close(t3Done)
+				}
+				return ocispec.Descriptor{Digest: matchDigest}, nil
+			},
+		}
+		handler := &capturingTagsHandler{}
+		opts := &showTagsOptions{
+			Target:      option.Target{Reference: "target"},
+			Concurrency: option.Concurrency{Concurrency: 2},
+		}
+		if err := doShowTags(t.Context(), finder, opts, "", matchDigest.String(), handler); err != nil {
+			t.Fatalf("doShowTags() error = %v", err)
+		}
+		if want := []string{"t1", "target", "t3"}; !reflect.DeepEqual(handler.tags, want) {
+			t.Fatalf("tags = %v, want %v", handler.tags, want)
+		}
+	})
+
+	t.Run("oci-layout-path prefixed reference", func(t *testing.T) {
+		finder := &fakeTagFinder{
+			pages: [][]string{{"example.com/repo:t1", "example.com/repo:target", "other.com/repo:t9", "example.com/repo:t3"}},
+			resolve: func(_ context.Context, ref string) (ocispec.Descriptor, error) {
+				if ref == "example.com/repo:target" {
+					t.Error("expected Resolve not to be called for direct prefixed reference match")
+				}
+				return ocispec.Descriptor{Digest: matchDigest}, nil
+			},
+		}
+		handler := &capturingTagsHandler{}
+		opts := &showTagsOptions{
+			Target:      option.Target{Reference: "example.com/repo:target"},
+			Concurrency: option.Concurrency{Concurrency: 2},
+		}
+		if err := doShowTags(t.Context(), finder, opts, "example.com/repo:", matchDigest.String(), handler); err != nil {
+			t.Fatalf("doShowTags() error = %v", err)
+		}
+		if want := []string{"t1", "target", "t3"}; !reflect.DeepEqual(handler.tags, want) {
+			t.Fatalf("tags = %v, want %v", handler.tags, want)
+		}
+	})
+}
+
+func Test_doShowTags_plainListingSkipsResolve(t *testing.T) {
+	finder := &fakeTagFinder{
+		pages: [][]string{{"v1", "v2"}, {"v3"}},
+		resolve: func(_ context.Context, ref string) (ocispec.Descriptor, error) {
+			t.Errorf("unexpected Resolve(%q) during plain listing", ref)
+			return ocispec.Descriptor{}, nil
+		},
+	}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{
+		Concurrency: option.Concurrency{Concurrency: 4},
+	}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"v1", "v2", "v3"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+	if !handler.rendered {
+		t.Fatal("expected Render to be called")
+	}
+}
+
+func Test_doShowTags_canceledContextBeforeResolve(t *testing.T) {
+	matchDigest := digest.FromString("match")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var resolveCalls atomic.Int32
+	finder := &fakeTagFinder{
+		pages: [][]string{{"t1", "t2"}},
+		resolve: func(_ context.Context, _ string) (ocispec.Descriptor, error) {
+			resolveCalls.Add(1)
+			return ocispec.Descriptor{Digest: matchDigest}, nil
+		},
+	}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{
+		Concurrency: option.Concurrency{Concurrency: 2},
+	}
+	err := doShowTags(ctx, finder, opts, "", matchDigest.String(), handler)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("doShowTags() error = %v, want %v", err, context.Canceled)
+	}
+	if got := resolveCalls.Load(); got != 0 {
+		t.Fatalf("Resolve called %d times, want 0", got)
+	}
+	if handler.rendered {
+		t.Fatal("expected Render not to be called when context is canceled")
 	}
 }

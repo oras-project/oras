@@ -23,6 +23,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/spf13/cobra"
+	"golang.org/x/sync/errgroup"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
 	"oras.land/oras/cmd/oras/internal/display"
@@ -36,6 +37,7 @@ type showTagsOptions struct {
 	option.Common
 	option.Target
 	option.Format
+	option.Concurrency
 
 	last             string
 	excludeDigestTag bool
@@ -69,6 +71,9 @@ Example - [Experimental] Show tags associated with a particular tagged resource:
 Example - [Experimental] Show tags associated with a digest:
   oras repo tags localhost:5000/hello@sha256:c551125a624189cece9135981621f3f3144564ddabe14b523507bf74c2281d9b
 
+Example - [Experimental] Show tags associated with a digest with concurrency level tuned:
+  oras repo tags --concurrency 6 localhost:5000/hello@sha256:c551125a624189cece9135981621f3f3144564ddabe14b523507bf74c2281d9b
+
 Example - [Experimental] Show tags of the target repository in JSON format:
   oras repo tags localhost:5000/hello --format json
 
@@ -93,6 +98,7 @@ Example - [Experimental] Show tags of a specific repository in OCI layout:
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
+	cmd.Flags().Lookup("concurrency").Usage = "concurrency level, only takes effect when a tag or digest is given"
 	return oerrors.Command(cmd, &opts.Target)
 }
 
@@ -158,42 +164,89 @@ func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget,
 		last = targetPrefix + last
 	}
 	err := finder.Tags(ctx, last, func(tags []string) error {
-		for _, tag := range tags {
-			// if --oci-layout-path is used with a repository path, filter the
-			// tags under the repository.
-			fullTag := tag
+		if targetDigest == "" {
+			for _, tag := range tags {
+				if targetPrefix != "" {
+					var ok bool
+					tag, ok = strings.CutPrefix(tag, targetPrefix)
+					if !ok {
+						continue
+					}
+				}
+				if opts.excludeDigestTag && isDigestTag(tag) {
+					continue
+				}
+				if err := handler.OnTagListed(tag); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+
+		type tagCandidate struct {
+			tag     string
+			fullTag string
+			matched bool
+		}
+		candidates := make([]tagCandidate, 0, len(tags))
+		for _, fullTag := range tags {
+			tag := fullTag
 			if targetPrefix != "" {
-				scopedTag, ok := strings.CutPrefix(tag, targetPrefix)
+				scopedTag, ok := strings.CutPrefix(fullTag, targetPrefix)
 				if !ok {
 					continue
 				}
 				tag = scopedTag
 			}
-
-			// if --exclude-digest-tags is used, skip digest-like tags
 			if opts.excludeDigestTag && isDigestTag(tag) {
 				continue
 			}
+			candidates = append(candidates, tagCandidate{
+				tag:     tag,
+				fullTag: fullTag,
+				matched: fullTag == opts.Reference,
+			})
+		}
 
-			// if a tag or digest is given, show the associated tags
-			if targetDigest != "" {
-				if tag == opts.Reference {
-					if err := handler.OnTagListed(tag); err != nil {
-						return err
-					}
-					continue
+		g, groupCtx := errgroup.WithContext(ctx)
+		concurrency := opts.Concurrency.Concurrency
+		if concurrency <= 0 {
+			concurrency = 1
+		}
+		g.SetLimit(concurrency)
+		var canceled bool
+		for i := range candidates {
+			if candidates[i].matched {
+				continue
+			}
+			if groupCtx.Err() != nil {
+				canceled = true
+				break
+			}
+			g.Go(func() error {
+				if err := groupCtx.Err(); err != nil {
+					return err
 				}
-				desc, err := finder.Resolve(ctx, fullTag)
+				desc, err := finder.Resolve(groupCtx, candidates[i].fullTag)
 				if err != nil {
 					return err
 				}
-				if desc.Digest.String() != targetDigest {
-					continue
-				}
-			}
+				candidates[i].matched = desc.Digest.String() == targetDigest
+				return nil
+			})
+		}
+		if err := g.Wait(); err != nil {
+			return err
+		}
+		if canceled {
+			return ctx.Err()
+		}
 
-			// show the tags in the repository
-			if err := handler.OnTagListed(tag); err != nil {
+		for _, c := range candidates {
+			if !c.matched {
+				continue
+			}
+			if err := handler.OnTagListed(c.tag); err != nil {
 				return err
 			}
 		}
