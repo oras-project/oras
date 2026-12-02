@@ -2145,34 +2145,40 @@ func Test_copyCmd_reportsRecursiveManifests(t *testing.T) {
 	}
 
 	destinationPath := filepath.Join(t.TempDir(), "destination")
-	for _, wantCopied := range []int{3, 0} {
+	for _, test := range []struct {
+		verbose          bool
+		copied, existing int
+	}{
+		{verbose: true, copied: 3},
+		{existing: 1}, // The cached graph is skipped after the first existing manifest.
+	} {
 		var output bytes.Buffer
 		cmd := copyCmd()
 		cmd.SetContext(ctx)
 		cmd.SetOut(&output)
 		cmd.SetErr(io.Discard)
 		cmd.SetArgs([]string{
-			"--from-oci-layout", "--to-oci-layout", "--include-referrers", "--verbose=false",
+			"--from-oci-layout", "--to-oci-layout", "--include-referrers", fmt.Sprintf("--verbose=%t", test.verbose),
 			sourcePath + ":source", destinationPath + ":destination",
 		})
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("copy command failed: %v", err)
 		}
 		got := output.String()
-		if want := fmt.Sprintf("Manifests copied: %d\n", wantCopied); !strings.Contains(got, want) {
-			t.Errorf("output missing summary %q:\n%s", want, got)
-		}
-		if wantCopied == 0 {
-			continue
+		summary := fmt.Sprintf("Manifests copied: %d, already present (checked): %d\n", test.copied, test.existing)
+		summaryAt := strings.Index(got, summary)
+		copiedAt := strings.Index(got, "Copied [oci-layout]")
+		if summaryAt < 0 || copiedAt < summaryAt || !strings.HasSuffix(strings.TrimSpace(got), "Digest: "+root.Digest.String()) {
+			t.Errorf("expected %q before the copy result and final digest:\n%s", summary, got)
 		}
 		for _, manifest := range []ocispec.Descriptor{root, referrer, nested} {
-			want := "Copied  " + manifest.Digest.Encoded()[:12] + " " + manifest.MediaType
-			if !strings.Contains(got, want) {
-				t.Errorf("output missing status %q:\n%s", want, got)
+			status := "Copied  " + manifest.Digest.Encoded()[:12] + " " + manifest.MediaType
+			if test.verbose && !strings.Contains(got, status) {
+				t.Errorf("output missing status %q:\n%s", status, got)
 			}
 		}
-		if strings.Contains(got, ocispec.MediaTypeEmptyJSON) {
-			t.Errorf("output unexpectedly includes unnamed blobs:\n%s", got)
+		if !test.verbose && (strings.Contains(got, ocispec.MediaTypeEmptyJSON) || strings.Contains(got, ocispec.MediaTypeImageManifest)) {
+			t.Errorf("quiet output unexpectedly includes unnamed descriptors:\n%s", got)
 		}
 	}
 }

@@ -74,17 +74,40 @@ type copyOptions struct {
 
 type manifestCopyStatus struct {
 	status.CopyHandler
-	mu     sync.Mutex
-	copied map[digest.Digest]struct{}
+	mu        sync.Mutex
+	manifests map[digest.Digest]bool
 }
 
 func (s *manifestCopyStatus) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
+	s.recordManifest(desc, true)
+	return s.CopyHandler.PostCopy(ctx, desc)
+}
+
+func (s *manifestCopyStatus) OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error {
+	s.recordManifest(desc, false)
+	return s.CopyHandler.OnCopySkipped(ctx, desc)
+}
+
+func (s *manifestCopyStatus) recordManifest(desc ocispec.Descriptor, copied bool) {
 	if descriptor.IsManifest(desc) {
 		s.mu.Lock()
-		s.copied[desc.Digest] = struct{}{}
+		// A retry may find a manifest copied earlier in this same command.
+		s.manifests[desc.Digest] = s.manifests[desc.Digest] || copied
 		s.mu.Unlock()
 	}
-	return s.CopyHandler.PostCopy(ctx, desc)
+}
+
+func (s *manifestCopyStatus) counts() (copied, existing int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, wasCopied := range s.manifests {
+		if wasCopied {
+			copied++
+		} else {
+			existing++
+		}
+	}
+	return copied, existing
 }
 
 func copyCmd() *cobra.Command {
@@ -181,21 +204,14 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 	ctx = registryutil.WithScopeHint(ctx, dst, auth.ActionPull, auth.ActionPush)
 	statusHandler, metadataHandler := display.NewCopyHandler(opts.Printer, opts.TTY, dst)
 
-	var summary *manifestCopyStatus
 	if opts.recursive {
-		summary = &manifestCopyStatus{CopyHandler: statusHandler, copied: make(map[digest.Digest]struct{})}
-		statusHandler = summary
+		statusHandler = &manifestCopyStatus{CopyHandler: statusHandler, manifests: make(map[digest.Digest]bool)}
 	}
 
 	if len(opts.Platforms.Platforms) > 1 {
-		err = copyMultiplePlatforms(ctx, logger, statusHandler, metadataHandler, src, dst, opts)
-	} else {
-		err = copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
+		return copyMultiplePlatforms(ctx, logger, statusHandler, metadataHandler, src, dst, opts)
 	}
-	if err != nil || summary == nil {
-		return err
-	}
-	return opts.Printer.Printf("Manifests copied: %d\n", len(summary.copied))
+	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
 }
 
 func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, rootInSource bool) error {
@@ -208,6 +224,14 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 	if from, err := digest.Parse(opts.From.Reference); rootInSource && err == nil && from != desc.Digest {
 		// correct source digest
 		opts.From.RawReference = fmt.Sprintf("%s@%s", opts.From.Path, desc.Digest.String())
+	}
+
+	if summary, ok := statusHandler.(*manifestCopyStatus); ok {
+		copied, existing := summary.counts()
+		// The copy may skip an entire existing subgraph after checking its root.
+		if err := opts.Printer.Printf("Manifests copied: %d, already present (checked): %d\n", copied, existing); err != nil {
+			return err
+		}
 	}
 
 	if err := metadataHandler.OnCopied(&opts.BinaryTarget, desc); err != nil {
