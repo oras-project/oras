@@ -703,6 +703,9 @@ func TestTarget_unknownTypeErrors(t *testing.T) {
 	if _, err := opts.NewTarget(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewTarget() error = %v, want unknown target type error", err)
 	}
+	if _, err := opts.NewExistingTarget(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
+		t.Errorf("NewExistingTarget() error = %v, want unknown target type error", err)
+	}
 	if _, err := opts.NewBlobDeleter(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewBlobDeleter() error = %v, want unknown target type error", err)
 	}
@@ -727,6 +730,55 @@ func TestTarget_NewTarget_ociLayout(t *testing.T) {
 	}
 	if _, err := opts.NewManifestDeleter(Common{}, logrus.New()); err != nil {
 		t.Errorf("NewManifestDeleter() error = %v", err)
+	}
+}
+
+func TestTarget_NewExistingTarget(t *testing.T) {
+	remoteOpts := Target{
+		Remote:       Remote{plainHTTP: plainHTTPNotSpecified},
+		Type:         TargetTypeRemote,
+		RawReference: "localhost:5000/test:v1",
+		Path:         "localhost:5000/test",
+		Reference:    "v1",
+	}
+	got, err := remoteOpts.NewExistingTarget(Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewExistingTarget() error = %v", err)
+	}
+	if _, ok := got.(*remote.Repository); !ok {
+		t.Errorf("NewExistingTarget() = %T, want *remote.Repository", got)
+	}
+
+	layoutPath := t.TempDir()
+	layoutOpts := Target{Type: TargetTypeOCILayout, Path: layoutPath}
+	if _, err := layoutOpts.NewTarget(Common{}, logrus.New()); err != nil {
+		t.Fatalf("NewTarget() error = %v", err)
+	}
+	if _, err := layoutOpts.NewExistingTarget(Common{}, logrus.New()); err != nil {
+		t.Errorf("NewExistingTarget() on an existing layout error = %v", err)
+	}
+
+	missingPath := filepath.Join(t.TempDir(), "missing")
+	missingOpts := Target{Type: TargetTypeOCILayout, Path: missingPath}
+	if _, err := missingOpts.NewExistingTarget(Common{}, logrus.New()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("NewExistingTarget() error = %v, want error wrapping fs.ErrNotExist", err)
+	}
+	if _, err := os.Stat(missingPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("os.Stat(%q) error = %v, want fs.ErrNotExist", missingPath, err)
+	}
+
+	nonLayoutPath := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nonLayoutPath, "keep.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatalf("os.WriteFile() error = %v", err)
+	}
+	nonLayoutOpts := Target{Type: TargetTypeOCILayout, Path: nonLayoutPath}
+	if _, err := nonLayoutOpts.NewExistingTarget(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "not an OCI image layout") {
+		t.Errorf("NewExistingTarget() error = %v, want invalid OCI layout error", err)
+	}
+	for _, name := range []string{"oci-layout", "index.json", "blobs"} {
+		if _, err := os.Stat(filepath.Join(nonLayoutPath, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("os.Stat(%q) error = %v, want fs.ErrNotExist", name, err)
+		}
 	}
 }
 

@@ -766,8 +766,8 @@ var _ = Describe("ORAS users:", func() {
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, restoreTestRepo("restore-empty-backup"))
 			// Attempt to restore from empty backup directory
 			ORAS("restore", "--input", backupDir, dstRef).ExpectFailure().
-				MatchErrKeyWords("Error:", "no tags found").
-				MatchErrKeyWords("oras repo tags --oci-layout"). // test recommendation
+				MatchErrKeyWords("Error:", "failed to prepare OCI store from directory", "invalid OCI Image Layout").
+				MatchErrKeyWords("is an OCI image layout", "oras backup"). // test recommendation
 				Exec()
 		})
 
@@ -783,7 +783,8 @@ var _ = Describe("ORAS users:", func() {
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, restoreTestRepo("restore-invalid-backup"))
 			// Attempt to restore from invalid backup directory
 			ORAS("restore", "--input", backupDir, dstRef).ExpectFailure().
-				MatchErrKeyWords("Error:", "no tags found").
+				MatchErrKeyWords("Error:", "failed to prepare OCI store from directory", "invalid OCI Image Layout").
+				MatchErrKeyWords("is an OCI image layout", "oras backup"). // test recommendation
 				Exec()
 		})
 

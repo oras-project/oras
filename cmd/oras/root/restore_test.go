@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -49,6 +50,23 @@ func newRestoreTestTar(t *testing.T) string {
 // for each ref, stored under that ref in org.opencontainers.image.ref.name.
 func newRestoreTestTarWithRefs(t *testing.T, refs ...string) string {
 	t.Helper()
+	layoutDir := newRestoreTestLayout(t, refs...)
+	tarPath := filepath.Join(t.TempDir(), "backup.tar")
+	tarFile, err := os.Create(tarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tarFile.Close() }()
+	if err := orasio.TarDirectory(tarFile, layoutDir); err != nil {
+		t.Fatal(err)
+	}
+	return tarPath
+}
+
+// newRestoreTestLayout creates an OCI layout directory holding one manifest for
+// each ref, stored under that ref in org.opencontainers.image.ref.name.
+func newRestoreTestLayout(t *testing.T, refs ...string) string {
+	t.Helper()
 	ctx := context.Background()
 	layoutDir := t.TempDir()
 	layout, err := oci.New(layoutDir)
@@ -66,16 +84,7 @@ func newRestoreTestTarWithRefs(t *testing.T, refs ...string) string {
 			t.Fatal(err)
 		}
 	}
-	tarPath := filepath.Join(t.TempDir(), "backup.tar")
-	tarFile, err := os.Create(tarPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tarFile.Close() }()
-	if err := orasio.TarDirectory(tarFile, layoutDir); err != nil {
-		t.Fatal(err)
-	}
-	return tarPath
+	return layoutDir
 }
 
 // newRestoreTestTargets returns a function that creates an in-memory
@@ -356,6 +365,80 @@ func Test_doRestore_fullReferenceBackup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func Test_doRestore_layoutDirectory(t *testing.T) {
+	ctx := context.Background()
+	opts := &restoreOptions{input: newRestoreTestLayout(t, "v1"), target: "localhost:5000/example"}
+	recorder := &displaytest.CallRecorder{}
+	statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
+	metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
+	newTarget, stores := newRestoreTestTargets()
+
+	if err := doRestore(ctx, opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+		t.Fatal(err)
+	}
+	store, ok := stores["localhost:5000/example"]
+	if !ok {
+		t.Fatalf("nothing restored to %q", "localhost:5000/example")
+	}
+	if _, err := store.Resolve(ctx, "v1"); err != nil {
+		t.Errorf("tag %q not restored: %v", "v1", err)
+	}
+}
+
+func Test_doRestore_nonLayoutDirectory(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		input := t.TempDir()
+		if err := os.WriteFile(filepath.Join(input, "README.md"), []byte("hi"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: input, target: "localhost:5000/example", dryRun: dryRun}
+		recorder := &displaytest.CallRecorder{}
+		statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
+		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
+		newTarget, stores := newRestoreTestTargets()
+
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("dryRun=%v: doRestore() error = %v, want error wrapping fs.ErrNotExist", dryRun, err)
+		}
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "oras backup") {
+			t.Errorf("dryRun=%v: doRestore() error = %v, want a recommendation to use an OCI layout from oras backup", dryRun, err)
+		}
+		if len(stores) != 0 {
+			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
+		}
+		for _, name := range []string{"oci-layout", "index.json", "blobs"} {
+			if _, err := os.Stat(filepath.Join(input, name)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("dryRun=%v: os.Stat(%q) error = %v, want fs.ErrNotExist", dryRun, name, err)
+			}
+		}
+	}
+}
+
+func Test_doRestore_emptyLayoutDirectory(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		input := newRestoreTestLayout(t)
+		opts := &restoreOptions{input: input, target: "localhost:5000/example", dryRun: dryRun}
+		recorder := &displaytest.CallRecorder{}
+		statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
+		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
+		newTarget, stores := newRestoreTestTargets()
+
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !strings.Contains(oerr.Error(), "no tags found") {
+			t.Fatalf("dryRun=%v: doRestore() error = %v, want a no tags found error", dryRun, err)
+		}
+		if !strings.Contains(oerr.Recommendation, "oras repo tags --oci-layout") {
+			t.Errorf("dryRun=%v: recommendation %q does not suggest listing tags", dryRun, oerr.Recommendation)
+		}
+		if len(stores) != 0 {
+			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
+		}
 	}
 }
 
