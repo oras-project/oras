@@ -52,19 +52,29 @@ jobs:
           SHA: ${{ github.event.after }}
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
+          semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?'
+
           # The commit-to-PR association can lag the push by a few seconds.
           prs='[]'
-          for _ in 1 2 3 4 5; do
+          for attempt in {1..10}; do
             prs=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/pulls")
             [[ "$(jq length <<<"$prs")" -gt 0 ]] && break
-            sleep 5
+            if (( attempt < 10 )); then
+              sleep 6
+            fi
           done
-          # Squash merges end their subject with "(#N)". Commits without one, such as
-          # "Merge commit from fork" for security advisories, have no PR to find.
+          # Squash merges use "<PR title> (#N)" unless edited. Keep the lookup for
+          # every push so a release PR with an edited subject is still tagged, but
+          # only fail on a timeout when the subject looks like a release PR.
           subject=${MESSAGE%%$'\n'*}
-          if [[ "$(jq length <<<"$prs")" -eq 0 && "$subject" =~ \(#[0-9]+\)$ ]]; then
-            echo "Error: no PR associated with ${SHA} after retries; re-run this workflow."
-            exit 1
+          subject=${subject%$'\r'}
+          if [[ "$(jq length <<<"$prs")" -eq 0 ]]; then
+            if [[ "$subject" =~ ^release:\ v${semver}\ \(#[0-9]+\)$ ]]; then
+              echo "Error: no PR associated with ${SHA} after retries; re-run this workflow."
+              exit 1
+            fi
+            echo "No PR associated with ${SHA} after retries; nothing to tag."
+            exit 0
           fi
 
           pr=$(jq -c --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
@@ -81,7 +91,6 @@ jobs:
 
           number=$(jq -r .number <<<"$pr")
           title=$(jq -r .title <<<"$pr")
-          semver='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?'
           if [[ ! "$title" =~ ^release:\ v(${semver})$ ]]; then
             echo "Error: PR #${number} is labelled 'release' but its title is not 'release: vX.Y.Z'"
             echo "Title was: $title"
