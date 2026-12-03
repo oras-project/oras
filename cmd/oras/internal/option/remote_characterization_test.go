@@ -72,6 +72,14 @@ var registryClientModes = []struct {
 			useContainersConfig(t, "")
 		},
 	},
+	{
+		name: "client-builder",
+		setup: func(t *testing.T) {
+			t.Helper()
+			t.Setenv(ClientBuilderEnv, "true")
+			t.Setenv(ContainersConfigEnv, "")
+		},
+	},
 }
 
 const characterizationHeader = "X-Oras-Characterization"
@@ -394,33 +402,41 @@ func TestCharacterization_copySharesAuthCacheForSameCredential(t *testing.T) {
 }
 
 // HeaderFlags is map[string]string and buildHeader uses Header.Set, so a
-// repeated --header name keeps one value on the containers-config path. The
-// value kept is the last one parsed.
+// repeated --header name keeps one value on every ClientBuilder path. The
+// value kept is the last one parsed. oras-go is unchanged. The default client
+// still sends every value, because its header map is []string.
 func TestCharacterization_repeatedHeaderKeepsOneValue(t *testing.T) {
-	useContainersConfig(t, "")
-	var log requestLog
-	server := newBlobServer(t, false, "", &log)
-	opts := Remote{
-		headerFlags: []string{
-			characterizationHeader + ": one",
-			characterizationHeader + ": two",
-		},
-		plainHTTP: plainHTTPEnabled,
-	}
-	if err := opts.parseCustomHeaders(); err != nil {
-		t.Fatal(err)
-	}
-	fetchCharacterizationBlob(t, &opts, serverHost(t, server)+"/repo")
-
-	requests := log.all()
-	if len(requests) == 0 {
-		t.Fatal("no request reached the registry")
-	}
-	for _, r := range requests {
-		values := r.header.Values(characterizationHeader)
-		if len(values) != 1 || strings.TrimSpace(values[0]) != "two" {
-			t.Errorf("%s = %q, want one value %q: HeaderFlags keeps a single value per name", characterizationHeader, values, "two")
+	for _, mode := range registryClientModes {
+		if mode.name == "default" {
+			continue
 		}
+		t.Run(mode.name, func(t *testing.T) {
+			mode.setup(t)
+			var log requestLog
+			server := newBlobServer(t, false, "", &log)
+			opts := Remote{
+				headerFlags: []string{
+					characterizationHeader + ": one",
+					characterizationHeader + ": two",
+				},
+				plainHTTP: plainHTTPEnabled,
+			}
+			if err := opts.parseCustomHeaders(); err != nil {
+				t.Fatal(err)
+			}
+			fetchCharacterizationBlob(t, &opts, serverHost(t, server)+"/repo")
+
+			requests := log.all()
+			if len(requests) == 0 {
+				t.Fatal("no request reached the registry")
+			}
+			for _, r := range requests {
+				values := r.header.Values(characterizationHeader)
+				if len(values) != 1 || strings.TrimSpace(values[0]) != "two" {
+					t.Errorf("%s = %q, want one value %q: HeaderFlags keeps a single value per name", characterizationHeader, values, "two")
+				}
+			}
+		})
 	}
 }
 

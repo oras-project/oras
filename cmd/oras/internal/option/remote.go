@@ -633,11 +633,14 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.Fi
 	if err = repository.RejectScheme(registry); err != nil {
 		return nil, err
 	}
-	// Bind the invocation's auth cache before either path builds a client,
-	// so that clients with the same credential share it.
+	// Bind the invocation's auth cache before a path builds a client, so that
+	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
 	if containersConfigEnabled() {
 		return remo.newConfiguredRegistry(registry, common, logger)
+	}
+	if clientBuilderEnabled() {
+		return remo.newClientBuilderRegistry(registry, common, logger)
 	}
 	reg, err = remote.NewRegistry(registry)
 	if err != nil {
@@ -657,11 +660,14 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 	if err = repository.RejectScheme(reference); err != nil {
 		return nil, err
 	}
-	// Bind the invocation's auth cache before either path builds a client,
-	// so that clients with the same credential share it.
+	// Bind the invocation's auth cache before a path builds a client, so that
+	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
 	if containersConfigEnabled() {
 		return remo.newConfiguredRepository(reference, common, logger)
+	}
+	if clientBuilderEnabled() {
+		return remo.newClientBuilderRepository(reference, common, logger)
 	}
 	repo, err = remote.NewRepository(reference)
 	if err != nil {
@@ -681,6 +687,68 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 		repo.SetReferrersCapability(remo.ReferrersAPI == ReferrersStateSupported)
 	}
 	return
+}
+
+// newClientBuilderRegistry assembles a registry with ClientBuilder. It does
+// not read registries.conf, certs.d or containers auth.json: TLS and headers
+// come from the CLI flags only.
+func (remo *Remote) newClientBuilderRegistry(registry string, common Common, logger logrus.FieldLogger) (*remote.Registry, error) {
+	parsed, err := remote.NewRegistry(registry)
+	if err != nil {
+		return nil, err
+	}
+	props := properties.NewRegistryFromReference(parsed.Reference)
+	props.Attributes.TokenFlow = properties.TokenFlowDistribution
+	// PlainHTTP is set before Build. Origin scoping reads the scheme from it,
+	// and an explicit --plain-http=false still overrides the localhost default.
+	props.Transport.PlainHTTP = remo.isPlainHTTP(parsed.Reference.Registry)
+	remo.applyPrimaryTransportFlags(&props.Transport)
+
+	builder, err := remo.newClientBuilder(props, common, logger, nil)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := builder.NewRegistry(props)
+	if err != nil {
+		return nil, err
+	}
+	reg.HandleWarning = remo.warningHandler(reg.Reference.Registry, logger)
+	return reg, nil
+}
+
+// newClientBuilderRepository assembles a repository with ClientBuilder. The
+// reference is parsed with the same rules as the default client, including
+// the ErrInvalidReference wrapping, so error messages stay the same.
+func (remo *Remote) newClientBuilderRepository(reference string, common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
+	parsed, err := remote.NewRepository(reference)
+	if err != nil {
+		if errors.Is(err, errdef.ErrInvalidReference) {
+			return nil, fmt.Errorf("%q: %w", reference, err)
+		}
+		return nil, err
+	}
+	props := properties.NewRegistryFromReference(parsed.Reference())
+	// ClientBuilder defaults to OAuth2. Registries that only implement the
+	// distribution-spec token flow need this set explicitly.
+	props.Attributes.TokenFlow = properties.TokenFlowDistribution
+	props.Transport.PlainHTTP = remo.isPlainHTTP(props.Reference.Registry)
+	remo.applyPrimaryTransportFlags(&props.Transport)
+
+	builder, err := remo.newClientBuilder(props, common, logger, nil)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := builder.NewRepository(props)
+	if err != nil {
+		return nil, err
+	}
+	registry := repo.Registry.Reference.Registry
+	repo.Registry.HandleWarning = remo.warningHandler(registry, logger)
+	repo.SkipReferrersGC = true
+	if remo.ReferrersAPI != ReferrersStateUnknown {
+		repo.SetReferrersCapability(remo.ReferrersAPI == ReferrersStateSupported)
+	}
+	return repo, nil
 }
 
 // isPlainHTTP returns the plain http flag for a given registry.

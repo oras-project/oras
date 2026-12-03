@@ -58,6 +58,19 @@ func containersConfigEnabled() bool {
 	return enabled
 }
 
+// ClientBuilderEnv is the environment variable that builds the default
+// registry client with ClientBuilder. It does not load registries.conf,
+// certs.d or containers auth.json. When ContainersConfigEnv is also set, the
+// containers configuration is used instead, because that path never reaches
+// the default client.
+const ClientBuilderEnv = "ORAS_EXPERIMENTAL_CLIENT_BUILDER"
+
+// clientBuilderEnabled reports whether ClientBuilderEnv is set to a true value.
+func clientBuilderEnabled() bool {
+	enabled, _ := strconv.ParseBool(os.Getenv(ClientBuilderEnv))
+	return enabled
+}
+
 // loadContainersConfigs loads the containers configuration files once per
 // process. Missing files are skipped; a file that cannot be parsed is an
 // error.
@@ -173,6 +186,24 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 	props.Transport.PlainHTTP = remo.isPlainHTTP(props.Reference.Registry)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
+	return remo.newClientBuilder(props, common, logger, fallbackStore)
+}
+
+// newClientBuilder returns a ClientBuilder for the primary registry in props.
+// Both the containers-config path and the default path behind ClientBuilderEnv
+// use it.
+//
+// BaseTransport is an *http.Transport carrying the --resolve dialer, so the
+// builder can apply TLS. CacheFactory returns this invocation's auth cache.
+// CredentialStore is the oras store, followed by fallbackStore when that is
+// set. WarningLogger logs registry warnings. UserAgent is oras/<version>.
+// With --debug, Logger and SensitiveHeaders carry this client's --header names,
+// so the source and destination of oras cp keep their own names.
+//
+// A non-empty CLI credential is written onto props and applies only to this
+// registry. fallbackStore is containers auth.json; the default path passes
+// nil and does not read that file.
+func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	if !cred.IsEmpty() {
 		// ClientBuilder limits this credential to the primary registry host.
@@ -183,9 +214,6 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 	builder.UserAgent = "oras/" + version.GetVersion()
 	builder.WarningLogger = logutil.NewSlogLogger(logger)
 	if common.Debug {
-		// --debug goes through ClientBuilder.Logger. SensitiveHeaders are the
-		// --header names of this client, so source and destination on oras cp
-		// keep their own names.
 		builder.Logger = debugSlogLogger(logger)
 		builder.SensitiveHeaders = headerNames(remo.headers)
 	}
