@@ -225,18 +225,17 @@ func TestFile_PrepareBlobContent_fromStdin(t *testing.T) {
 		t.Errorf("PrepareBlobContent() = %v, want %v", gotRc, tmpfile)
 	}
 
-	// test PrepareBlobContent from stdin with missing size
-	_, _, err = file.PrepareBlobContent("-", blobMediaType, "", -1)
-	expected := "content size must be provided if it is read from stdin"
-	if err.Error() != expected {
-		t.Fatalf("PrepareBlobContent() error = %v, wantErr %v", err, expected)
+	// test PrepareBlobContent from stdin with unknown size and digest: they are
+	// left unset for the caller to compute while pushing.
+	gotDesc, gotRc, err = file.PrepareBlobContent("-", blobMediaType, "", -1)
+	if err != nil {
+		t.Fatal("PrepareBlobContent() from stdin error =", err)
 	}
-
-	// test PrepareBlobContent from stdin with missing digest
-	_, _, err = file.PrepareBlobContent("-", blobMediaType, "", 5)
-	expected = "content digest must be provided if it is read from stdin"
-	if err.Error() != expected {
-		t.Fatalf("PrepareBlobContent() error = %v, wantErr %v", err, expected)
+	if gotDesc.Size != -1 || gotDesc.Digest != "" || gotDesc.MediaType != blobMediaType {
+		t.Errorf("PrepareBlobContent() from stdin = %v, want unknown size and digest with media type %s", gotDesc, blobMediaType)
+	}
+	if gotRc != os.Stdin {
+		t.Errorf("PrepareBlobContent() from stdin reader = %v, want os.Stdin", gotRc)
 	}
 }
 

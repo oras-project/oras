@@ -18,18 +18,26 @@ package blob
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/url"
 	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
 	"oras.land/oras/cmd/oras/internal/display"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/file"
 )
 
@@ -63,6 +71,9 @@ Example - Push blob 'hi.txt' with the specific digest:
 Example - Push blob from stdin with blob size and digest:
   oras blob push --size 12 localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5 -
 
+Example - Push blob from stdin without knowing its size or digest (computed while uploading):
+  tar -cz dir | oras blob push localhost:5000/hello -
+
 Example - Push blob 'hi.txt' and output the descriptor:
   oras blob push --descriptor localhost:5000/hello hi.txt
 
@@ -86,9 +97,6 @@ Example - Push blob 'hi.txt' into an OCI image layout folder 'layout-dir':
 				if err := option.CheckStdinConflict(cmd.Flags()); err != nil {
 					return err
 				}
-				if opts.size < 0 {
-					return errors.New("`--size` must be provided if the blob is read from stdin")
-				}
 			}
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
@@ -102,7 +110,7 @@ Example - Push blob 'hi.txt' into an OCI image layout folder 'layout-dir':
 		},
 	}
 
-	cmd.Flags().Int64VarP(&opts.size, "size", "", -1, "provide the blob size")
+	cmd.Flags().Int64VarP(&opts.size, "size", "", -1, "provide the blob size; optional for stdin, where it is computed while uploading")
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", ocispec.MediaTypeImageLayer, "specify the returned media type in the descriptor if --descriptor is used")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
@@ -125,9 +133,21 @@ func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 	}
 	defer func() { _ = rc.Close() }()
 
-	statusHandler, metadataHandler := display.NewBlobPushHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, desc, opts.TTY)
-	if err := doPush(ctx, statusHandler, target, desc, rc); err != nil {
-		return err
+	var metadataHandler metadata.BlobPushHandler
+	if isStreamed(desc) {
+		var exists bool
+		if desc, exists, err = pushStreamed(ctx, target, desc, rc); err != nil {
+			return err
+		}
+		if metadataHandler, err = reportStreamed(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, desc, exists); err != nil {
+			return err
+		}
+	} else {
+		var statusHandler status.BlobPushHandler
+		statusHandler, metadataHandler = display.NewBlobPushHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, desc, opts.TTY)
+		if err := doPush(ctx, statusHandler, target, desc, rc); err != nil {
+			return err
+		}
 	}
 
 	// outputs blob's descriptor
@@ -170,4 +190,89 @@ func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.Gr
 		return err
 	}
 	return statusHandler.OnBlobUploaded()
+}
+
+// isStreamed reports whether the blob is pushed without a known size or digest,
+// which is allowed for stdin only.
+func isStreamed(desc ocispec.Descriptor) bool {
+	return desc.Size < 0 || desc.Digest == ""
+}
+
+// reportStreamed prints the status of a streamed push once the descriptor is
+// known, as plain text. A streamed push is not tracked with a progress bar.
+func reportStreamed(printer *output.Printer, outputDescriptor, pretty bool, desc ocispec.Descriptor, exists bool) (metadata.BlobPushHandler, error) {
+	statusHandler, metadataHandler := display.NewBlobPushHandler(printer, outputDescriptor, pretty, desc, nil)
+	if exists {
+		return metadataHandler, statusHandler.OnBlobExists()
+	}
+	return metadataHandler, statusHandler.OnBlobUploaded()
+}
+
+// blobResolver is implemented by remote repositories.
+type blobResolver interface {
+	Blobs() registry.BlobStore
+}
+
+// pushStreamed pushes a blob of unknown size or digest from r. When the digest
+// is known and a remote repository already has the blob, nothing is read and
+// the existing blob is reported, as for a push with a known size.
+func pushStreamed(ctx context.Context, t oras.GraphTarget, expected ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, bool, error) {
+	if repo, ok := t.(blobResolver); ok && expected.Digest != "" {
+		existing, err := repo.Blobs().Resolve(ctx, expected.Digest.String())
+		switch {
+		case err == nil:
+			expected.Size = existing.Size
+			return expected, true, nil
+		case !errors.Is(err, errdef.ErrNotFound):
+			return ocispec.Descriptor{}, false, err
+		}
+	}
+	return doUnsafePush(ctx, t, expected, r)
+}
+
+// errUnsafePushUnsupported is returned when content of unknown size or digest
+// is pushed to a target that cannot compute them.
+var errUnsafePushUnsupported = errors.New("destination does not support streamed uploads from stdin")
+
+// doUnsafePush pushes content whose size or digest is not known in advance and
+// returns the descriptor computed by the target, and whether the blob already
+// existed. A supplied size or digest is verified.
+func doUnsafePush(ctx context.Context, t oras.GraphTarget, expected ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, bool, error) {
+	pusher, ok := t.(content.UnsafePusher)
+	if !ok {
+		return ocispec.Descriptor{}, false, &oerrors.Error{
+			Err:            errUnsafePushUnsupported,
+			Recommendation: "provide the blob size with `--size` and its digest in the reference",
+		}
+	}
+	desc, err := pusher.UnsafePush(ctx, expected, r)
+	var urlErr *url.Error
+	var responseErr *errcode.ErrorResponse
+	registryErr := errors.As(err, &urlErr) || errors.As(err, &responseErr)
+	switch {
+	case err == nil:
+		return desc, false, nil
+	case errors.Is(err, errdef.ErrAlreadyExists):
+		return desc, true, nil
+	case errors.Is(err, errdef.ErrSizeExceedsLimit):
+		return ocispec.Descriptor{}, false, &oerrors.Error{
+			Err:            err,
+			Recommendation: "streamed uploads from stdin are limited to 4 GiB; provide the blob size with `--size` and its digest in the reference, or push from a file",
+		}
+	case !registryErr && errors.Is(err, content.ErrMismatchedDigest):
+		return ocispec.Descriptor{}, false, fmt.Errorf("content read from stdin does not match the digest %s: %w", expected.Digest, content.ErrMismatchedDigest)
+	case !registryErr && expected.Size >= 0 && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, content.ErrTrailingData)):
+		// A registry response cut short also wraps io.ErrUnexpectedEOF, so
+		// this is only about the content with a supplied size.
+		sentinel := io.ErrUnexpectedEOF
+		if errors.Is(err, content.ErrTrailingData) {
+			sentinel = content.ErrTrailingData
+		}
+		return ocispec.Descriptor{}, false, fmt.Errorf("content read from stdin does not match the size %d: %w", expected.Size, sentinel)
+	default:
+		return ocispec.Descriptor{}, false, &oerrors.Error{
+			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
+			Recommendation: "if the destination registry does not support chunked uploads, provide the blob size with `--size` and its digest in the reference, or push from a file",
+		}
+	}
 }

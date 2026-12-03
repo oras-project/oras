@@ -18,13 +18,24 @@ package blob
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strings"
 	"testing"
 
 	"oras.land/oras/cmd/oras/internal/display/status"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -53,5 +64,212 @@ func Test_pushBlobOptions_doPush(t *testing.T) {
 	// validate
 	if err = testutils.MatchPipe(reader, device, "Uploaded", desc.MediaType, "100.00%", desc.Digest.String()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func Test_doUnsafePush(t *testing.T) {
+	ctx := context.Background()
+	content := []byte("streamed from stdin")
+	want := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(content),
+		Size:      int64(len(content)),
+	}
+	unknown := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}
+
+	// Unknown size and digest: both are computed while writing.
+	store := memory.New()
+	got, exists, err := doUnsafePush(ctx, store, unknown, bytes.NewReader(content))
+	if err != nil {
+		t.Fatal("doUnsafePush() error =", err)
+	}
+	if exists || got.Digest != want.Digest || got.Size != want.Size || got.MediaType != want.MediaType {
+		t.Fatalf("doUnsafePush() = %v, %v, want %v, false", got, exists, want)
+	}
+	if ok, err := store.Exists(ctx, want); err != nil || !ok {
+		t.Fatalf("pushed content not found in target: exists=%v err=%v", ok, err)
+	}
+
+	// The same content again: reported as existing, not as an error.
+	got, exists, err = doUnsafePush(ctx, store, unknown, bytes.NewReader(content))
+	if err != nil || !exists || got.Digest != want.Digest {
+		t.Fatalf("doUnsafePush() of existing content = %v, %v, %v, want %v, true, nil", got, exists, err, want)
+	}
+
+	// A supplied digest or size is verified.
+	for name, expected := range map[string]ocispec.Descriptor{
+		"digest":       {MediaType: ocispec.MediaTypeImageLayer, Digest: digest.FromString("other"), Size: -1},
+		"size":         {MediaType: ocispec.MediaTypeImageLayer, Size: int64(len(content)) + 1},
+		"size (short)": {MediaType: ocispec.MediaTypeImageLayer, Size: int64(len(content)) - 1},
+	} {
+		name := strings.TrimSuffix(name, " (short)")
+		_, _, err := doUnsafePush(ctx, memory.New(), expected, bytes.NewReader(content))
+		if err == nil || !strings.Contains(err.Error(), "does not match the "+name) {
+			t.Errorf("doUnsafePush() with a mismatched %s: error = %v, want one naming the %s", name, err, name)
+		}
+	}
+}
+
+// pushOnlyTarget is an oras.GraphTarget without content.UnsafePusher.
+type pushOnlyTarget struct {
+	oras.GraphTarget
+}
+
+func Test_doUnsafePush_unsupported(t *testing.T) {
+	_, _, err := doUnsafePush(context.Background(), pushOnlyTarget{memory.New()},
+		ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}, bytes.NewReader([]byte("x")))
+	if !errors.Is(err, errUnsafePushUnsupported) {
+		t.Fatalf("doUnsafePush() error = %v, want %v", err, errUnsafePushUnsupported)
+	}
+}
+
+// failingUnsafePusher fails every UnsafePush with err.
+type failingUnsafePusher struct {
+	oras.GraphTarget
+	err error
+}
+
+func (f failingUnsafePusher) UnsafePush(context.Context, ocispec.Descriptor, io.Reader) (ocispec.Descriptor, error) {
+	return ocispec.Descriptor{}, f.err
+}
+
+func Test_doUnsafePush_failures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err            error
+		recommendation string
+	}{
+		"size limit":       {fmt.Errorf("push: %w", errdef.ErrSizeExceedsLimit), "limited to 4 GiB"},
+		"registry failure": {errors.New("chunked upload not supported"), "does not support chunked uploads"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := doUnsafePush(context.Background(), failingUnsafePusher{memory.New(), tc.err},
+				ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}, bytes.NewReader([]byte("x")))
+			var oerr *oerrors.Error
+			if !errors.Is(err, tc.err) || !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, tc.recommendation) {
+				t.Fatalf("doUnsafePush() error = %v, want %v with a recommendation containing %q", err, tc.err, tc.recommendation)
+			}
+		})
+	}
+}
+
+func Test_isStreamed(t *testing.T) {
+	d := digest.FromString("x")
+	for _, tc := range []struct {
+		desc ocispec.Descriptor
+		want bool
+	}{
+		{ocispec.Descriptor{Size: -1}, true},
+		{ocispec.Descriptor{Size: -1, Digest: d}, true},
+		{ocispec.Descriptor{Size: 1}, true},
+		{ocispec.Descriptor{Size: 1, Digest: d}, false},
+		{ocispec.Descriptor{Size: 0, Digest: d}, false},
+	} {
+		if got := isStreamed(tc.desc); got != tc.want {
+			t.Errorf("isStreamed(%v) = %v, want %v", tc.desc, got, tc.want)
+		}
+	}
+}
+
+// fakeRepository is a remote-like target whose blob store only resolves.
+type fakeRepository struct {
+	*memory.Store
+	blobs fakeBlobStore
+}
+
+func (r fakeRepository) Blobs() registry.BlobStore { return r.blobs }
+
+type fakeBlobStore struct {
+	registry.BlobStore
+	existing ocispec.Descriptor
+	err      error
+}
+
+func (b fakeBlobStore) Resolve(_ context.Context, reference string) (ocispec.Descriptor, error) {
+	if b.err != nil {
+		return ocispec.Descriptor{}, b.err
+	}
+	if reference == b.existing.Digest.String() {
+		return b.existing, nil
+	}
+	return ocispec.Descriptor{}, errdef.ErrNotFound
+}
+
+func Test_pushStreamed(t *testing.T) {
+	ctx := context.Background()
+	content := []byte("streamed from stdin")
+	existing := ocispec.Descriptor{MediaType: "application/octet-stream", Digest: digest.FromBytes(content), Size: int64(len(content))}
+	expected := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Digest: existing.Digest, Size: -1}
+
+	// A blob already in the repository is reported without reading stdin.
+	reader := bytes.NewReader(content)
+	repo := fakeRepository{Store: memory.New(), blobs: fakeBlobStore{existing: existing}}
+	got, exists, err := pushStreamed(ctx, repo, expected, reader)
+	if err != nil || !exists || got.Size != existing.Size || got.MediaType != expected.MediaType {
+		t.Fatalf("pushStreamed() = %v, %v, %v, want an existing blob of size %d with media type %s", got, exists, err, existing.Size, expected.MediaType)
+	}
+	if reader.Len() != len(content) {
+		t.Fatal("pushStreamed() read stdin for an existing blob")
+	}
+
+	// A missing blob is pushed.
+	repo.blobs = fakeBlobStore{existing: ocispec.Descriptor{Digest: digest.FromString("other")}}
+	if got, exists, err = pushStreamed(ctx, repo, expected, bytes.NewReader(content)); err != nil || exists || got.Size != existing.Size {
+		t.Fatalf("pushStreamed() of a new blob = %v, %v, %v", got, exists, err)
+	}
+
+	// A failing check is an error, not a push.
+	repo.blobs = fakeBlobStore{err: errors.New("unauthorized")}
+	if _, _, err = pushStreamed(ctx, repo, expected, bytes.NewReader(content)); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("pushStreamed() with a failing check: error = %v, want unauthorized", err)
+	}
+
+	// Without a digest there is nothing to check.
+	repo.blobs = fakeBlobStore{err: errors.New("must not be called")}
+	if _, _, err = pushStreamed(ctx, repo, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}, bytes.NewReader(content)); err != nil {
+		t.Fatalf("pushStreamed() without a digest: error = %v", err)
+	}
+}
+
+// A truncated registry response also wraps io.ErrUnexpectedEOF; without a
+// supplied size it must not be reported as a size mismatch.
+func Test_doUnsafePush_truncatedResponse(t *testing.T) {
+	_, _, err := doUnsafePush(context.Background(), failingUnsafePusher{memory.New(), fmt.Errorf("PATCH: %w", io.ErrUnexpectedEOF)},
+		ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}, bytes.NewReader([]byte("x")))
+	if err == nil || strings.Contains(err.Error(), "does not match the size") || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("doUnsafePush() error = %v, want the registry error, not a size mismatch", err)
+	}
+}
+
+// A registry failure is not reported as a stdin mismatch, even with a size.
+func Test_doUnsafePush_registryFailureWithSize(t *testing.T) {
+	for name, err := range map[string]error{
+		"connection cut short": &url.Error{Op: "Patch", URL: "http://registry/v2/", Err: io.ErrUnexpectedEOF},
+		"error response":       fmt.Errorf("push: %w", &errcode.ErrorResponse{Method: "PUT", StatusCode: 400, Errors: errcode.Errors{{Code: errcode.ErrorCodeDigestInvalid}}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, got := doUnsafePush(context.Background(), failingUnsafePusher{memory.New(), err},
+				ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: 5}, bytes.NewReader([]byte("x")))
+			if got == nil || strings.Contains(got.Error(), "does not match") || !strings.Contains(got.Error(), "failed to stream stdin to destination") {
+				t.Fatalf("doUnsafePush() error = %v, want a registry failure", got)
+			}
+		})
+	}
+}
+
+func Test_reportStreamed(t *testing.T) {
+	desc := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Digest: digest.FromString("x"), Size: 1}
+	for _, tc := range []struct {
+		exists bool
+		want   string
+	}{{false, "Uploaded"}, {true, "Exists"}} {
+		var out bytes.Buffer
+		printer := output.NewPrinter(&out, io.Discard)
+		printer.Verbose = true // as `oras blob push` sets it for unnamed blobs
+		if _, err := reportStreamed(printer, false, false, desc, tc.exists); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(out.String(), tc.want) {
+			t.Errorf("reportStreamed(exists=%v) printed %q, want a line starting with %q", tc.exists, out.String(), tc.want)
+		}
 	}
 }
