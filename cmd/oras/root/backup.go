@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -467,42 +468,115 @@ func backupTag(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Graph
 	return nil
 }
 
+// annotationBackupReferrers records, on the index.json entry of a tag backed
+// up with --include-referrers, the referrers that the tag has in its source
+// repository, as a comma-separated list of digests. An empty value records that
+// the tag has no referrers.
+//
+// The OCI layout finds referrers by subject digest only, so when several
+// repositories in a backup hold the same manifest, the layout cannot tell the
+// referrers of one repository from those of another. Restore pushes only the
+// recorded referrers of each tag.
+const annotationBackupReferrers = "org.oras.backup.referrers"
+
 // backupTagWithReferrers copies the artifact identified by tag and its referrers from src to dst.
+// It records the referrers of the artifact in src on the entry of tag in dst, and returns their number.
 func backupTagWithReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) (int, error) {
 	if err := recursiveCopy(ctx, src, dst, tag, root, extCopyGraphOpts); err != nil {
 		return 0, err
 	}
-	return countReferrers(ctx, dst, tag, root, extCopyGraphOpts)
+	// Find the referrers in src, not in dst: dst holds every repository in the
+	// backup, and lists the referrers of root in all of them.
+	referrers, err := findReferrers(ctx, src, tag, root, extCopyGraphOpts)
+	if err != nil {
+		return 0, err
+	}
+	if err := dst.Tag(ctx, withBackupReferrers(root, referrers), tag); err != nil {
+		return 0, fmt.Errorf("failed to record the referrers of %q: %w", tag, err)
+	}
+	return len(referrers), nil
+}
+
+// withBackupReferrers returns a copy of desc with the digests of referrers
+// recorded in annotationBackupReferrers.
+func withBackupReferrers(desc ocispec.Descriptor, referrers []ocispec.Descriptor) ocispec.Descriptor {
+	digests := make([]string, 0, len(referrers))
+	for _, referrer := range referrers {
+		digests = append(digests, referrer.Digest.String())
+	}
+	slices.Sort(digests)
+	digests = slices.Compact(digests)
+
+	annotations := make(map[string]string, len(desc.Annotations)+1)
+	maps.Copy(annotations, desc.Annotations)
+	annotations[annotationBackupReferrers] = strings.Join(digests, ",")
+	desc.Annotations = annotations
+	return desc
 }
 
 // countReferrers counts the total number of referrers for the given artifact identified by tag, including the referrers
 // of its children manifests if the artifact is an image index or manifest list.
 func countReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) (int, error) {
-	referrers, err := graph.RecursiveFindReferrers(ctx, target, []ocispec.Descriptor{root}, extCopyGraphOpts)
+	referrers, err := findReferrers(ctx, target, tag, root, extCopyGraphOpts)
 	if err != nil {
-		return 0, fmt.Errorf("failed to count referrers for tag %q, digest %q: %w", tag, root.Digest.String(), err)
+		return 0, err
 	}
-	referrerCount := len(referrers)
-	if root.MediaType != ocispec.MediaTypeImageIndex && root.MediaType != docker.MediaTypeManifestList {
-		// If the root is not an image index or manifest list, we have counted all referrers
-		return referrerCount, nil
+	return len(referrers), nil
+}
+
+// findReferrers finds the referrers of the artifact identified by tag recursively, including the referrers
+// of its children manifests if the artifact is an image index or manifest list.
+func findReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) ([]ocispec.Descriptor, error) {
+	isIndex := root.MediaType == ocispec.MediaTypeImageIndex || root.MediaType == docker.MediaTypeManifestList
+	var index ocispec.Index
+	if isIndex {
+		manifestBytes, err := content.FetchAll(ctx, target, root)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch content of tag %q, digest %q: %w", tag, root.Digest.String(), err)
+		}
+		if err = json.Unmarshal(manifestBytes, &index); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal index for tag %q, digest %q: %w", tag, root.Digest.String(), err)
+		}
+		extCopyGraphOpts.FindPredecessors = dropIndexChildren(extCopyGraphOpts.FindPredecessors, root, index.Manifests)
 	}
 
-	// count referrers of children manifests
-	manifestBytes, err := content.FetchAll(ctx, target, root)
+	referrers, err := graph.RecursiveFindReferrers(ctx, target, []ocispec.Descriptor{root}, extCopyGraphOpts)
 	if err != nil {
-		return 0, fmt.Errorf("failed to fetch content of tag %q, digest %q: %w", tag, root.Digest.String(), err)
+		return nil, fmt.Errorf("failed to count referrers for tag %q, digest %q: %w", tag, root.Digest.String(), err)
 	}
-	var index ocispec.Index
-	if err = json.Unmarshal(manifestBytes, &index); err != nil {
-		return 0, fmt.Errorf("failed to unmarshal index for tag %q, digest %q: %w", tag, root.Digest.String(), err)
+	if !isIndex {
+		// If the root is not an image index or manifest list, we have found all referrers
+		return referrers, nil
 	}
+
+	// find referrers of children manifests
 	childrenReferrers, err := graph.RecursiveFindReferrers(ctx, target, index.Manifests, extCopyGraphOpts)
 	if err != nil {
-		return 0, fmt.Errorf("failed to count referrers for children manifests of tag %q, digest %q: %w", tag, root.Digest.String(), err)
+		return nil, fmt.Errorf("failed to count referrers for children manifests of tag %q, digest %q: %w", tag, root.Digest.String(), err)
 	}
-	referrerCount += len(childrenReferrers)
-	return referrerCount, nil
+	return append(referrers, childrenReferrers...), nil
+}
+
+// dropIndexChildren wraps findPredecessors so that the children of index are
+// not reported as referrers of index. A registry without Referrers API support
+// may report them so, see prepareCopyOption.
+func dropIndexChildren(findPredecessors func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error), index ocispec.Descriptor, children []ocispec.Descriptor) func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if findPredecessors == nil {
+		findPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+			return registry.Referrers(ctx, src, desc, "")
+		}
+	}
+	return func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		descs, err := findPredecessors(ctx, src, desc)
+		if err != nil || !content.Equal(desc, index) {
+			return descs, err
+		}
+		return slices.DeleteFunc(slices.Clone(descs), func(predecessor ocispec.Descriptor) bool {
+			return slices.ContainsFunc(children, func(child ocispec.Descriptor) bool {
+				return content.Equal(child, predecessor)
+			})
+		}), nil
+	}
 }
 
 // finalizeBackupOutput finalizes the backup output by removing temporary directories and exporting to a tar archive if needed.

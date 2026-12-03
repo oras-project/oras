@@ -39,6 +39,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
@@ -1873,4 +1874,178 @@ func Test_doBackup_copyAndDisplayErrors(t *testing.T) {
 			t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
 		}
 	})
+}
+
+// referrerCountRecorder records the referrer count reported for each tag.
+type referrerCountRecorder struct {
+	displaytest.RecordingBackupMetadataHandler
+	counts map[string]int
+}
+
+func (h *referrerCountRecorder) OnArtifactPulled(tag string, referrerCount int) error {
+	h.counts[tag] = referrerCount
+	return h.RecordingBackupMetadataHandler.OnArtifactPulled(tag, referrerCount)
+}
+
+// newReferrerBackupTestSources returns the sources of two repositories that
+// hold the same artifact as newBackupTestSource. Only the artifact in
+// localhost:5000/a has a referrer, which is returned.
+func newReferrerBackupTestSources(t *testing.T) (map[string]oras.ReadOnlyGraphTarget, ocispec.Descriptor) {
+	t.Helper()
+	ctx := context.Background()
+	a, b := newBackupTestSource(t), newBackupTestSource(t)
+	subject, err := a.Resolve(ctx, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	referrer, err := oras.PackManifest(ctx, a, oras.PackManifestVersion1_1, "application/vnd.example.sig", oras.PackManifestOptions{Subject: &subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": a, "localhost:5000/b": b}, referrer
+}
+
+// backupIndexEntries returns the annotations of the index.json entries in the
+// layout at root, by reference name.
+func backupIndexEntries(t *testing.T, root string) map[string]map[string]string {
+	t.Helper()
+	indexBytes, err := os.ReadFile(filepath.Join(root, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(indexBytes, &index); err != nil {
+		t.Fatal(err)
+	}
+	entries := make(map[string]map[string]string)
+	for _, desc := range index.Manifests {
+		if ref := desc.Annotations[ocispec.AnnotationRefName]; ref != "" {
+			entries[ref] = desc.Annotations
+		}
+	}
+	return entries
+}
+
+func Test_doBackup_referrersPerRepository(t *testing.T) {
+	ctx := context.Background()
+	sources, referrer := newReferrerBackupTestSources(t)
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &backupOptions{
+		output:           dstRoot,
+		outputFormat:     outputFormatDir,
+		includeReferrers: true,
+		sources:          []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}, {repository: "localhost:5000/b", tags: []string{"v1"}}},
+	}
+	recorder := &displaytest.CallRecorder{}
+	metadataHandler := &referrerCountRecorder{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string]int)}
+	newSource := func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return sources[repo], nil
+	}
+	if err := doBackup(ctx, opts, logrus.New(), newSource, dst, dstRoot, time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, metadataHandler); err != nil {
+		t.Fatal(err)
+	}
+
+	// the referrer of localhost:5000/a is counted for that repository only
+	want := map[string]int{"localhost:5000/a:v1": 1, "localhost:5000/b:v1": 0}
+	if !reflect.DeepEqual(metadataHandler.counts, want) {
+		t.Errorf("referrer counts = %v, want %v", metadataHandler.counts, want)
+	}
+	// and recorded on its entry only
+	entries := backupIndexEntries(t, dstRoot)
+	for ref, wantReferrers := range map[string]string{"localhost:5000/a:v1": referrer.Digest.String(), "localhost:5000/b:v1": ""} {
+		got, ok := entries[ref][annotationBackupReferrers]
+		if !ok || got != wantReferrers {
+			t.Errorf("%s of %q = %q (present: %v), want %q", annotationBackupReferrers, ref, got, ok, wantReferrers)
+		}
+	}
+	if exists, err := dst.Exists(ctx, referrer); err != nil || !exists {
+		t.Errorf("referrer %s not backed up: %v", referrer.Digest, err)
+	}
+}
+
+func Test_doBackup_noReferrersRecordedWithoutIncludeReferrers(t *testing.T) {
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}}
+	recorder := &displaytest.CallRecorder{}
+	if err := doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := backupIndexEntries(t, dstRoot)["localhost:5000/a:v1"][annotationBackupReferrers]; ok {
+		t.Errorf("%s = %q, want no annotation without --include-referrers", annotationBackupReferrers, got)
+	}
+}
+
+func Test_withBackupReferrers(t *testing.T) {
+	desc := ocispec.Descriptor{
+		MediaType:   ocispec.MediaTypeImageManifest,
+		Digest:      digest.FromString("subject"),
+		Annotations: map[string]string{ocispec.AnnotationRefName: "localhost:5000/a:v1"},
+	}
+	r1 := ocispec.Descriptor{Digest: digest.FromString("r1")}
+	r2 := ocispec.Descriptor{Digest: digest.FromString("r2")}
+	sorted := []string{r1.Digest.String(), r2.Digest.String()}
+	slices.Sort(sorted)
+
+	got := withBackupReferrers(desc, []ocispec.Descriptor{r2, r1, r2})
+	if want := strings.Join(sorted, ","); got.Annotations[annotationBackupReferrers] != want {
+		t.Errorf("%s = %q, want %q", annotationBackupReferrers, got.Annotations[annotationBackupReferrers], want)
+	}
+	if got.Annotations[ocispec.AnnotationRefName] != "localhost:5000/a:v1" {
+		t.Errorf("annotations = %v, want %s kept", got.Annotations, ocispec.AnnotationRefName)
+	}
+	if _, ok := desc.Annotations[annotationBackupReferrers]; ok {
+		t.Error("withBackupReferrers() modified the annotations of its argument")
+	}
+	if got := withBackupReferrers(desc, nil).Annotations; got[annotationBackupReferrers] != "" {
+		t.Errorf("%s = %q, want empty for no referrers", annotationBackupReferrers, got[annotationBackupReferrers])
+	}
+}
+
+func Test_findReferrers_dropsIndexChildren(t *testing.T) {
+	ctx := context.Background()
+	target := memory.New()
+	child, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/child", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	referrer, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/referrer", oras.PackManifestOptions{Subject: &child})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexBytes, err := json.Marshal(ocispec.Index{Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{child}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := oras.PushBytes(ctx, target, ocispec.MediaTypeImageIndex, indexBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// report the children of the index as its referrers, as a registry
+	// without Referrers API support may do
+	opts := oras.ExtendedCopyGraphOptions{
+		FindPredecessors: func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+			if content.Equal(desc, index) {
+				return []ocispec.Descriptor{child}, nil
+			}
+			return registry.Referrers(ctx, src, desc, "")
+		},
+	}
+
+	referrers, err := findReferrers(ctx, target, "test", index, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(referrers) != 1 || referrers[0].Digest != referrer.Digest {
+		t.Errorf("findReferrers() = %v, want only %s", referrers, referrer.Digest)
+	}
 }
