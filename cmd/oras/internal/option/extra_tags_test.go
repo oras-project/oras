@@ -83,3 +83,109 @@ func TestTarget_ExtraTagReference(t *testing.T) {
 		})
 	}
 }
+
+func TestTarget_ValidateOCILayoutReference(t *testing.T) {
+	validDigest := "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+	tests := []struct {
+		name    string
+		target  Target
+		wantErr bool
+	}{
+		{
+			name:   "remote target ignored",
+			target: Target{Type: TargetTypeRemote, Reference: "EVIL TAG"},
+		},
+		{
+			name:   "oci-layout empty reference",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout"},
+		},
+		{
+			name:   "oci-layout valid tag",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:v1", Reference: "v1"},
+		},
+		{
+			name:   "oci-layout valid digest",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout@" + validDigest, Reference: validDigest},
+		},
+		{
+			name:    "oci-layout invalid tag with space",
+			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:EVIL TAG", Reference: "EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout invalid tag with slash",
+			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:foo/bar", Reference: "foo/bar"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout invalid digest",
+			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout@not-a-digest", Reference: "not-a-digest"},
+			wantErr: true,
+		},
+		{
+			name:   "oci-layout-path empty reference",
+			target: Target{Type: TargetTypeOCILayout},
+		},
+		{
+			name:   "oci-layout-path bare tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "v1"},
+		},
+		{
+			name:   "oci-layout-path bare digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: validDigest},
+		},
+		{
+			name:   "oci-layout-path host and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com:test"},
+		},
+		{
+			name:   "oci-layout-path repository and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:v1"},
+		},
+		{
+			name:   "oci-layout-path repository with port and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "localhost:5000/team/app:v1"},
+		},
+		{
+			name:   "oci-layout-path repository and digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com/repo@" + validDigest},
+		},
+		{
+			name:   "oci-layout-path repository with empty tag and digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:@" + validDigest},
+		},
+		{
+			name:   "oci-layout-path host with empty tag and digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com:@" + validDigest},
+		},
+		{
+			name:    "oci-layout-path invalid bare tag",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid repository tag",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid host tag",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com:EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid digest",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com/repo@not-a-digest"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.target.ValidateOCILayoutReference()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidateOCILayoutReference() error = %v, wantErr %t", err, tt.wantErr)
+			}
+		})
+	}
+}

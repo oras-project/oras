@@ -143,6 +143,74 @@ func Test_pushCmd_invalidOCILayoutReferenceWithSlash(t *testing.T) {
 	}
 }
 
+func Test_pushCmd_invalidOCILayoutPathReference(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("does not create layout directory on invalid tag", func(t *testing.T) {
+		for _, ref := range []string{"BAD TAG", "example.com/repo:BAD TAG"} {
+			layoutDir := filepath.Join(t.TempDir(), "layout")
+			cmd := pushCmd()
+			cmd.SetArgs([]string{
+				"--oci-layout-path",
+				layoutDir,
+				"--disable-path-validation",
+				ref,
+				filePath,
+			})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
+				t.Fatalf("ref %q: got error %v, want invalid tag reference error", ref, err)
+			}
+			if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
+				t.Fatalf("ref %q: layout directory %q should not exist, statErr=%v", ref, layoutDir, statErr)
+			}
+		}
+	})
+
+	t.Run("leaves existing layout index.json unchanged on invalid tag", func(t *testing.T) {
+		layoutDir := filepath.Join(tempDir, "existing-layout")
+		setupCmd := pushCmd()
+		setupCmd.SetArgs([]string{
+			"--oci-layout-path",
+			layoutDir,
+			"--disable-path-validation",
+			"v1",
+			filePath,
+		})
+		if err := setupCmd.Execute(); err != nil {
+			t.Fatalf("setup push failed: %v", err)
+		}
+		indexPath := filepath.Join(layoutDir, "index.json")
+		before, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := pushCmd()
+		cmd.SetArgs([]string{
+			"--oci-layout-path",
+			layoutDir,
+			"--disable-path-validation",
+			"example.com/repo:BAD TAG",
+			filePath,
+		})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
+			t.Fatalf("got error %v, want invalid tag reference error", err)
+		}
+		after, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("index.json modified on invalid tag:\nbefore: %s\nafter:  %s", before, after)
+		}
+	})
+}
+
 func Test_doPushCommand_fileLoadingError(t *testing.T) {
 	ctx := context.Background()
 	wantErr := stderrors.New("file loading failed")

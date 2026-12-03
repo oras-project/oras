@@ -2178,3 +2178,93 @@ func Test_copyAndFinalize_copiesWhenReplacementCheckFails(t *testing.T) {
 		t.Errorf("v1 not tagged after the copy: %v", err)
 	}
 }
+
+func Test_copyCmd_invalidOCILayoutDestinationReference(t *testing.T) {
+	ctx := t.Context()
+	tempDir := t.TempDir()
+	srcDir := filepath.Join(tempDir, "src")
+	srcStore, err := oci.New(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := []byte("hello")
+	blobDesc := content.NewDescriptorFromBytes("application/octet-stream", blob)
+	if err := srcStore.Push(ctx, blobDesc, bytes.NewReader(blob)); err != nil {
+		t.Fatal(err)
+	}
+	manifestDesc, err := oras.PackManifest(ctx, srcStore, oras.PackManifestVersion1_1, "application/vnd.unknown.artifact.v1", oras.PackManifestOptions{
+		Layers: []ocispec.Descriptor{blobDesc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srcStore.Tag(ctx, manifestDesc, "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		args func(dstDir string) []string
+	}{
+		{
+			name: "to-oci-layout invalid tag",
+			args: func(dstDir string) []string {
+				return []string{"--from-oci-layout", srcDir + ":v1", "--to-oci-layout", dstDir + ":BAD TAG"}
+			},
+		},
+		{
+			name: "to-oci-layout-path invalid bare tag",
+			args: func(dstDir string) []string {
+				return []string{"--from-oci-layout", srcDir + ":v1", "--to-oci-layout-path", dstDir, "BAD TAG"}
+			},
+		},
+		{
+			name: "to-oci-layout-path invalid repository tag",
+			args: func(dstDir string) []string {
+				return []string{"--from-oci-layout", srcDir + ":v1", "--to-oci-layout-path", dstDir, "example.com/repo:BAD TAG"}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+" new layout", func(t *testing.T) {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			cmd := copyCmd()
+			cmd.SetArgs(tt.args(dstDir))
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
+				t.Fatalf("got error %v, want invalid tag reference error", err)
+			}
+			if _, statErr := os.Stat(dstDir); !os.IsNotExist(statErr) {
+				t.Fatalf("destination layout directory %q should not exist, statErr=%v", dstDir, statErr)
+			}
+		})
+
+		t.Run(tt.name+" existing layout", func(t *testing.T) {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			setupCmd := copyCmd()
+			setupCmd.SetArgs([]string{"--from-oci-layout", srcDir + ":v1", "--to-oci-layout", dstDir + ":existing"})
+			if err := setupCmd.Execute(); err != nil {
+				t.Fatalf("setup copy failed: %v", err)
+			}
+			indexPath := filepath.Join(dstDir, "index.json")
+			before, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := copyCmd()
+			cmd.SetArgs(tt.args(dstDir))
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
+				t.Fatalf("got error %v, want invalid tag reference error", err)
+			}
+			after, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("index.json modified on invalid tag:\nbefore: %s\nafter:  %s", before, after)
+			}
+		})
+	}
+}

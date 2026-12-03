@@ -24,6 +24,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/repository"
 )
 
@@ -35,6 +36,56 @@ func validateTag(tag string) error {
 // ValidateOCILayoutTag validates an OCI layout tag.
 func ValidateOCILayoutTag(tag string) error {
 	return validateTag(tag)
+}
+
+// ValidateOCILayoutReference validates the target's tag or digest reference when
+// targeting an OCI image layout before the layout directory or index is written.
+func (target *Target) ValidateOCILayoutReference() error {
+	if target.Type != TargetTypeOCILayout || target.Reference == "" {
+		return nil
+	}
+	if target.IsOCILayout {
+		if strings.Contains(target.RawReference, "@") {
+			return properties.Reference{Digest: target.Reference}.ValidateDigest()
+		}
+		return ValidateOCILayoutTag(target.Reference)
+	}
+	return validateOCILayoutPathReference(target.Reference)
+}
+
+func validateOCILayoutPathReference(raw string) error {
+	if contentutil.IsDigest(raw) {
+		return nil
+	}
+	if strings.Contains(raw, "/") {
+		_, err := repository.ParseReference(raw)
+		return err
+	}
+	if before, digestPart, hasDigest := strings.Cut(raw, "@"); hasDigest {
+		if err := (properties.Reference{Digest: digestPart}.ValidateDigest()); err != nil {
+			return err
+		}
+		if before == "" {
+			return nil
+		}
+		before = strings.TrimSuffix(before, ":")
+		return validateOCILayoutPathPrefixOrTag(before)
+	}
+	return validateOCILayoutPathPrefixOrTag(raw)
+}
+
+func validateOCILayoutPathPrefixOrTag(raw string) error {
+	if prefix, tag, hasColon := strings.Cut(raw, ":"); hasColon {
+		ref := properties.Reference{
+			Registry: strings.ToLower(prefix),
+			Tag:      tag,
+		}
+		if err := ref.ValidateRegistry(); err != nil {
+			return err
+		}
+		return ref.ValidateTag()
+	}
+	return ValidateOCILayoutTag(raw)
 }
 
 // ValidateExtraTags validates additional destination tags.

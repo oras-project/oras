@@ -189,14 +189,8 @@ Example - Push content streamed from stdin alongside local files:
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
-			if opts.Target.Type == option.TargetTypeOCILayout {
-				if opts.IsOCILayout {
-					if opts.Reference != "" && !strings.Contains(opts.RawReference, "@") {
-						if err := option.ValidateOCILayoutTag(opts.Reference); err != nil {
-							return err
-						}
-					}
-				}
+			if err := opts.ValidateOCILayoutReference(); err != nil {
+				return err
 			}
 			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
 				return err
