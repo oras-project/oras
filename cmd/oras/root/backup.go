@@ -94,6 +94,8 @@ func backupCmd() *cobra.Command {
 		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
+--include-referrers backs up one repository at a time: it is rejected with more than one repository.
+
 With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
 
 Example - Back up a single artifact to a directory:
@@ -145,6 +147,9 @@ Example - Set custom concurrency level:
 			opts.sources, err = parseBackupSources(args)
 			if err != nil {
 				return err
+			}
+			if opts.includeReferrers && len(opts.sources) > 1 {
+				return referrersOfSeveralRepositoriesError()
 			}
 
 			// parse output format
@@ -242,6 +247,22 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	}
 	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, dstOCI)
 	return doBackup(ctx, opts, logger, newSource, dstOCI, dstRoot, startTime, statusHandler, metadataHandler)
+}
+
+// errReferrersOfSeveralRepositories rejects --include-referrers with more than
+// one repository. The OCI layout links a referrer only to its subject's
+// digest, not to a repository, so when two repositories hold the same
+// manifest, a referrer from one would be reported for and restored into the
+// other (#2478).
+var errReferrersOfSeveralRepositories = errors.New("--include-referrers is not yet supported when backing up multiple repositories")
+
+// referrersOfSeveralRepositoriesError returns errReferrersOfSeveralRepositories
+// with a recommendation.
+func referrersOfSeveralRepositoriesError() error {
+	return &oerrors.Error{
+		Err:            errReferrersOfSeveralRepositories,
+		Recommendation: "Back up each repository to a separate output",
+	}
 }
 
 // backupSet holds the resolved tags of a repository to back up.

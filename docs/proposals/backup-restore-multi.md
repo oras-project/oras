@@ -49,8 +49,20 @@ Where each repository reference follows the format:
 - **All tags**: If no tags specified for a repository, all tags in that repository are backed up
 - **Selective tags**: Tags can be specified per repository using comma-separated list
 - **Deduplication**: Blobs are deduplicated across all repositories in the backup
-- **Referrers**: When `--include-referrers` is used, referrers for all specified artifacts are included
+- **Referrers**: `--include-referrers` is not yet supported with more than one repository (see [Referrers of Several Repositories](#referrers-of-several-repositories))
 - **Registry-specific flags**: All registry-related flags (authentication, TLS, etc.) apply to the single target registry
+
+### Referrers of Several Repositories
+
+In the backup layout, a referrer is linked only to the digest of its subject, not to a repository. When two backed-up repositories hold the same manifest, a referrer from one repository would be reported for both, and `oras restore` would push it into both (see [#2478](https://github.com/oras-project/oras/issues/2478)). Until each referrer records the repositories it came from, `oras backup` rejects `--include-referrers` when more than one repository is given. Several tags of one repository (`repo:v1,v2`) are still allowed.
+
+```console
+$ oras backup --output backup --include-referrers localhost:5000/alpine:3.19.0 localhost:5000/busybox:1.36.1
+Error: --include-referrers is not yet supported when backing up multiple repositories
+Back up each repository to a separate output
+```
+
+Back up each repository with its referrers to a separate output instead. Separate `oras backup` runs that write several repositories into the same output directory are not checked, and mix referrers in the same way, so give each repository its own output there too. Lifting this restriction later is not a breaking change.
 
 ### Examples
 
@@ -60,7 +72,6 @@ Backup multiple utility images from Docker Hub:
 
 ```bash
 oras backup --output base-images.tar \
-  --include-referrers \
   docker.io/library/busybox:1.36.1 \
   docker.io/library/alpine:3.19.0 \
   docker.io/library/nginx:1.25-alpine
@@ -105,7 +116,6 @@ Backup specific version tags from different base images:
 
 ```bash
 oras backup --output versioned-bases.tar \
-  --include-referrers \
   docker.io/library/alpine:3.18.0,3.19.0 \
   docker.io/library/busybox:1.35.0,1.36.1 \
   docker.io/library/redis:7.2-alpine
@@ -672,7 +682,6 @@ Migrate specific repositories between registries:
 ```bash
 # Step 1: Backup from Docker Hub
 oras backup --output migration.tar \
-  --include-referrers \
   docker.io/library/busybox:1.36.1 \
   docker.io/library/alpine:3.19.0
 
@@ -688,7 +697,6 @@ Promote tested artifacts from staging to production:
 ```bash
 # Backup specific versions from staging
 oras backup --output staging-promotion.tar \
-  --include-referrers \
   staging.mycompany.com/apps/frontend:v2.0 \
   staging.mycompany.com/apps/backend:v2.0 \
   staging.mycompany.com/apps/cache:v2.0
@@ -734,7 +742,6 @@ Create comprehensive backups with scheduled automation:
 # Daily backup script for critical repositories
 DATE=$(date +%Y%m%d)
 oras backup --output /backups/critical-apps-$DATE.tar \
-  --include-referrers \
   registry.mycompany.com/production/frontend \
   registry.mycompany.com/production/backend \
   registry.mycompany.com/production/database
@@ -799,7 +806,6 @@ Transfer application stack to air-gapped environment:
 ```bash
 # On connected system: Backup from company registry
 oras backup --output application-stack.tar \
-  --include-referrers \
   registry.mycompany.com/apps/frontend:v2.0 \
   registry.mycompany.com/apps/backend:v2.0 \
   registry.mycompany.com/apps/database:v2.0

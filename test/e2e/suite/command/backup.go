@@ -693,6 +693,16 @@ var _ = Describe("ORAS users:", func() {
 				Exec()
 		})
 
+		It("should fail to back up several repositories with their referrers", func() {
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-referrers")
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "--include-referrers is not yet supported when backing up multiple repositories", "Back up each repository to a separate output").
+				Exec()
+			_, err := os.Stat(outDir)
+			Expect(os.IsNotExist(err)).To(BeTrue(), "the output should not be created")
+		})
+
 		It("should fail to back up repositories from more than one registry", func() {
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-registry")
 			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).
