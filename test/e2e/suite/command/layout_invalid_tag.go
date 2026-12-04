@@ -29,15 +29,16 @@ import (
 // invalidLayoutTag contains a space, so it is not a valid tag.
 const invalidLayoutTag = "EVIL TAG"
 
-// expectNoInvalidTag checks that the invalid tag was never recorded in the
-// index.json of the OCI layout at root, whether or not the layout exists.
-func expectNoInvalidTag(root string) {
-	index, err := os.ReadFile(filepath.Join(root, "index.json"))
-	if os.IsNotExist(err) {
-		return
-	}
+// expectIndexUnchanged runs fn against an existing OCI layout at root and
+// verifies that index.json is byte-for-byte unchanged afterwards.
+func expectIndexUnchanged(root string, fn func()) {
+	indexPath := filepath.Join(root, "index.json")
+	before, err := os.ReadFile(indexPath)
 	Expect(err).ShouldNot(HaveOccurred())
-	Expect(string(index)).ShouldNot(ContainSubstring(invalidLayoutTag))
+	fn()
+	after, err := os.ReadFile(indexPath)
+	Expect(err).ShouldNot(HaveOccurred())
+	Expect(after).Should(Equal(before))
 }
 
 var _ = Describe("OCI image layout users:", func() {
@@ -48,53 +49,80 @@ var _ = Describe("OCI image layout users:", func() {
 			ORAS("push", Flags.Layout, LayoutRef(layoutDir, invalidLayoutTag), foobar.FileBarName).
 				WithWorkDir(tempDir).
 				ExpectFailure().
-				MatchErrKeyWords("Error:", "invalid reference", "invalid tag", invalidLayoutTag).
+				MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
 				Exec()
 			Expect(layoutDir).ShouldNot(BeADirectory())
 		})
 
-		It("should reject it in `push --oci-layout-path` and not record it", func() {
+		It("should reject it in `push --oci-layout-path` and not create or modify the layout", func() {
 			tempDir := PrepareTempFiles()
-			layoutDir := filepath.Join(tempDir, "layout")
-			ORAS("push", ociLayoutPath, layoutDir, "example.com/repo:"+invalidLayoutTag, foobar.FileBarName).
-				WithWorkDir(tempDir).
-				ExpectFailure().
-				MatchErrKeyWords("Error:", "invalid reference").
-				Exec()
-			expectNoInvalidTag(layoutDir)
+			for _, ref := range []string{invalidLayoutTag, "example.com/repo:" + invalidLayoutTag} {
+				layoutDir := filepath.Join(tempDir, "layout-new")
+				Expect(os.RemoveAll(layoutDir)).Should(Succeed())
+				ORAS("push", ociLayoutPath, layoutDir, ref, foobar.FileBarName).
+					WithWorkDir(tempDir).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+				Expect(layoutDir).ShouldNot(BeADirectory())
+
+				existing := PrepareTempOCI(ImageRepo)
+				expectIndexUnchanged(existing, func() {
+					ORAS("push", ociLayoutPath, existing, ref, foobar.FileBarName).
+						WithWorkDir(tempDir).
+						ExpectFailure().
+						MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+						Exec()
+				})
+			}
 		})
 
-		It("should reject it in `cp --to-oci-layout` and not record it", func() {
+		It("should reject it in `cp --to-oci-layout` and not create or modify the layout", func() {
 			src := PrepareTempOCI(ImageRepo)
 			dstDir := filepath.Join(GinkgoT().TempDir(), "dst")
 			ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayout, LayoutRef(dstDir, invalidLayoutTag)).
 				ExpectFailure().
-				MatchErrKeyWords("Error", "invalid reference").
+				MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
 				Exec()
-			expectNoInvalidTag(dstDir)
+			Expect(dstDir).ShouldNot(BeADirectory())
+
+			existing := PrepareTempOCI(ImageRepo)
+			expectIndexUnchanged(existing, func() {
+				ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayout, LayoutRef(existing, invalidLayoutTag)).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+			})
 		})
 
-		It("should reject it in `cp --to-oci-layout-path` and not record it", func() {
+		It("should reject it in `cp --to-oci-layout-path` and not create or modify the layout", func() {
 			src := PrepareTempOCI(ImageRepo)
-			dstDir := filepath.Join(GinkgoT().TempDir(), "dst")
-			ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayoutPath, dstDir, invalidLayoutTag).
-				ExpectFailure().
-				MatchErrKeyWords("Error", "invalid reference").
-				Exec()
-			expectNoInvalidTag(dstDir)
+			for _, ref := range []string{invalidLayoutTag, "example.com/repo:" + invalidLayoutTag} {
+				dstDir := filepath.Join(GinkgoT().TempDir(), "dst")
+				ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayoutPath, dstDir, ref).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+				Expect(dstDir).ShouldNot(BeADirectory())
+
+				existing := PrepareTempOCI(ImageRepo)
+				expectIndexUnchanged(existing, func() {
+					ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayoutPath, existing, ref).
+						ExpectFailure().
+						MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+						Exec()
+				})
+			}
 		})
 
 		It("should reject it in `tag --oci-layout` and leave the layout unchanged", func() {
 			root := PrepareTempOCI(ImageRepo)
-			before, err := os.ReadFile(filepath.Join(root, "index.json"))
-			Expect(err).ShouldNot(HaveOccurred())
-			ORAS("tag", Flags.Layout, LayoutRef(root, multi_arch.Tag), invalidLayoutTag).
-				ExpectFailure().
-				MatchErrKeyWords("Error:", "invalid reference").
-				Exec()
-			after, err := os.ReadFile(filepath.Join(root, "index.json"))
-			Expect(err).ShouldNot(HaveOccurred())
-			Expect(after).Should(Equal(before))
+			expectIndexUnchanged(root, func() {
+				ORAS("tag", Flags.Layout, LayoutRef(root, multi_arch.Tag), invalidLayoutTag).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference").
+					Exec()
+			})
 		})
 	})
 })

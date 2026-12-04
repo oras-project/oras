@@ -15,7 +15,12 @@ limitations under the License.
 
 package option
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/oras-project/oras-go/v3/errdef"
+)
 
 func TestValidateExtraTags(t *testing.T) {
 	tests := []struct {
@@ -79,6 +84,148 @@ func TestTarget_ExtraTagReference(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.target.ExtraTagReference("v2"); got != tt.want {
 				t.Errorf("ExtraTagReference() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTarget_ValidateOCILayoutReference(t *testing.T) {
+	validDigest := "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+	tests := []struct {
+		name    string
+		target  Target
+		wantErr bool
+	}{
+		{
+			name:   "remote target ignored",
+			target: Target{Type: TargetTypeRemote, Reference: "EVIL TAG"},
+		},
+		{
+			name:   "oci-layout empty reference",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout"},
+		},
+		{
+			name:   "oci-layout valid tag",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:v1", Reference: "v1"},
+		},
+		{
+			name:   "oci-layout tag with build metadata",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:v1.0.0+build", Reference: "v1.0.0+build"},
+		},
+		{
+			name:   "oci-layout leading hyphen tag",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:-lead", Reference: "-lead"},
+		},
+		{
+			name:   "oci-layout tag with slash",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:foo/bar", Reference: "foo/bar"},
+		},
+		{
+			name:   "oci-layout valid digest",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout@" + validDigest, Reference: validDigest},
+		},
+		{
+			name:    "oci-layout invalid tag with space",
+			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:EVIL TAG", Reference: "EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout invalid digest",
+			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout@not-a-digest", Reference: "not-a-digest"},
+			wantErr: true,
+		},
+		{
+			name:   "oci-layout-path empty reference",
+			target: Target{Type: TargetTypeOCILayout},
+		},
+		{
+			name:   "oci-layout-path bare tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "v1"},
+		},
+		{
+			name:   "oci-layout-path tag with build metadata",
+			target: Target{Type: TargetTypeOCILayout, Reference: "v1.0.0+build"},
+		},
+		{
+			name:   "oci-layout-path mixed-case repository and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "Foo/Bar:v1"},
+		},
+		{
+			name:   "oci-layout-path edge hyphen and underscore tags",
+			target: Target{Type: TargetTypeOCILayout, Reference: "_foo"},
+		},
+		{
+			name:   "oci-layout-path trailing hyphen tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "foo-"},
+		},
+		{
+			name:   "oci-layout-path bare digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: validDigest},
+		},
+		{
+			name:   "oci-layout-path host and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com:test"},
+		},
+		{
+			name:   "oci-layout-path repository and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:v1"},
+		},
+		{
+			name:   "oci-layout-path repository with port and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "localhost:5000/team/app:v1"},
+		},
+		{
+			name:   "oci-layout-path repository and digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com/repo@" + validDigest},
+		},
+		{
+			name:   "oci-layout-path repository with empty tag and digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:@" + validDigest},
+		},
+		{
+			name:   "oci-layout-path host with empty tag and digest",
+			target: Target{Type: TargetTypeOCILayout, Reference: "example.com:@" + validDigest},
+		},
+		{
+			name:    "oci-layout-path invalid bare tag with space",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid repository tag with space",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid host tag with space",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com:EVIL TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid character exclamation",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "foo!bar"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid control character newline",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "foo\n"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid control character tab",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "foo\t"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.target.ValidateOCILayoutReference()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidateOCILayoutReference() error = %v, wantErr %t", err, tt.wantErr)
+			}
+			if tt.wantErr && !errors.Is(err, errdef.ErrInvalidReference) {
+				t.Fatalf("ValidateOCILayoutReference() error = %v, want ErrInvalidReference", err)
 			}
 		})
 	}

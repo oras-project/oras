@@ -19,10 +19,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"oras.land/oras/internal/repository"
 )
@@ -35,6 +37,30 @@ func validateTag(tag string) error {
 // ValidateOCILayoutTag validates an OCI layout tag.
 func ValidateOCILayoutTag(tag string) error {
 	return validateTag(tag)
+}
+
+// ValidateOCILayoutReference validates the target's tag or digest reference when
+// targeting an OCI image layout before the layout directory or index is written.
+func (target *Target) ValidateOCILayoutReference() error {
+	if target.Type != TargetTypeOCILayout || target.Reference == "" {
+		return nil
+	}
+	if target.IsOCILayout && strings.Contains(target.RawReference, "@") {
+		return properties.Reference{Digest: target.Reference}.ValidateDigest()
+	}
+	return validateOCILayoutRefName(target.Reference)
+}
+
+// ociRefNameRegexp mirrors the unexported refNameRegexp in oras-go's
+// content/oci/oci.go (org.opencontainers.image.ref.name charset: alphanum
+// A-Za-z0-9 and separators -._:@/+). Keep in sync with Store.Tag validation.
+var ociRefNameRegexp = regexp.MustCompile(`^[A-Za-z0-9._:@/+-]+$`)
+
+func validateOCILayoutRefName(raw string) error {
+	if !ociRefNameRegexp.MatchString(raw) {
+		return fmt.Errorf("%w: %q", errdef.ErrInvalidReference, raw)
+	}
+	return nil
 }
 
 // ValidateExtraTags validates additional destination tags.
