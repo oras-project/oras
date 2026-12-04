@@ -109,17 +109,24 @@ func TestTarget_ValidateOCILayoutReference(t *testing.T) {
 			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:v1", Reference: "v1"},
 		},
 		{
+			name:   "oci-layout tag with build metadata",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:v1.0.0+build", Reference: "v1.0.0+build"},
+		},
+		{
+			name:   "oci-layout leading hyphen tag",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:-lead", Reference: "-lead"},
+		},
+		{
+			name:   "oci-layout tag with slash",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:foo/bar", Reference: "foo/bar"},
+		},
+		{
 			name:   "oci-layout valid digest",
 			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout@" + validDigest, Reference: validDigest},
 		},
 		{
 			name:    "oci-layout invalid tag with space",
 			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:EVIL TAG", Reference: "EVIL TAG"},
-			wantErr: true,
-		},
-		{
-			name:    "oci-layout invalid tag with slash",
-			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout:foo/bar", Reference: "foo/bar"},
 			wantErr: true,
 		},
 		{

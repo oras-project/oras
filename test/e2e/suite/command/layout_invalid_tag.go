@@ -49,7 +49,7 @@ var _ = Describe("OCI image layout users:", func() {
 			ORAS("push", Flags.Layout, LayoutRef(layoutDir, invalidLayoutTag), foobar.FileBarName).
 				WithWorkDir(tempDir).
 				ExpectFailure().
-				MatchErrKeyWords("Error:", "invalid reference", "invalid tag", invalidLayoutTag).
+				MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
 				Exec()
 			Expect(layoutDir).ShouldNot(BeADirectory())
 		})
@@ -82,7 +82,7 @@ var _ = Describe("OCI image layout users:", func() {
 			dstDir := filepath.Join(GinkgoT().TempDir(), "dst")
 			ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayout, LayoutRef(dstDir, invalidLayoutTag)).
 				ExpectFailure().
-				MatchErrKeyWords("Error:", "invalid reference", "invalid tag", invalidLayoutTag).
+				MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
 				Exec()
 			Expect(dstDir).ShouldNot(BeADirectory())
 
@@ -90,7 +90,7 @@ var _ = Describe("OCI image layout users:", func() {
 			expectIndexUnchanged(existing, func() {
 				ORAS("cp", Flags.FromLayout, LayoutRef(src, multi_arch.Tag), Flags.ToLayout, LayoutRef(existing, invalidLayoutTag)).
 					ExpectFailure().
-					MatchErrKeyWords("Error:", "invalid reference", "invalid tag", invalidLayoutTag).
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
 					Exec()
 			})
 		})

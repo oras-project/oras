@@ -45,13 +45,10 @@ func (target *Target) ValidateOCILayoutReference() error {
 	if target.Type != TargetTypeOCILayout || target.Reference == "" {
 		return nil
 	}
-	if target.IsOCILayout {
-		if strings.Contains(target.RawReference, "@") {
-			return properties.Reference{Digest: target.Reference}.ValidateDigest()
-		}
-		return ValidateOCILayoutTag(target.Reference)
+	if target.IsOCILayout && strings.Contains(target.RawReference, "@") {
+		return properties.Reference{Digest: target.Reference}.ValidateDigest()
 	}
-	return validateOCILayoutPathReference(target.Reference)
+	return validateOCILayoutRefName(target.Reference)
 }
 
 // ociRefNameRegexp mirrors the unexported refNameRegexp in oras-go's
@@ -59,7 +56,7 @@ func (target *Target) ValidateOCILayoutReference() error {
 // A-Za-z0-9 and separators -._:@/+). Keep in sync with Store.Tag validation.
 var ociRefNameRegexp = regexp.MustCompile(`^[A-Za-z0-9._:@/+-]+$`)
 
-func validateOCILayoutPathReference(raw string) error {
+func validateOCILayoutRefName(raw string) error {
 	if !ociRefNameRegexp.MatchString(raw) {
 		return fmt.Errorf("%w: %q", errdef.ErrInvalidReference, raw)
 	}

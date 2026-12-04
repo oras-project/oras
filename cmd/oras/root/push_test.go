@@ -116,30 +116,51 @@ func Test_pushCmd_invalidExtraTag(t *testing.T) {
 }
 
 func Test_pushCmd_invalidOCILayoutReference(t *testing.T) {
+	layoutDir := filepath.Join(t.TempDir(), "layout")
 	cmd := pushCmd()
 	cmd.SetArgs([]string{
 		"--oci-layout",
-		filepath.Join(t.TempDir(), "layout") + ":BAD TAG",
+		layoutDir + ":BAD TAG",
 		"hi.txt",
 	})
 
 	err := cmd.Execute()
-	if err == nil || err.Error() != `invalid reference: invalid tag "BAD TAG"` {
-		t.Fatalf("got error %v, want invalid tag reference error", err)
+	if err == nil || !stderrors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), "BAD TAG") {
+		t.Fatalf("got error %v, want ErrInvalidReference for BAD TAG", err)
+	}
+	if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
+		t.Fatalf("layout directory %q should not exist, statErr=%v", layoutDir, statErr)
 	}
 }
 
-func Test_pushCmd_invalidOCILayoutReferenceWithSlash(t *testing.T) {
-	cmd := pushCmd()
-	cmd.SetArgs([]string{
-		"--oci-layout",
-		filepath.Join(t.TempDir(), "layout") + ":foo/bar",
-		"hi.txt",
-	})
+func Test_pushCmd_OCILayoutRefName(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
-	err := cmd.Execute()
-	if err == nil || err.Error() != `invalid reference: invalid tag "foo/bar"` {
-		t.Fatalf("got error %v, want invalid tag reference error", err)
+	for _, ref := range []string{"v1.0.0+build", "-lead", "foo/bar"} {
+		t.Run(ref, func(t *testing.T) {
+			layoutDir := filepath.Join(t.TempDir(), "layout")
+			cmd := pushCmd()
+			cmd.SetArgs([]string{
+				"--oci-layout",
+				"--disable-path-validation",
+				layoutDir + ":" + ref,
+				filePath,
+			})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("ref %q: unexpected error: %v", ref, err)
+			}
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatalf("ref %q: failed to open layout: %v", ref, err)
+			}
+			if _, err := store.Resolve(context.Background(), ref); err != nil {
+				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
+			}
+		})
 	}
 }
 
