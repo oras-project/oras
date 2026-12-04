@@ -54,8 +54,9 @@ func (target *Target) ValidateOCILayoutReference() error {
 	return validateOCILayoutPathReference(target.Reference)
 }
 
-// ociRefNameRegexp matches the org.opencontainers.image.ref.name character set
-// enforced by oras-go's oci.Store: alphanum A-Za-z0-9 and separators -._:@/+.
+// ociRefNameRegexp mirrors the unexported refNameRegexp in oras-go's
+// content/oci/oci.go (org.opencontainers.image.ref.name charset: alphanum
+// A-Za-z0-9 and separators -._:@/+). Keep in sync with Store.Tag validation.
 var ociRefNameRegexp = regexp.MustCompile(`^[A-Za-z0-9._:@/+-]+$`)
 
 func validateOCILayoutPathReference(raw string) error {
