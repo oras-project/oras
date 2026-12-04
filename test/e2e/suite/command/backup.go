@@ -693,6 +693,31 @@ var _ = Describe("ORAS users:", func() {
 				Exec()
 		})
 
+		It("should keep the referrers of each repository with it", func() {
+			// two repositories holding the same image, where only the first one has a referrer
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA, repoB := backupTestRepo("multi-repo-referrers-a"), backupTestRepo("multi-repo-referrers-b")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoB, foobar.Tag)).Exec()
+			ORAS("attach", "--artifact-type", "test/backup", RegistryRef(ZOTHost, repoA, foobar.Tag), fmt.Sprintf("%s:%s", foobar.AttachFileName, foobar.AttachFileMedia)).
+				WithWorkDir(PrepareTempFiles()).
+				Exec()
+
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-referrers")
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, fmt.Sprintf("%s/%s", ZOTHost, repoA), fmt.Sprintf("%s/%s", ZOTHost, repoB)).
+				MatchKeyWords(fmt.Sprintf("%s with 1 referrer(s)", RegistryRef(ZOTHost, repoA, foobar.Tag)), fmt.Sprintf("%s with 0 referrer(s)", RegistryRef(ZOTHost, repoB, foobar.Tag))).
+				Exec()
+
+			// the referrer is restored to the repository it came from only
+			dstRepo := backupTestRepo("multi-repo-referrers-restore")
+			ORAS("restore", "--input", outDir, fmt.Sprintf("%s/%s", ZOTHost, dstRepo)).Exec()
+			discover := func(ref string) string {
+				return strings.TrimSpace(string(ORAS("discover", ref, "--format", "go-template={{range .referrers}}{{println .digest}}{{end}}").Exec().Out.Contents()))
+			}
+			Expect(discover(RegistryRef(ZOTHost, dstRepo+"/"+repoA, foobar.Tag))).To(Equal(discover(RegistryRef(ZOTHost, repoA, foobar.Tag))))
+			Expect(discover(RegistryRef(ZOTHost, dstRepo+"/"+repoB, foobar.Tag))).To(BeEmpty())
+		})
+
 		It("should fail to back up repositories from more than one registry", func() {
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-registry")
 			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).

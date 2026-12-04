@@ -18,6 +18,7 @@ package root
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -29,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -1056,5 +1058,157 @@ func Test_restoreCmd_invalidInclude(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "invalid --include pattern") {
 		t.Fatalf("Execute() error = %v, want invalid --include pattern", err)
+	}
+}
+
+func Test_doRestore_referrersPerRepository(t *testing.T) {
+	ctx := context.Background()
+	// back up two repositories holding the same artifact, where only
+	// localhost:5000/a has a referrer
+	sources, referrer := newReferrerBackupTestSources(t)
+	backupDir := t.TempDir()
+	layout, err := oci.New(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupOpts := &backupOptions{
+		output:           backupDir,
+		outputFormat:     outputFormatDir,
+		includeReferrers: true,
+		sources:          []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}, {repository: "localhost:5000/b", tags: []string{"v1"}}},
+	}
+	recorder := &displaytest.CallRecorder{}
+	newSource := func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return sources[repo], nil
+	}
+	if err := doBackup(ctx, backupOpts, logrus.New(), newSource, layout, backupDir, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder}); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := func(t *testing.T, input string) map[string]*memory.Store {
+		t.Helper()
+		opts := &restoreOptions{input: input, target: "registry.example.com/ns"}
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		if err := doRestore(ctx, opts, logrus.New(), newTarget, time.Now(),
+			&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+			&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatal(err)
+		}
+		return stores
+	}
+	hasReferrer := func(t *testing.T, store *memory.Store) bool {
+		t.Helper()
+		exists, err := store.Exists(ctx, referrer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return exists
+	}
+
+	t.Run("referrers are restored to their repository only", func(t *testing.T) {
+		stores := restore(t, backupDir)
+		if !hasReferrer(t, stores["registry.example.com/ns/a"]) {
+			t.Error("referrer of localhost:5000/a is not restored to registry.example.com/ns/a")
+		}
+		if hasReferrer(t, stores["registry.example.com/ns/b"]) {
+			t.Error("referrer of localhost:5000/a is restored to registry.example.com/ns/b")
+		}
+	})
+
+	t.Run("backup without recorded referrers restores every referrer", func(t *testing.T) {
+		// a backup created by an earlier version records no referrers
+		legacyDir := t.TempDir()
+		if err := os.CopyFS(legacyDir, os.DirFS(backupDir)); err != nil {
+			t.Fatal(err)
+		}
+		indexPath := filepath.Join(legacyDir, "index.json")
+		indexBytes, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var index ocispec.Index
+		if err := json.Unmarshal(indexBytes, &index); err != nil {
+			t.Fatal(err)
+		}
+		for _, desc := range index.Manifests {
+			delete(desc.Annotations, annotationBackupReferrers)
+		}
+		if indexBytes, err = json.Marshal(index); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(indexPath, indexBytes, 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		stores := restore(t, legacyDir)
+		for _, repo := range []string{"registry.example.com/ns/a", "registry.example.com/ns/b"} {
+			if !hasReferrer(t, stores[repo]) {
+				t.Errorf("referrer is not restored to %q", repo)
+			}
+		}
+	})
+}
+
+func Test_recordedReferrers(t *testing.T) {
+	d1, d2 := digest.FromString("r1"), digest.FromString("r2")
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		want        map[digest.Digest]bool
+		wantOK      bool
+		wantErr     bool
+	}{
+		{name: "no record", annotations: map[string]string{ocispec.AnnotationRefName: "localhost:5000/a:v1"}},
+		{name: "no referrers", annotations: map[string]string{annotationBackupReferrers: ""}, want: map[digest.Digest]bool{}, wantOK: true},
+		{name: "referrers", annotations: map[string]string{annotationBackupReferrers: d1.String() + "," + d2.String()}, want: map[digest.Digest]bool{d1: true, d2: true}, wantOK: true},
+		{name: "invalid digest", annotations: map[string]string{annotationBackupReferrers: d1.String() + ",foo"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok, err := recordedReferrers(ocispec.Descriptor{Annotations: tt.annotations})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("recordedReferrers() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if ok != tt.wantOK || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("recordedReferrers() = %v, %v, want %v, %v", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+func Test_doRestore_invalidRecordedReferrers(t *testing.T) {
+	ctx := context.Background()
+	layoutDir := t.TempDir()
+	layout, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := oras.PackManifest(ctx, layout, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc.Annotations = map[string]string{annotationBackupReferrers: "foo"}
+	if err := layout.Tag(ctx, desc, "localhost:5000/a:v1"); err != nil {
+		t.Fatal(err)
+	}
+	opts := &restoreOptions{input: layoutDir, target: "registry.example.com"}
+	recorder := &displaytest.CallRecorder{}
+	newTarget, _ := newRestoreTestTargets()
+	err = doRestore(ctx, opts, logrus.New(), newTarget, time.Now(),
+		&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+		&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+	if err == nil || !strings.Contains(err.Error(), annotationBackupReferrers) {
+		t.Fatalf("doRestore() error = %v, want an invalid %s", err, annotationBackupReferrers)
+	}
+
+	// the annotation is not read when referrers are excluded
+	opts.excludeReferrers = true
+	if err := doRestore(ctx, opts, logrus.New(), newTarget, time.Now(),
+		&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+		&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+		t.Fatalf("doRestore() with excluded referrers error = %v", err)
 	}
 }

@@ -49,7 +49,7 @@ Where each repository reference follows the format:
 - **All tags**: If no tags specified for a repository, all tags in that repository are backed up
 - **Selective tags**: Tags can be specified per repository using comma-separated list
 - **Deduplication**: Blobs are deduplicated across all repositories in the backup
-- **Referrers**: When `--include-referrers` is used, referrers for all specified artifacts are included
+- **Referrers**: When `--include-referrers` is used, referrers for all specified artifacts are included. Each tag keeps only the referrers it has in its own repository, even when several repositories hold the same manifest (see [Referrer Lists](#referrer-lists-referrers-tag-schema))
 - **Registry-specific flags**: All registry-related flags (authentication, TLS, etc.) apply to the single target registry
 
 ### Examples
@@ -517,6 +517,83 @@ This auto-detection maintains backward compatibility while enabling new capabili
 
 > [!NOTE]
 > The full reference format in `org.opencontainers.image.ref.name` conforms to the OCI spec's reference grammar: `component ("/" component)*` where each component matches `alphanum (separator alphanum)*` with character set `A-Za-z0-9` and separators `-._:@/+`.
+
+### Referrer Lists (Referrers Tag Schema)
+
+An OCI image layout has no notion of repositories, and tools find referrers in it by scanning manifests for a matching `subject` digest. When several repositories in one backup hold the same manifest, that scan cannot tell which repository each referrer came from. Without more information, a signature attached in one repository would be restored into every repository holding the manifest ([#2478](https://github.com/oras-project/oras/issues/2478)).
+
+To keep referrers with their repository, the backup stores each repository's referrer lists in the format the [OCI Distribution Specification v1.1](https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema) defines for registries without the Referrers API, the **referrers tag schema**:
+
+- A referrer list is an **image index** whose `manifests` are the descriptors of the subject's **direct** referrers, including each referrer's `artifactType` and annotations.
+- The list is tagged `<alg>-<encoded digest>` of the subject (for example `sha256-5cf1b480…`, with the encoded digest limited to 64 characters as the specification requires) **in the repository it belongs to**. In a multi-repository backup, the tag goes into `org.opencontainers.image.ref.name` as a full reference, like every other entry: `<registry>/<repository>:<alg>-<encoded digest>`.
+- Referrers of referrers are not flattened into the list. Each subject that has referrers gets its own list, as it would in a registry. For an image index, the manifests it lists get their own lists too.
+
+No new annotation is defined, and the size of a list does not affect `index.json`: each list is a separate blob, and `index.json` holds one entry per repository and subject.
+
+**Example:** `localhost:5000/hello:v1` and `localhost:5000/other/app:1.0` hold the same image. In `hello`, the image has an SBOM and a signature, and the SBOM has a signature of its own. `other/app` has no referrers, so it has no list.
+
+```
+index.json entries (org.opencontainers.image.ref.name -> content)
+  localhost:5000/hello:v1                   -> sha256:5cf1b480…  image manifest
+  localhost:5000/other/app:1.0              -> sha256:5cf1b480…  same image manifest
+  localhost:5000/hello:sha256-5cf1b480…     -> image index [SBOM, signature]
+  localhost:5000/hello:sha256-084ff461…     -> image index [signature on the SBOM]
+  (no ref.name)                             -> the three referrer manifests
+```
+
+The list for `hello`'s image, stored as a blob:
+
+```json
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.index.v1+json",
+  "manifests": [
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:084ff461…",
+      "size": 812,
+      "artifactType": "application/spdx+json"
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:cf719c91…",
+      "size": 726,
+      "artifactType": "application/vnd.example.sig"
+    }
+  ]
+}
+```
+
+#### Backup Behavior
+
+With `--include-referrers`, for each tag, `oras backup`:
+
+1. Copies the artifact and its referrers from the source repository, as today.
+2. Writes, for the tag's manifest and for every subject in its referrer tree, an image index listing that subject's direct referrers **in the source repository**, and tags it `<registry>/<repository>:<alg>-<encoded digest>`.
+
+Two tags in the same repository that point to the same manifest share one list.
+
+#### Restore Behavior
+
+`oras restore` treats an entry as a referrer list, not as a tag, when its tag has the form `<alg>-<encoded digest>`, its content is an image index, and the digest is that of a manifest in the backup. Referrer lists are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags.
+
+For each tag it restores, only the referrers reachable through that repository's lists are restored and counted. A subject without a list in that repository has no referrers there. With `--exclude-referrers`, referrer lists are ignored and no referrers are restored.
+
+When the target registry supports the Referrers API, the referrers are pushed and the registry builds its own lists. Otherwise, ORAS maintains the `<alg>-<encoded digest>` tags in the target repository, as for any push of a referrer.
+
+> [!NOTE]
+> A repository backed up without `--include-referrers` from a registry that lacks the Referrers API may already contain `<alg>-<encoded digest>` tags created by clients. Backup stores them like any other tag, and restore reads them as that repository's referrer lists. This matches the state of the source repository.
+
+> [!IMPORTANT]
+> `oras backup` and `oras restore` are experimental, and this format is not compatible with backups made by earlier versions of ORAS, which contain no referrer lists. Restoring such a backup restores no referrers. When a backup contains referrers of a tag's manifest but the tag's repository has no list for it, `oras restore` warns that the referrers are skipped and recommends creating the backup again with the current version.
+
+#### Why Not a Custom Annotation?
+
+An earlier draft recorded each tag's referrers as a comma-separated list of digests in an `org.oras.backup.referrers` annotation on its `index.json` entry. The referrers tag schema is preferred because:
+
+- **It is standard:** other tools that implement the distribution specification can read the lists, and ORAS does not have to define and maintain a new format.
+- **It scales:** an annotation grows with every referrer, is repeated for every tag that shares the manifest, and is rewritten with all of `index.json` on every tag change. A list is a separate blob.
+- **It matches registries:** lists are per repository and per subject and contain direct referrers only.
 
 ## Rules File Format
 

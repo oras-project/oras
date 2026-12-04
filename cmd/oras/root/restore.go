@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -275,9 +276,17 @@ func doRestore(
 	for i, tag := range tags {
 		dstRef := dstRepos[i] + ":" + tag
 		var referrerCount int
+		tagCopyGraphOpts := extCopyGraphOpts
 		if !opts.excludeReferrers {
+			recorded, ok, err := recordedReferrers(roots[i])
+			if err != nil {
+				return fmt.Errorf("invalid entry %q in the backup: %w", srcRefs[i], err)
+			}
+			if ok {
+				tagCopyGraphOpts.FindPredecessors = onlyRecordedReferrers(extCopyGraphOpts.FindPredecessors, recorded)
+			}
 			// count referrers from source
-			referrerCount, err = countReferrers(ctx, srcOCI, tag, roots[i], extCopyGraphOpts)
+			referrerCount, err = countReferrers(ctx, srcOCI, tag, roots[i], tagCopyGraphOpts)
 			if err != nil {
 				return fmt.Errorf("failed to count referrers for tag %q: %w", tag, err)
 			}
@@ -314,7 +323,7 @@ func doRestore(
 				_, err := oras.Copy(ctx, srcOCI, srcRefs[i], trackedDst, tag, copyOpts)
 				return err
 			}
-			return recursiveCopy(ctx, srcOCI, trackedDst, tag, roots[i], extCopyGraphOpts)
+			return recursiveCopy(ctx, srcOCI, trackedDst, tag, roots[i], tagCopyGraphOpts)
 		}(); err != nil {
 			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRepos[i], oerrors.UnwrapCopyError(err))
 		}
@@ -326,6 +335,49 @@ func doRestore(
 
 	duration := time.Since(startTime)
 	return metadataHandler.OnRestoreCompleted(len(tags), opts.target, duration)
+}
+
+// recordedReferrers returns the digests of the referrers that backup recorded
+// for root in annotationBackupReferrers, and whether any record exists.
+// Backups created by earlier versions, or without --include-referrers, have no
+// record.
+func recordedReferrers(root ocispec.Descriptor) (map[digest.Digest]bool, bool, error) {
+	value, ok := root.Annotations[annotationBackupReferrers]
+	if !ok {
+		return nil, false, nil
+	}
+	recorded := make(map[digest.Digest]bool)
+	if value == "" {
+		return recorded, true, nil
+	}
+	for _, s := range strings.Split(value, ",") {
+		dgst, err := digest.Parse(s)
+		if err != nil {
+			return nil, false, fmt.Errorf("invalid digest %q in annotation %s: %w", s, annotationBackupReferrers, err)
+		}
+		recorded[dgst] = true
+	}
+	return recorded, true, nil
+}
+
+// onlyRecordedReferrers wraps findPredecessors to return only the referrers in
+// recorded. The backup layout finds referrers by subject digest only, so
+// without the filter a tag would be restored with the referrers of every
+// repository in the backup that holds the same manifest.
+func onlyRecordedReferrers(findPredecessors func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error), recorded map[digest.Digest]bool) func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		descs, err := findPredecessors(ctx, src, desc)
+		if err != nil {
+			return nil, err
+		}
+		kept := make([]ocispec.Descriptor, 0, len(descs))
+		for _, predecessor := range descs {
+			if recorded[predecessor.Digest] {
+				kept = append(kept, predecessor)
+			}
+		}
+		return kept, nil
+	}
 }
 
 // warnIfReplacingIndex warns when pushing a single manifest would narrow an
