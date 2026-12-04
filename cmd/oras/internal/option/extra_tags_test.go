@@ -15,7 +15,12 @@ limitations under the License.
 
 package option
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/oras-project/oras-go/v3/errdef"
+)
 
 func TestValidateExtraTags(t *testing.T) {
 	tests := []struct {
@@ -131,6 +136,22 @@ func TestTarget_ValidateOCILayoutReference(t *testing.T) {
 			target: Target{Type: TargetTypeOCILayout, Reference: "v1"},
 		},
 		{
+			name:   "oci-layout-path tag with build metadata",
+			target: Target{Type: TargetTypeOCILayout, Reference: "v1.0.0+build"},
+		},
+		{
+			name:   "oci-layout-path mixed-case repository and tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "Foo/Bar:v1"},
+		},
+		{
+			name:   "oci-layout-path edge hyphen and underscore tags",
+			target: Target{Type: TargetTypeOCILayout, Reference: "_foo"},
+		},
+		{
+			name:   "oci-layout-path trailing hyphen tag",
+			target: Target{Type: TargetTypeOCILayout, Reference: "foo-"},
+		},
+		{
 			name:   "oci-layout-path bare digest",
 			target: Target{Type: TargetTypeOCILayout, Reference: validDigest},
 		},
@@ -159,23 +180,33 @@ func TestTarget_ValidateOCILayoutReference(t *testing.T) {
 			target: Target{Type: TargetTypeOCILayout, Reference: "example.com:@" + validDigest},
 		},
 		{
-			name:    "oci-layout-path invalid bare tag",
+			name:    "oci-layout-path invalid bare tag with space",
 			target:  Target{Type: TargetTypeOCILayout, Reference: "EVIL TAG"},
 			wantErr: true,
 		},
 		{
-			name:    "oci-layout-path invalid repository tag",
+			name:    "oci-layout-path invalid repository tag with space",
 			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com/repo:EVIL TAG"},
 			wantErr: true,
 		},
 		{
-			name:    "oci-layout-path invalid host tag",
+			name:    "oci-layout-path invalid host tag with space",
 			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com:EVIL TAG"},
 			wantErr: true,
 		},
 		{
-			name:    "oci-layout-path invalid digest",
-			target:  Target{Type: TargetTypeOCILayout, Reference: "example.com/repo@not-a-digest"},
+			name:    "oci-layout-path invalid character exclamation",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "foo!bar"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid control character newline",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "foo\n"},
+			wantErr: true,
+		},
+		{
+			name:    "oci-layout-path invalid control character tab",
+			target:  Target{Type: TargetTypeOCILayout, Reference: "foo\t"},
 			wantErr: true,
 		},
 	}
@@ -185,6 +216,9 @@ func TestTarget_ValidateOCILayoutReference(t *testing.T) {
 			err := tt.target.ValidateOCILayoutReference()
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateOCILayoutReference() error = %v, wantErr %t", err, tt.wantErr)
+			}
+			if tt.wantErr && !errors.Is(err, errdef.ErrInvalidReference) {
+				t.Fatalf("ValidateOCILayoutReference() error = %v, want ErrInvalidReference", err)
 			}
 		})
 	}

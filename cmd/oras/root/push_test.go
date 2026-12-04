@@ -162,11 +162,35 @@ func Test_pushCmd_invalidOCILayoutPathReference(t *testing.T) {
 				filePath,
 			})
 			err := cmd.Execute()
-			if err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
-				t.Fatalf("ref %q: got error %v, want invalid tag reference error", ref, err)
+			if err == nil || !stderrors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), ref) {
+				t.Fatalf("ref %q: got error %v, want ErrInvalidReference containing %q", ref, err, ref)
 			}
 			if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
 				t.Fatalf("ref %q: layout directory %q should not exist, statErr=%v", ref, layoutDir, statErr)
+			}
+		}
+	})
+
+	t.Run("accepts oci.Store ref.name references", func(t *testing.T) {
+		for _, ref := range []string{"v1.0.0+build", "Foo/Bar:v1"} {
+			layoutDir := filepath.Join(t.TempDir(), "layout")
+			cmd := pushCmd()
+			cmd.SetArgs([]string{
+				"--oci-layout-path",
+				layoutDir,
+				"--disable-path-validation",
+				ref,
+				filePath,
+			})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("ref %q: unexpected error: %v", ref, err)
+			}
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatalf("ref %q: failed to open layout: %v", ref, err)
+			}
+			if _, err := store.Resolve(context.Background(), ref); err != nil {
+				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
 			}
 		}
 	})
@@ -198,8 +222,8 @@ func Test_pushCmd_invalidOCILayoutPathReference(t *testing.T) {
 			"example.com/repo:BAD TAG",
 			filePath,
 		})
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
-			t.Fatalf("got error %v, want invalid tag reference error", err)
+		if err := cmd.Execute(); err == nil || !stderrors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), "BAD TAG") {
+			t.Fatalf("got error %v, want ErrInvalidReference for BAD TAG", err)
 		}
 		after, err := os.ReadFile(indexPath)
 		if err != nil {

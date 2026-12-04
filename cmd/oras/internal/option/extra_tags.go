@@ -19,12 +19,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/repository"
 )
 
@@ -53,39 +54,15 @@ func (target *Target) ValidateOCILayoutReference() error {
 	return validateOCILayoutPathReference(target.Reference)
 }
 
-func validateOCILayoutPathReference(raw string) error {
-	if contentutil.IsDigest(raw) {
-		return nil
-	}
-	if strings.Contains(raw, "/") {
-		_, err := repository.ParseReference(raw)
-		return err
-	}
-	if before, digestPart, hasDigest := strings.Cut(raw, "@"); hasDigest {
-		if err := (properties.Reference{Digest: digestPart}.ValidateDigest()); err != nil {
-			return err
-		}
-		if before == "" {
-			return nil
-		}
-		before = strings.TrimSuffix(before, ":")
-		return validateOCILayoutPathPrefixOrTag(before)
-	}
-	return validateOCILayoutPathPrefixOrTag(raw)
-}
+// ociRefNameRegexp matches the org.opencontainers.image.ref.name character set
+// enforced by oras-go's oci.Store: alphanum A-Za-z0-9 and separators -._:@/+.
+var ociRefNameRegexp = regexp.MustCompile(`^[A-Za-z0-9._:@/+-]+$`)
 
-func validateOCILayoutPathPrefixOrTag(raw string) error {
-	if prefix, tag, hasColon := strings.Cut(raw, ":"); hasColon {
-		ref := properties.Reference{
-			Registry: strings.ToLower(prefix),
-			Tag:      tag,
-		}
-		if err := ref.ValidateRegistry(); err != nil {
-			return err
-		}
-		return ref.ValidateTag()
+func validateOCILayoutPathReference(raw string) error {
+	if !ociRefNameRegexp.MatchString(raw) {
+		return fmt.Errorf("%w: %q", errdef.ErrInvalidReference, raw)
 	}
-	return ValidateOCILayoutTag(raw)
+	return nil
 }
 
 // ValidateExtraTags validates additional destination tags.

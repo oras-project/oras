@@ -2232,8 +2232,8 @@ func Test_copyCmd_invalidOCILayoutDestinationReference(t *testing.T) {
 			cmd := copyCmd()
 			cmd.SetArgs(tt.args(dstDir))
 			err := cmd.Execute()
-			if err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
-				t.Fatalf("got error %v, want invalid tag reference error", err)
+			if err == nil || !errors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), "BAD TAG") {
+				t.Fatalf("got error %v, want ErrInvalidReference for BAD TAG", err)
 			}
 			if _, statErr := os.Stat(dstDir); !os.IsNotExist(statErr) {
 				t.Fatalf("destination layout directory %q should not exist, statErr=%v", dstDir, statErr)
@@ -2255,8 +2255,8 @@ func Test_copyCmd_invalidOCILayoutDestinationReference(t *testing.T) {
 
 			cmd := copyCmd()
 			cmd.SetArgs(tt.args(dstDir))
-			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), `invalid reference: invalid tag "BAD TAG"`) {
-				t.Fatalf("got error %v, want invalid tag reference error", err)
+			if err := cmd.Execute(); err == nil || !errors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), "BAD TAG") {
+				t.Fatalf("got error %v, want ErrInvalidReference for BAD TAG", err)
 			}
 			after, err := os.ReadFile(indexPath)
 			if err != nil {
@@ -2267,4 +2267,22 @@ func Test_copyCmd_invalidOCILayoutDestinationReference(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("to-oci-layout-path accepts oci.Store ref.name references", func(t *testing.T) {
+		for _, ref := range []string{"v1.0.0+build", "Foo/Bar:v1"} {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			cmd := copyCmd()
+			cmd.SetArgs([]string{"--from-oci-layout", srcDir + ":v1", "--to-oci-layout-path", dstDir, ref})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("ref %q: unexpected error: %v", ref, err)
+			}
+			dstStore, err := oci.New(dstDir)
+			if err != nil {
+				t.Fatalf("ref %q: failed to open dst store: %v", ref, err)
+			}
+			if _, err := dstStore.Resolve(ctx, ref); err != nil {
+				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
+			}
+		}
+	})
 }
