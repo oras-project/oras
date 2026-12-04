@@ -643,6 +643,38 @@ oras restore --input backup.tar registry.mycompany.com/mirror
 > [!NOTE]
 > The full reference format in `org.opencontainers.image.ref.name` conforms to the OCI spec's reference grammar: `component ("/" component)*` where each component matches `alphanum (separator alphanum)*` with character set `A-Za-z0-9` and separators `-._:@/+`.
 
+### Referrers Annotation (`org.oras.backup.referrers`)
+
+An OCI image layout finds referrers by subject digest only. When several repositories in one backup hold the same manifest, the layout alone cannot tell which repository each referrer belongs to. Without more information, a signature attached in one repository would be restored into every repository holding that manifest.
+
+To prevent this, `oras backup --include-referrers` records the referrers each tag has in its source repository. The record is an `org.oras.backup.referrers` annotation on the tag's `index.json` entry: a comma-separated, sorted list of referrer digests. It includes referrers of referrers and, for an image index, referrers of the manifests it lists. An empty value means the tag has no referrers.
+
+```json
+{
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "digest": "sha256:176ac222...",
+  "size": 593,
+  "annotations": {
+    "org.opencontainers.image.ref.name": "localhost:5000/hello:v1",
+    "org.oras.backup.referrers": "sha256:b8f536a2..."
+  }
+}
+```
+
+`oras restore` uses the annotation as follows:
+
+- **Annotation present**: only the recorded referrers are restored with the tag, and only they are counted in the output.
+- **Annotation absent**: every referrer of the tag's manifest in the layout is restored. This covers backups made by earlier versions of ORAS and backups made without `--include-referrers`.
+- **Invalid digest in the annotation**: restore fails, unless `--exclude-referrers` is used.
+
+> [!NOTE]
+> Entries without the annotation fall back to restoring every referrer of their manifest, including referrers that another repository in the same layout contributed. This can happen when:
+>
+> - a backup without `--include-referrers` is written into an existing output, which replaces the tag's entry and drops its annotation;
+> - an output created by an earlier version of ORAS is extended with a multi-repository backup that holds the same manifest.
+>
+> To keep the referrers of each repository separate, back up into a new output with `--include-referrers`.
+
 ## Rules File Format
 
 The rules file uses JSON format for defining complex restore scenarios:
