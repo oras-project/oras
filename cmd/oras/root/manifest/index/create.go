@@ -120,7 +120,7 @@ Example - Create an index and output the index to stdout, auto push will be disa
 
 func createIndex(cmd *cobra.Command, opts createOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	target, err := opts.NewTarget(opts.Common, logger)
+	target, err := opts.NewExistingTarget(opts.Common, logger)
 	if err != nil {
 		return err
 	}
