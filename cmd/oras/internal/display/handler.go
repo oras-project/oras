@@ -299,6 +299,20 @@ func NewRepoListHandler(out io.Writer, format option.Format, registry, namespace
 	return handler, nil
 }
 
+// NewCheckStatusHandler returns a status handler for check command. A terminal
+// shows the progress of each node, and a text format without one prints a line
+// per node. Other formats print no status.
+func NewCheckStatusHandler(printer *output.Printer, tty *os.File, format option.Format) status.CheckHandler {
+	switch {
+	case tty != nil:
+		return status.NewTTYCheckHandler(tty)
+	case format.Type == option.FormatTypeText.Name:
+		return status.NewTextCheckHandler(printer)
+	default:
+		return status.NewDiscardHandler()
+	}
+}
+
 // NewCheckHandler returns a metadata handler for check command.
 func NewCheckHandler(printer *output.Printer, format option.Format) (metadata.CheckHandler, error) {
 	switch format.Type {

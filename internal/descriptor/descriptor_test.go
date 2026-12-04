@@ -103,3 +103,19 @@ func TestDescriptor_GenerateContentKey(t *testing.T) {
 		t.Fatalf("GenerateContentKey got %v, want %v", got, expected)
 	}
 }
+
+func TestIsForeignLayer(t *testing.T) {
+	for mediaType, want := range map[string]bool{
+		"application/vnd.oci.image.layer.nondistributable.v1.tar":      true,
+		"application/vnd.oci.image.layer.nondistributable.v1.tar+gzip": true,
+		"application/vnd.oci.image.layer.nondistributable.v1.tar+zstd": true,
+		"application/vnd.docker.image.rootfs.foreign.diff.tar.gzip":    true,
+		"application/vnd.oci.image.layer.v1.tar+gzip":                  false,
+		"application/vnd.test.nondistributable.thing":                  false,
+		"application/vnd.docker.image.rootfs.diff.tar.gzip":            false,
+	} {
+		if got := descriptor.IsForeignLayer(ocispec.Descriptor{MediaType: mediaType}); got != want {
+			t.Errorf("IsForeignLayer(%q) = %v, want %v", mediaType, got, want)
+		}
+	}
+}

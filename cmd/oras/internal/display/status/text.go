@@ -456,3 +456,61 @@ func (bph *TextBlobPushHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTa
 func (bph *TextBlobPushHandler) StopTracking() error {
 	return nil
 }
+
+// TextCheckHandler handles text status output for check events.
+type TextCheckHandler struct {
+	printer *output.Printer
+
+	mu sync.Mutex
+	// printed holds the digests that have a status line. A node that is checked
+	// again, such as a blob shared by several tags, is not printed again.
+	printed map[digest.Digest]bool
+}
+
+// NewTextCheckHandler returns a new handler for check status events.
+func NewTextCheckHandler(printer *output.Printer) CheckHandler {
+	return &TextCheckHandler{printer: printer, printed: make(map[digest.Digest]bool)}
+}
+
+// TrackSource returns the source as is, since the status is printed as lines.
+func (*TextCheckHandler) TrackSource(src content.ReadOnlyStorage) (content.ReadOnlyStorage, StopTrackSourceFunc, error) {
+	return src, discardStopTrack, nil
+}
+
+// OnCheckSkipped implements CheckHandler.
+func (h *TextCheckHandler) OnCheckSkipped(_ context.Context, desc ocispec.Descriptor) error {
+	return h.printOnce(desc, CheckPromptVerified)
+}
+
+// OnCheckSwept implements CheckHandler. Swept blobs are not nodes of the
+// artifact, so no line is printed for them.
+func (*TextCheckHandler) OnCheckSwept(_ context.Context, _ ocispec.Descriptor) error {
+	return nil
+}
+
+// PreCheck implements CheckHandler.
+func (*TextCheckHandler) PreCheck(_ context.Context, _ ocispec.Descriptor) error {
+	return nil
+}
+
+// PostCheck implements CheckHandler.
+func (h *TextCheckHandler) PostCheck(_ context.Context, desc ocispec.Descriptor, checkErr error) error {
+	if checkErr != nil {
+		return h.printOnce(desc, CheckPromptFailed)
+	}
+	return h.printOnce(desc, CheckPromptVerified)
+}
+
+// printOnce prints the status of a digest the first time it is seen.
+func (h *TextCheckHandler) printOnce(desc ocispec.Descriptor, state string) error {
+	if desc.Digest != "" {
+		h.mu.Lock()
+		seen := h.printed[desc.Digest]
+		h.printed[desc.Digest] = true
+		h.mu.Unlock()
+		if seen {
+			return nil
+		}
+	}
+	return h.printer.PrintStatus(desc, state)
+}

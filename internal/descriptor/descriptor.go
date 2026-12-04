@@ -80,3 +80,18 @@ func GetTitleOrMediaType(desc ocispec.Descriptor) (name string, isTitle bool) {
 func GenerateContentKey(desc ocispec.Descriptor) string {
 	return desc.Digest.String() + desc.Annotations[ocispec.AnnotationTitle]
 }
+
+// IsForeignLayer checks if a descriptor describes a foreign (non-distributable)
+// layer, whose content is not stored in the target it is referenced from.
+// These are the media types that oras-go leaves out of its graph operations.
+func IsForeignLayer(desc ocispec.Descriptor) bool {
+	switch desc.MediaType {
+	case ocispec.MediaTypeImageLayerNonDistributable, //nolint:staticcheck // still produced by existing images
+		ocispec.MediaTypeImageLayerNonDistributableGzip, //nolint:staticcheck
+		ocispec.MediaTypeImageLayerNonDistributableZstd, //nolint:staticcheck
+		docker.MediaTypeForeignLayer:
+		return true
+	default:
+		return false
+	}
+}

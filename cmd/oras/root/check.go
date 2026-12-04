@@ -26,6 +26,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -44,19 +45,23 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
-	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
-	"oras.land/oras/internal/progress"
 )
 
 // defaultCheckConcurrency is the number of blobs checked at the same time
 // when --concurrency is not set to a positive value. It matches the default
 // used by oras-go's VerifyGraph.
 const defaultCheckConcurrency = 8
+
+// maxCheckManifestSize is the largest manifest or index that check reads into
+// memory, and the most of a blob that is read to find out what a digest
+// reference points to. It matches the default limit in oras-go.
+const maxCheckManifestSize = 4 * 1024 * 1024
 
 type checkOptions struct {
 	option.Common
@@ -187,10 +192,7 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	if err != nil {
 		return err
 	}
-	out := checkOutput{handler: handler, tty: opts.TTY}
-	if opts.Format.Type == option.FormatTypeText.Name && opts.TTY == nil {
-		out.status = opts.Printer.PrintStatus
-	}
+	out := checkOutput{handler: handler, status: display.NewCheckStatusHandler(opts.Printer, opts.TTY, opts.Format)}
 	isLayout := opts.Target.Type == option.TargetTypeOCILayout
 	if isLayout && opts.Reference == "" && (!opts.IsOCILayout || opts.Path == opts.RawReference) {
 		if opts.includeReferrers {
@@ -237,13 +239,167 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	return runCheckSession(ctx, src, opts.Path, references, resolveOpts, isLayout, opts.concurrency, out, referrers)
 }
 
-// checkOutput is where a check reports each node and its result.
+func doCheck(ctx context.Context, src oras.ReadOnlyTarget, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
+	return runCheckSession(ctx, src, "example", references, resolveOpts, isLayout, concurrency, out, nil)
+}
+
+func runCheckSession(ctx context.Context, src oras.ReadOnlyTarget, repository string, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput, referrers *referrerCheck) error {
+	if concurrency <= 0 {
+		concurrency = defaultCheckConcurrency
+	}
+	handler := out.statusHandler()
+	tracked, stop, err := handler.TrackSource(src)
+	if err != nil {
+		return err
+	}
+
+	session := &checkSession{
+		src:         src,
+		repository:  repository,
+		isLayout:    isLayout,
+		out:         out,
+		resolveOpts: resolveOpts,
+		stop:        stop,
+		remembered:  make(map[descKey]checkFinding),
+		referrers:   referrers,
+		requested:   make(map[digest.Digest]bool),
+	}
+	items, err := session.resolve(ctx, references)
+	if err != nil {
+		return err
+	}
+
+	session.verifier = &verifier{
+		src:         tracked,
+		status:      handler,
+		concurrency: concurrency,
+		known:       oras.NewVerifiedSet(),
+		remembered:  session.lookup,
+	}
+	defer session.stopProgress()
+
+	for _, item := range items {
+		if item.err == nil && item.desc.Digest != "" {
+			session.requested[item.desc.Digest] = true
+		}
+	}
+	var artifacts []model.CheckedArtifact
+	for _, item := range items {
+		if item.err != nil {
+			artifacts = append(artifacts, session.unresolved(item))
+			continue
+		}
+		artifact, verifyErr := session.verify(ctx, item)
+		artifacts = append(artifacts, artifact)
+		// A walk that stopped early is reported as incomplete and returns an
+		// error, so it is never read as a pass. Later tags are not checked.
+		if verifyErr != nil {
+			if err := session.render(false, artifacts); err != nil {
+				return err
+			}
+			return stoppedError(verifyErr)
+		}
+	}
+	return session.render(true, artifacts)
+}
+
+func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int, out checkOutput) error {
+	info, err := os.Stat(layoutPath)
+	if err != nil {
+		return fmt.Errorf("invalid argument %q: %w", layoutPath, err)
+	}
+	if concurrency <= 0 {
+		concurrency = defaultCheckConcurrency
+	}
+	lc := &layoutChecker{path: layoutPath, concurrency: concurrency, status: out.statusHandler()}
+	defer lc.stopProgress()
+
+	var outcome layoutOutcome
+	if info.IsDir() {
+		outcome, err = lc.checkDir(ctx)
+	} else {
+		outcome, err = lc.checkTar(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	// The progress display stops before the result is rendered.
+	lc.stopProgress()
+	if err := out.report(outcome.check(layoutPath)); err != nil {
+		return err
+	}
+
+	if outcome.stopped != nil {
+		return stoppedError(outcome.stopped)
+	}
+	return nil
+}
+
+// checkOutput is where a check reports the progress of each node and its result.
 type checkOutput struct {
-	// status prints the status of each node as it is checked; nil prints none.
-	status  func(desc ocispec.Descriptor, status string) error
+	// status reports the progress of each node; nil reports none.
+	status  status.CheckHandler
 	handler metadata.CheckHandler
-	// tty is the progress display. Nil keeps the text status lines.
-	tty *os.File
+}
+
+// statusHandler returns the status handler, or one that reports nothing.
+func (o checkOutput) statusHandler() status.CheckHandler {
+	if o.status == nil {
+		return status.NewDiscardHandler()
+	}
+	return o.status
+}
+
+// report renders a check and returns an error when it did not pass. An
+// incomplete check returns nil, so that the caller returns why it stopped. The
+// errors are plain: they must not wrap errdef.ErrNotFound or an
+// errcode.ErrorResponse, which Target.ModifyError would present as a registry
+// error.
+func (o checkOutput) report(check *model.Check) error {
+	if err := o.handler.OnChecked(check); err != nil {
+		return err
+	}
+	if err := o.handler.Render(); err != nil {
+		return err
+	}
+	if !check.Complete || check.OK {
+		return nil
+	}
+	if layout := check.Layout; layout != nil {
+		nodes, problems := len(layout.Failures), len(layout.Problems)
+		switch {
+		case nodes > 0 && problems > 0:
+			return fmt.Errorf("check failed: %d of %d nodes did not pass; %d layout problems", nodes, layout.Verified+nodes, problems)
+		case nodes > 0:
+			return fmt.Errorf("check failed: %d of %d nodes did not pass", nodes, layout.Verified+nodes)
+		case problems == 1:
+			return errors.New("check failed: 1 layout problem")
+		default:
+			return fmt.Errorf("check failed: %d layout problems", problems)
+		}
+	}
+	if len(check.Artifacts) == 1 {
+		artifact := check.Artifacts[0]
+		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(artifact.Failures), artifact.Verified+len(artifact.Failures))
+	}
+	failed := 0
+	for _, artifact := range check.Artifacts {
+		if !artifact.OK {
+			failed++
+		}
+	}
+	return fmt.Errorf("check failed: %d of %d artifacts did not pass", failed, len(check.Artifacts))
+}
+
+// descKey identifies a node by the digest and size a manifest claims for it.
+// The same digest with a different size is checked on its own.
+type descKey struct {
+	digest digest.Digest
+	size   int64
+}
+
+func keyOf(desc ocispec.Descriptor) descKey {
+	return descKey{digest: desc.Digest, size: desc.Size}
 }
 
 // checkClass is the kind of problem found in a node.
@@ -257,35 +413,35 @@ const (
 	classUnchecked
 )
 
-// modelName is the class as the formatted output names it.
-func (c checkClass) modelName() string {
-	switch c {
-	case classMissing:
-		return model.CheckClassMissing
-	case classCorrupt:
-		return model.CheckClassCorrupt
-	case classInvalid:
-		return model.CheckClassInvalid
-	default:
-		return model.CheckClassUnableToCheck
-	}
-}
-
-func (c checkClass) String() string {
-	switch c {
-	case classMissing:
-		return "Missing"
-	case classCorrupt:
-		return "Corrupt"
-	case classInvalid:
-		return "Invalid"
-	default:
-		return "Unable to check"
-	}
-}
+// checkClassNames are the classes as the formatted output names them.
+var checkClassNames = [...]string{model.CheckClassMissing, model.CheckClassCorrupt, model.CheckClassInvalid, model.CheckClassUnableToCheck}
 
 // errCheckInvalid marks content that is present but not a valid artifact node.
 var errCheckInvalid = errors.New("invalid content")
+
+// classify names the problem behind an error. Only content that is proven
+// wrong is called corrupt; anything uncertain is unable to check. local tells
+// that the content was read from a layout rather than from a registry.
+func classify(err error, local bool) checkClass {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.Is(err, errdef.ErrNotFound):
+		return classMissing
+	case errors.Is(err, content.ErrMismatchedDigest), errors.Is(err, content.ErrTrailingData):
+		return classCorrupt
+	// A short read from a registry can be a dropped connection, so it is
+	// proof of corruption only for a local layout.
+	case errors.Is(err, io.ErrUnexpectedEOF) && local:
+		return classCorrupt
+	case errors.Is(err, errCheckInvalid), errors.Is(err, errdef.ErrInvalidDigest),
+		errors.As(err, &syntaxErr), errors.As(err, &typeErr),
+		strings.Contains(err.Error(), "invalid successor descriptor"):
+		return classInvalid
+	default:
+		return classUnchecked
+	}
+}
 
 // checkFinding is one failed node or layout problem and the reason.
 type checkFinding struct {
@@ -295,16 +451,28 @@ type checkFinding struct {
 	err   error
 }
 
-// checker holds the state shared by the concurrent callbacks of one check.
-type checker struct {
-	root     ocispec.Descriptor
-	isLayout bool
-	out      checkOutput
-	// repository and reference name the artifact that was asked for; layoutPath
-	// is set instead when a whole layout is checked.
-	repository string
-	reference  string
-	layoutPath string
+// walkOutcome is what verifying one graph reported.
+type walkOutcome struct {
+	report *oras.VerifyGraphReport
+	// remembered are the nodes that were skipped because they failed in an
+	// earlier walk.
+	remembered map[descKey]checkFinding
+}
+
+// checkOutcome is what the walks of one artifact, or of one layout, found.
+type checkOutcome struct {
+	// seen holds the digests that passed.
+	seen     map[digest.Digest]bool
+	failures []checkFinding
+	warnings []checkFinding
+}
+
+// graphWalk records how the nodes of a graph are reached while it is checked.
+// This tells a subject that is simply not in the target from a node that the
+// artifact needs and is missing, and finds the layers that are not stored in
+// the target.
+type graphWalk struct {
+	root digest.Digest
 
 	mu sync.Mutex
 	// bySubject and byOther record how each digest was reached: through a
@@ -312,8 +480,7 @@ type checker struct {
 	// parent is read, which always happens before the child is checked.
 	bySubject map[digest.Digest]bool
 	byOther   map[digest.Digest]bool
-	// progress tracks node fetches when a terminal is attached.
-	progress *track.Fetcher
+
 	// foreign holds the digests of foreign layers, which oras-go drops from
 	// the walk.
 	foreign map[digest.Digest]bool
@@ -326,15 +493,252 @@ type checker struct {
 	skipSubjects map[digest.Digest]bool
 }
 
-// descKey identifies a node by the digest and size a manifest claims for it.
-// The same digest with a different size is checked on its own.
-type descKey struct {
-	digest digest.Digest
-	size   int64
+// newGraphWalk returns a walk of the graph under root. An empty root is for a
+// layout, which has no single root.
+func newGraphWalk(root digest.Digest) *graphWalk {
+	w := &graphWalk{
+		root:      root,
+		bySubject: make(map[digest.Digest]bool),
+		byOther:   make(map[digest.Digest]bool),
+		foreign:   make(map[digest.Digest]bool),
+	}
+	if root != "" {
+		w.byOther[root] = true
+	}
+	return w
 }
 
-func keyOf(desc ocispec.Descriptor) descKey {
-	return descKey{digest: desc.Digest, size: desc.Size}
+// markRequired records digests that are reached by an edge other than a subject.
+func (w *graphWalk) markRequired(digests ...digest.Digest) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, d := range digests {
+		if d != "" {
+			w.byOther[d] = true
+		}
+	}
+}
+
+func (w *graphWalk) foreignCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.foreign)
+}
+
+// findSuccessors reads a manifest or index, checks that its body matches the
+// media type of the descriptor that points to it, and returns every node it
+// references, including its config and its subject. Other nodes have no
+// successors and are checked by reading them in full.
+func (w *graphWalk) findSuccessors(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if !isCheckManifest(desc.MediaType) {
+		return nil, nil
+	}
+	if desc.Size > maxCheckManifestSize {
+		return nil, fmt.Errorf("a manifest of %d bytes is larger than the limit of %d bytes, so it was not read", desc.Size, maxCheckManifestSize)
+	}
+	body, err := content.FetchAll(ctx, fetcher, desc)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkManifestShape(desc.MediaType, body); err != nil {
+		return nil, err
+	}
+	nodes, subject, config, err := graph.Successors(ctx, fetcher, desc)
+	if err != nil {
+		return nil, err
+	}
+
+	successors := make([]ocispec.Descriptor, 0, len(nodes)+2)
+	successors = append(successors, nodes...)
+	if config != nil {
+		successors = append(successors, *config)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, node := range successors {
+		w.byOther[node.Digest] = true
+		if descriptor.IsForeignLayer(node) {
+			w.foreign[node.Digest] = true
+		}
+	}
+	if subject != nil {
+		w.bySubject[subject.Digest] = true
+		// A referrer's subject points back at a node that was already checked.
+		// Walking it again would let that node's result depend on the referrer.
+		if !w.skipSubjects[subject.Digest] {
+			successors = append(successors, *subject)
+		}
+	}
+	return successors, nil
+}
+
+func isCheckManifest(mediaType string) bool {
+	return isCheckIndex(mediaType) || isCheckImageManifest(mediaType)
+}
+
+func isCheckIndex(mediaType string) bool {
+	return mediaType == ocispec.MediaTypeImageIndex || mediaType == docker.MediaTypeManifestList
+}
+
+func isCheckImageManifest(mediaType string) bool {
+	return mediaType == ocispec.MediaTypeImageManifest || mediaType == docker.MediaTypeManifest ||
+		mediaType == graph.MediaTypeArtifactManifest
+}
+
+// checkManifestShape compares the body of a manifest with the media type of the
+// descriptor that points to it. The mediaType field of a manifest is optional,
+// so when it is absent the shape of the body decides: an index has manifests,
+// an image manifest has a config or blobs.
+func checkManifestShape(mediaType string, body []byte) error {
+	var fields struct {
+		MediaType string          `json:"mediaType"`
+		Manifests json.RawMessage `json:"manifests"`
+		Config    json.RawMessage `json:"config"`
+		Layers    json.RawMessage `json:"layers"`
+		Blobs     json.RawMessage `json:"blobs"`
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return err
+	}
+	if fields.MediaType != "" && fields.MediaType != mediaType {
+		return fmt.Errorf("%w: the body says its media type is %s, but it is described as %s", errCheckInvalid, fields.MediaType, mediaType)
+	}
+	hasIndexShape := fields.Manifests != nil
+	hasImageShape := fields.Config != nil || fields.Layers != nil || fields.Blobs != nil
+	switch {
+	case isCheckIndex(mediaType) && (!hasIndexShape || hasImageShape):
+		return fmt.Errorf("%w: it is described as %s but its body is not an index", errCheckInvalid, mediaType)
+	case isCheckImageManifest(mediaType) && (hasIndexShape || (!hasImageShape && fields.MediaType == "")):
+		return fmt.Errorf("%w: it is described as %s but its body is not a manifest", errCheckInvalid, mediaType)
+	}
+	return nil
+}
+
+// isAbsentSubject reports whether a failed node is a subject that is simply
+// not in the target. The OCI image spec allows that, so it is only a warning.
+// A subject that is present but fails, a node that is also reached another way,
+// and every artifact that was asked for are always failures.
+func (w *graphWalk) isAbsentSubject(f checkFinding) bool {
+	if f.class != classMissing || f.desc.Digest == w.root || w.required[f.desc.Digest] {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.bySubject[f.desc.Digest] && !w.byOther[f.desc.Digest]
+}
+
+// outcome turns the results of walks into verified nodes, failures and
+// warnings. Nodes skipped because they were already verified count as
+// verified. Nodes skipped because they failed in an earlier walk count as
+// failures. A subject that is absent is a warning. local tells that the nodes
+// were read from a layout.
+func (w *graphWalk) outcome(local bool, results ...walkOutcome) checkOutcome {
+	out := checkOutcome{seen: make(map[digest.Digest]bool)}
+	failed := make(map[descKey]bool)
+	warned := make(map[digest.Digest]bool)
+	add := func(finding checkFinding) {
+		if w.isAbsentSubject(finding) {
+			if !warned[finding.desc.Digest] {
+				warned[finding.desc.Digest] = true
+				out.warnings = append(out.warnings, finding)
+			}
+			return
+		}
+		if finding.desc.Digest != "" {
+			if failed[keyOf(finding.desc)] {
+				return
+			}
+			failed[keyOf(finding.desc)] = true
+		}
+		out.failures = append(out.failures, finding)
+	}
+	for _, result := range results {
+		if report := result.report; report != nil {
+			for _, desc := range report.Verified {
+				if desc.Digest != "" {
+					out.seen[desc.Digest] = true
+				}
+			}
+			for _, desc := range report.Skipped {
+				if _, remembered := result.remembered[keyOf(desc)]; !remembered && desc.Digest != "" {
+					out.seen[desc.Digest] = true
+				}
+			}
+			for _, node := range report.Failed {
+				add(checkFinding{desc: node.Descriptor, class: classify(node.Err, local), err: node.Err})
+			}
+		}
+		for _, finding := range result.remembered {
+			add(finding)
+		}
+	}
+	for _, finding := range out.failures {
+		delete(out.seen, finding.desc.Digest)
+	}
+	sortFindings(out.failures)
+	sortFindings(out.warnings)
+	return out
+}
+
+func sortFindings(findings []checkFinding) {
+	sort.Slice(findings, func(i, j int) bool {
+		a, b := findings[i], findings[j]
+		if a.class != b.class {
+			return a.class < b.class
+		}
+		if a.desc.MediaType != b.desc.MediaType {
+			return a.desc.MediaType < b.desc.MediaType
+		}
+		if a.desc.Digest != b.desc.Digest {
+			return a.desc.Digest < b.desc.Digest
+		}
+		return a.path < b.path
+	})
+}
+
+// verifier walks graphs and reports the progress of each node to its status
+// handler. It prints nothing itself.
+type verifier struct {
+	// src is the source, whose reads are reported as progress.
+	src         content.ReadOnlyStorage
+	status      status.CheckHandler
+	concurrency int
+	// known holds the blobs that are already verified, so that a blob shared by
+	// several walks is read once.
+	known *oras.VerifiedSet
+	// remembered reports the finding of a node that already failed in an earlier
+	// walk. Such a node is not read again. It may be nil.
+	remembered func(node ocispec.Descriptor) (checkFinding, bool)
+}
+
+// walk verifies the graph under root. A failing node does not stop the walk, and
+// the result is returned even when the walk stops with an error.
+func (v *verifier) walk(ctx context.Context, w *graphWalk, root ocispec.Descriptor) (walkOutcome, error) {
+	var mu sync.Mutex
+	result := walkOutcome{remembered: make(map[descKey]checkFinding)}
+	report, err := oras.VerifyGraph(ctx, v.src, root, oras.VerifyGraphOptions{
+		Concurrency:    v.concurrency,
+		KnownVerified:  v.known,
+		FindSuccessors: w.findSuccessors,
+		PreVerify: func(ctx context.Context, node ocispec.Descriptor) error {
+			if v.remembered != nil {
+				if finding, ok := v.remembered(node); ok {
+					mu.Lock()
+					result.remembered[keyOf(node)] = finding
+					mu.Unlock()
+					if err := v.status.PostCheck(ctx, node, finding.err); err != nil {
+						return err
+					}
+					return oras.SkipNode
+				}
+			}
+			return v.status.PreCheck(ctx, node)
+		},
+		PostVerify:      v.status.PostCheck,
+		OnVerifySkipped: v.status.OnCheckSkipped,
+	})
+	result.report = report
+	return result, err
 }
 
 // resolvedRef is one artifact to check, or one tag that did not resolve.
@@ -350,110 +754,26 @@ type resolvedRef struct {
 	index *ocispec.Descriptor
 }
 
-// artifactReport is the outcome of checking one artifact.
-type artifactReport struct {
-	root       ocispec.Descriptor
-	tags       []string
-	resolveRef string
-	resolveErr error
-	verified   int
-	skipped    int
-	failures   []checkFinding
-	warnings   []checkFinding
-	// referrers is set when --include-referrers was requested. It counts the
-	// referrer manifests that were confirmed, not the nodes inside them.
-	referrers *int
-	// notes are remarks that do not fail the check, such as index referrers
-	// left out by --platform.
-	notes []string
-	// finished is false when the walk stopped before this artifact was done.
-	finished bool
-}
-
 // checkSession is the state shared by every tag of one check.
 type checkSession struct {
 	src         oras.ReadOnlyTarget
 	repository  string
 	isLayout    bool
-	concurrency int
 	out         checkOutput
 	resolveOpts oras.ResolveOptions
-	progress    *track.Fetcher
 
-	mu          sync.Mutex
-	verifiedSet *oras.VerifiedSet
+	verifier *verifier
+	// stop stops the progress display; nil once it has been stopped.
+	stop status.StopTrackSourceFunc
+
+	mu sync.Mutex
 	// remembered holds missing, corrupt and invalid nodes. A node that could
 	// not be checked is left out, so a later tag can try it again.
 	remembered map[descKey]checkFinding
-	printed    map[digest.Digest]bool
 	// referrers is set when --include-referrers was requested.
 	referrers *referrerCheck
 	// requested are the artifacts the user asked for, by manifest digest.
 	requested map[digest.Digest]bool
-}
-
-func doCheck(ctx context.Context, src oras.ReadOnlyTarget, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput) error {
-	return runCheckSession(ctx, src, "example", references, resolveOpts, isLayout, concurrency, out, nil)
-}
-
-func runCheckSession(ctx context.Context, src oras.ReadOnlyTarget, repository string, references []string, resolveOpts oras.ResolveOptions, isLayout bool, concurrency int, out checkOutput, referrers *referrerCheck) error {
-	if concurrency <= 0 {
-		concurrency = defaultCheckConcurrency
-	}
-	var fetcher *track.Fetcher
-	if out.tty != nil {
-		var err error
-		fetcher, err = newCheckProgress(src, out.tty)
-		if err != nil {
-			return err
-		}
-	}
-	defer func() {
-		if fetcher != nil {
-			_ = fetcher.Close()
-		}
-	}()
-	session := &checkSession{
-		src:         src,
-		repository:  repository,
-		isLayout:    isLayout,
-		concurrency: concurrency,
-		out:         out,
-		resolveOpts: resolveOpts,
-		progress:    fetcher,
-		verifiedSet: oras.NewVerifiedSet(),
-		remembered:  make(map[descKey]checkFinding),
-		printed:     make(map[digest.Digest]bool),
-		referrers:   referrers,
-		requested:   make(map[digest.Digest]bool),
-	}
-	items, err := session.resolve(ctx, references)
-	if err != nil {
-		return err
-	}
-	for _, item := range items {
-		if item.err == nil && item.desc.Digest != "" {
-			session.requested[item.desc.Digest] = true
-		}
-	}
-	var reports []artifactReport
-	for _, item := range items {
-		if item.err != nil {
-			reports = append(reports, unresolvedReport(item))
-			continue
-		}
-		report, verifyErr := session.verify(ctx, item)
-		reports = append(reports, report)
-		// A walk that stopped early is reported as incomplete and returns an
-		// error, so it is never read as a pass. Later tags are not checked.
-		if verifyErr != nil {
-			if renderErr := session.render(false, reports); renderErr != nil {
-				return renderErr
-			}
-			return fmt.Errorf("check stopped before it finished: %w", verifyErr)
-		}
-	}
-	return session.render(true, reports)
 }
 
 // resolve turns each requested reference into an artifact. One reference that
@@ -528,42 +848,17 @@ func (s *checkSession) resolveDescriptor(ctx context.Context, ref string) (ocisp
 	return selected, &index, nil
 }
 
-// checkTags is the tag to record for a reference. A digest has none.
-func checkTags(ref string) []string {
-	if _, err := digest.Parse(ref); err == nil {
-		return []string{}
-	}
-	return []string{ref}
-}
-
-// addCheckTag appends ref when it is a tag that is not already listed.
-func addCheckTag(tags []string, ref string) []string {
-	if _, err := digest.Parse(ref); err == nil {
-		return tags
-	}
-	for _, tag := range tags {
-		if tag == ref {
-			return tags
-		}
-	}
-	return append(tags, ref)
-}
-
-func unresolvedReport(item resolvedRef) artifactReport {
-	finding := checkFinding{
-		path:  item.ref,
-		class: classUnchecked,
-		err:   fmt.Errorf("failed to resolve %q: %w", item.ref, item.err),
-	}
+// unresolved is the result of a tag that does not resolve.
+func (s *checkSession) unresolved(item resolvedRef) model.CheckedArtifact {
+	finding := checkFinding{path: item.ref, class: classUnchecked, err: fmt.Errorf("failed to resolve %q: %w", item.ref, item.err)}
 	if errors.Is(item.err, errdef.ErrNotFound) {
 		finding.class = classMissing
 	}
-	return artifactReport{
-		tags:       []string{item.ref},
-		resolveRef: item.ref,
-		resolveErr: item.err,
-		failures:   []checkFinding{finding},
-		finished:   true,
+
+	return model.CheckedArtifact{
+		Reference:   s.repository + ":" + item.ref,
+		Tags:        []string{item.ref},
+		CheckResult: newCheckResult(true, 0, 0, []checkFinding{finding}, nil),
 	}
 }
 
@@ -571,26 +866,19 @@ func unresolvedReport(item resolvedRef) artifactReport {
 // already concurrent inside a tag, and a shared VerifiedSet must not be used
 // from two walks at once. A missing, corrupt or invalid node remembered from
 // an earlier tag is not fetched again. Skipping it leaves it out of the
-// report's failures, so those failures are added back here.
-func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactReport, error) {
-	c := &checker{
-		root:       item.desc,
-		isLayout:   s.isLayout,
-		out:        s.out,
-		repository: s.repository,
-		bySubject:  make(map[digest.Digest]bool),
-		byOther:    map[digest.Digest]bool{item.desc.Digest: true},
-		foreign:    make(map[digest.Digest]bool),
-	}
-	_, failures, warnings, seen, err := s.walk(ctx, c, item.desc)
+// report's failures, so those failures are added back by the outcome.
+func (s *checkSession) verify(ctx context.Context, item resolvedRef) (model.CheckedArtifact, error) {
+	w := newGraphWalk(item.desc.Digest)
+	outcome, err := s.walk(ctx, w, item.desc)
+	failures, warnings, seen := outcome.failures, outcome.warnings, outcome.seen
 	var referrerCount *int
 	var notes []string
 	// Referrers are checked only after the artifact walk has finished, so a
 	// failure while listing them cannot change what the artifact's own walk found.
 	if err == nil && s.referrers != nil {
-		c.required = s.requested
-		c.skipSubjects = checkedSubjects(item.desc.Digest, seen, failures, warnings)
-		count, refFailures, refWarnings, refErr := s.checkReferrers(ctx, c, item.desc, seen)
+		w.required = s.requested
+		w.skipSubjects = checkedSubjects(item.desc.Digest, seen, failures, warnings)
+		count, refFailures, refWarnings, refErr := s.checkReferrers(ctx, w, item.desc, seen)
 		if item.index != nil && refErr == nil {
 			note, finding, gapErr := s.platformReferrerGap(ctx, *item.index)
 			if gapErr != nil {
@@ -605,117 +893,48 @@ func (s *checkSession) verify(ctx context.Context, item resolvedRef) (artifactRe
 			}
 		}
 		failures = mergeFindings(seen, failures, refFailures)
-		warnings = mergeWarnings(warnings, refWarnings)
+		warnings = mergeFindings(nil, warnings, refWarnings)
 		sortFindings(failures)
 		sortFindings(warnings)
 		referrerCount = &count
 		err = refErr
 	}
+
 	s.remember(failures, warnings)
-	c.mu.Lock()
-	skippedCount := len(c.foreign)
-	c.mu.Unlock()
-	return artifactReport{
-		root:      item.desc,
-		tags:      item.tags,
-		verified:  len(seen),
-		skipped:   skippedCount,
-		failures:  failures,
-		warnings:  warnings,
-		referrers: referrerCount,
-		notes:     notes,
-		finished:  err == nil,
+
+	result := newCheckResult(err == nil, len(seen), w.foreignCount(), failures, warnings)
+	result.Referrers, result.Notes = referrerCount, notes
+	return model.CheckedArtifact{
+		Reference:   s.repository + "@" + item.desc.Digest.String(),
+		Tags:        item.tags,
+		MediaType:   item.desc.MediaType,
+		Digest:      item.desc.Digest.String(),
+		Size:        item.desc.Size,
+		CheckResult: result,
 	}, err
 }
 
-// walk checks desc and the nodes it references. seen is the digests that passed.
-func (s *checkSession) walk(ctx context.Context, c *checker, desc ocispec.Descriptor) (verified int, failures, warnings []checkFinding, seen map[digest.Digest]bool, err error) {
-	var skipMu sync.Mutex
-	skipped := make(map[descKey]checkFinding)
-	graphSrc := content.ReadOnlyStorage(s.src)
-	if s.progress != nil {
-		graphSrc = s.progress
-	}
-	report, err := oras.VerifyGraph(ctx, graphSrc, desc, oras.VerifyGraphOptions{
-		Concurrency:    s.concurrency,
-		KnownVerified:  s.verifiedSet,
-		FindSuccessors: c.findSuccessors,
-		PreVerify: func(_ context.Context, node ocispec.Descriptor) error {
-			s.mu.Lock()
-			finding, ok := s.remembered[keyOf(node)]
-			s.mu.Unlock()
-			if !ok {
-				return nil
-			}
-			skipMu.Lock()
-			skipped[keyOf(node)] = finding
-			skipMu.Unlock()
-			if err := s.noteProgress(node, finding.err, false); err != nil {
-				return err
-			}
-			return oras.SkipNode
-		},
-		PostVerify: func(_ context.Context, node ocispec.Descriptor, verifyErr error) error {
-			if s.progress != nil {
-				return s.noteProgress(node, verifyErr, false)
-			}
-			status := "Verified"
-			if verifyErr != nil {
-				status = "Failed"
-			}
-			return s.printOnce(node, status)
-		},
-		OnVerifySkipped: func(_ context.Context, node ocispec.Descriptor) error {
-			if s.progress != nil {
-				return s.noteProgress(node, nil, true)
-			}
-			return s.printOnce(node, "Verified")
-		},
-	})
-	verified, failures, warnings, seen = c.collect(report, skipped)
-	return verified, failures, warnings, seen, err
+// walk checks desc and the nodes it references.
+func (s *checkSession) walk(ctx context.Context, w *graphWalk, desc ocispec.Descriptor) (checkOutcome, error) {
+	result, err := s.verifier.walk(ctx, w, desc)
+	return w.outcome(s.isLayout, result), err
 }
 
-// collect turns a walk into verified nodes, failures and warnings. Nodes
-// skipped because they were already verified count as verified. Nodes skipped
-// because they failed for an earlier tag count as failures.
-func (c *checker) collect(report *oras.VerifyGraphReport, skipped map[descKey]checkFinding) (verified int, failures, warnings []checkFinding, seen map[digest.Digest]bool) {
-	seen = make(map[digest.Digest]bool)
-	if report != nil {
-		for _, desc := range report.Verified {
-			if desc.Digest != "" {
-				seen[desc.Digest] = true
-			}
-		}
-		for _, desc := range report.Skipped {
-			if _, failed := skipped[keyOf(desc)]; failed {
-				continue
-			}
-			if desc.Digest != "" {
-				seen[desc.Digest] = true
-			}
-		}
-		for _, failed := range report.Failed {
-			finding := checkFinding{desc: failed.Descriptor, class: c.classify(failed.Err), err: failed.Err}
-			if c.isAbsentSubject(finding) {
-				warnings = append(warnings, finding)
-				continue
-			}
-			failures = append(failures, finding)
-			delete(seen, finding.desc.Digest)
-		}
+// lookup returns the finding remembered for a node that failed in an earlier tag.
+func (s *checkSession) lookup(node ocispec.Descriptor) (checkFinding, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	finding, ok := s.remembered[keyOf(node)]
+	return finding, ok
+}
+
+// stopProgress stops the progress display, so that the result is not drawn over
+// it. It is safe to call more than once.
+func (s *checkSession) stopProgress() {
+	if s.stop != nil {
+		_ = s.stop()
+		s.stop = nil
 	}
-	for _, finding := range skipped {
-		if c.isAbsentSubject(finding) {
-			warnings = append(warnings, finding)
-			continue
-		}
-		failures = append(failures, finding)
-		delete(seen, finding.desc.Digest)
-	}
-	sortFindings(failures)
-	sortFindings(warnings)
-	return len(seen), failures, warnings, seen
 }
 
 // remember keeps failures that will still be failures if another tag tries
@@ -737,116 +956,37 @@ func (s *checkSession) remember(groups ...[]checkFinding) {
 	}
 }
 
-// noteProgress records a node on the progress display. A node the walk does
-// not read again is finished as checked. A node that is checked again is
-// finished again, so a later successful read gets its own row.
-func (s *checkSession) noteProgress(desc ocispec.Descriptor, verifyErr error, skipped bool) error {
-	if s.progress == nil {
-		return nil
-	}
-	if skipped && !s.markPrinted(desc) {
-		return nil
-	}
-	s.markPrinted(desc)
-	return s.progress.Finish(desc, verifyErr)
-}
-
-// markPrinted reports whether desc is being shown for the first time.
-func (s *checkSession) markPrinted(desc ocispec.Descriptor) bool {
-	if desc.Digest == "" {
-		return true
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.printed[desc.Digest] {
-		return false
-	}
-	s.printed[desc.Digest] = true
-	return true
-}
-
-// printOnce prints the status of a digest the first time it is seen.
-func (s *checkSession) printOnce(desc ocispec.Descriptor, status string) error {
-	if !s.markPrinted(desc) {
-		return nil
-	}
-	if s.out.status == nil {
-		return nil
-	}
-	return s.out.status(desc, status)
-}
-
-// render writes the result of every artifact and returns an error when any
-// check failed. One artifact keeps the node count in the error. Several
-// artifacts name how many of them failed. The progress display is stopped
-// first, so the summary is not drawn over it and still lists every failure.
-func (s *checkSession) render(complete bool, reports []artifactReport) error {
+// render stops the progress display, so that the summary is not drawn over it,
+// and reports the artifacts.
+func (s *checkSession) render(complete bool, artifacts []model.CheckedArtifact) error {
 	s.stopProgress()
-	check := &model.Check{Complete: complete, Artifacts: make([]model.CheckedArtifact, 0, len(reports))}
-	failed := 0
-	for _, report := range reports {
-		artifact := s.artifact(report)
-		if !artifact.OK {
-			failed++
-		}
-		check.Artifacts = append(check.Artifacts, artifact)
+	check := &model.Check{OK: complete, Complete: complete, Artifacts: artifacts}
+	for _, artifact := range artifacts {
+		check.OK = check.OK && artifact.OK
 	}
-	check.OK = complete && failed == 0
-	if err := s.out.handler.OnChecked(check); err != nil {
-		return err
-	}
-	if err := s.out.handler.Render(); err != nil {
-		return err
-	}
-	if !complete || check.OK {
-		return nil
-	}
-	if len(reports) == 1 && reports[0].resolveErr == nil {
-		total := reports[0].verified + len(reports[0].failures)
-		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(reports[0].failures), total)
-	}
-	return fmt.Errorf("check failed: %d of %d artifacts did not pass", failed, len(reports))
+	return s.out.report(check)
 }
 
-func (s *checkSession) stopProgress() {
-	if s.progress == nil {
-		return
-	}
-	_ = s.progress.Close()
-	s.progress = nil
+// stoppedError says that a check ended before it finished, and why. The result
+// that was found so far has been rendered as incomplete.
+func stoppedError(why error) error {
+	return fmt.Errorf("check stopped before it finished: %w", why)
 }
 
-func newCheckProgress(base content.ReadOnlyStorage, tty *os.File) (*track.Fetcher, error) {
-	return track.NewFetcher(base, map[progress.State]string{
-		progress.StateInitialized:  status.CheckPromptChecking,
-		progress.StateTransmitting: status.CheckPromptChecking,
-		progress.StateTransmitted:  status.CheckPromptChecked,
-	}, tty)
+// checkTags is the tag to record for a reference. A digest has none.
+func checkTags(ref string) []string {
+	if isDigestReference(ref) {
+		return []string{}
+	}
+	return []string{ref}
 }
 
-func (s *checkSession) artifact(report artifactReport) model.CheckedArtifact {
-	tags := report.tags
-	if tags == nil {
-		tags = []string{}
+// addCheckTag appends ref when it is a tag that is not already listed.
+func addCheckTag(tags []string, ref string) []string {
+	if isDigestReference(ref) || slices.Contains(tags, ref) {
+		return tags
 	}
-	result := model.NewCheckResult()
-	result.Verified = report.verified
-	result.Skipped = report.skipped
-	result.Failures = modelFindings(report.failures)
-	result.Warnings = modelFindings(report.warnings)
-	result.Referrers = report.referrers
-	result.Notes = report.notes
-	result.OK = report.finished && len(report.failures) == 0
-	artifact := model.CheckedArtifact{Tags: tags, CheckResult: result}
-	if report.resolveErr != nil {
-		artifact.Reference = s.repository + ":" + report.resolveRef
-		return artifact
-	}
-	artifact.Reference = s.repository + "@" + report.root.Digest.String()
-	artifact.MediaType = report.root.MediaType
-	artifact.Digest = report.root.Digest.String()
-	artifact.Size = report.root.Size
-	return artifact
+	return append(tags, ref)
 }
 
 // splitCheckReference separates a comma-separated list of tags from the
@@ -866,14 +1006,14 @@ func splitCheckReference(raw string, ociLayout, ociLayoutPath bool) (base string
 func splitRegistryCheckReference(raw string) (string, []string, error) {
 	parts := strings.Split(raw, ",")
 	if strings.Contains(parts[0], "@") {
-		return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+		return "", nil, errDigestInList(raw)
 	}
 	for _, tag := range parts[1:] {
 		if tag == "" {
 			return "", nil, fmt.Errorf("empty tag in reference %q", raw)
 		}
 		if strings.Contains(tag, "@") || isDigestReference(tag) {
-			return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+			return "", nil, errDigestInList(raw)
 		}
 		if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
 			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, raw, err)
@@ -899,7 +1039,7 @@ func splitLayoutCheckReference(raw string) (string, []string, error) {
 			return "", nil, fmt.Errorf("empty tag in reference %q", raw)
 		}
 		if strings.HasPrefix(tag, "@") || isDigestReference(tag) {
-			return "", nil, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+			return "", nil, errDigestInList(raw)
 		}
 	}
 	return path + ":" + tags[0], tags[1:], nil
@@ -920,16 +1060,20 @@ func layoutDigestReference(raw string) (string, bool, error) {
 		return "", false, nil //nolint:nilerr // not a digest, so this is not an error
 	}
 	if more {
-		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+		return "", false, errDigestInList(raw)
 	}
 	before := raw[:idx]
 	if _, tag, err := fileref.Parse(before, ""); err == nil && strings.Contains(tag, ",") {
-		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+		return "", false, errDigestInList(raw)
 	}
 	if strings.HasSuffix(before, ",") {
-		return "", false, fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
+		return "", false, errDigestInList(raw)
 	}
 	return raw, true, nil
+}
+
+func errDigestInList(raw string) error {
+	return fmt.Errorf("a digest cannot be given in a list of references: %q", raw)
 }
 
 func isDigestReference(ref string) bool {
@@ -937,589 +1081,58 @@ func isDigestReference(ref string) bool {
 	return err == nil
 }
 
-// printStatus prints the status of a node, if the output shows it.
-func (c *checker) printStatus(desc ocispec.Descriptor, state string) error {
-	if c.progress != nil {
-		if state == "Failed" {
-			return c.progress.Finish(desc, errors.New(state))
-		}
-		return c.progress.Finish(desc, nil)
-	}
-	if c.out.status == nil {
-		return nil
-	}
-	return c.out.status(desc, state)
+// layoutOutcome is what checking a whole layout found.
+type layoutOutcome struct {
+	verified int
+	// foreign is the number of foreign layers, which are not stored in the
+	// layout and so are not checked.
+	foreign int
+	// failures are the failed nodes and the problems of the layout itself.
+	failures  []checkFinding
+	warnings  []checkFinding
+	leftovers []oci.LayoutFinding
+	// unreferenced is nil when unreferenced blobs are not checked.
+	unreferenced *int
+	// stopped is why the check ended before it finished, if it did.
+	stopped error
 }
 
-func doCheckWholeLayout(ctx context.Context, layoutPath string, concurrency int, out checkOutput) error {
-	info, err := os.Stat(layoutPath)
-	if err != nil {
-		return fmt.Errorf("invalid argument %q: %w", layoutPath, err)
-	}
-	if concurrency <= 0 {
-		concurrency = defaultCheckConcurrency
-	}
-	c := &checker{
-		isLayout:   true,
-		out:        out,
-		layoutPath: layoutPath,
-		bySubject:  make(map[digest.Digest]bool),
-		byOther:    make(map[digest.Digest]bool),
-		foreign:    make(map[digest.Digest]bool),
-	}
-	defer func() {
-		if c.progress != nil {
-			_ = c.progress.Close()
-		}
-	}()
-	if info.IsDir() {
-		return c.checkLayoutDir(ctx, concurrency)
-	}
-	return c.checkLayoutTar(ctx, concurrency)
-}
-
-// checkLayoutDir verifies a whole OCI image layout directory by combining
-// oci.Verify (which sweeps blobs/, layout files and reachability) with the
-// manifest graph walk on every entry in index.json.
-func (c *checker) checkLayoutDir(ctx context.Context, concurrency int) error {
-	layoutPath := c.layoutPath
-	fsys := os.DirFS(layoutPath)
-	ociReport, err := oci.Verify(ctx, fsys, oci.VerifyOptions{Concurrency: concurrency})
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return c.stopped(layoutWalkResult{}, err)
-		}
-		return fmt.Errorf("%q is not an OCI image layout: %w", layoutPath, err)
-	}
-
-	// Seed VerifiedSet from blobs oci.Verify already hashed, using their sizes
-	// on disk so the manifest walk skips re-reading intact layers while still
-	// catching descriptor size mismatches.
-	verifiedSet := oras.NewVerifiedSet()
-	verifiedDigests := make(map[digest.Digest]bool, len(ociReport.Verified))
-	seeded := make(map[digest.Digest]ocispec.Descriptor, len(ociReport.Verified))
-	for _, entry := range ociReport.Verified {
-		dgst, ok := blobPathDigest(entry.Path)
-		if !ok {
-			continue
-		}
-		if info, err := fs.Stat(fsys, entry.Path); err == nil {
-			desc := ocispec.Descriptor{Digest: dgst, Size: info.Size()}
-			verifiedSet.Add(desc)
-			seeded[dgst] = desc
-		}
-	}
-
-	var (
-		walkResult             layoutWalkResult
-		walkInvalidIndexDigest bool
-	)
-	if raw, err := os.ReadFile(filepath.Join(layoutPath, ocispec.ImageIndexFile)); err == nil {
-		var index ocispec.Index
-		if err := json.Unmarshal(raw, &index); err == nil {
-			for _, desc := range index.Manifests {
-				if desc.Digest.Validate() != nil {
-					walkInvalidIndexDigest = true
-				}
-			}
-			storage := oci.NewStorageFromFS(fsys)
-			walkResult, err = c.walkLayoutManifests(ctx, storage, index.Manifests, verifiedSet, concurrency)
-			if err != nil {
-				return c.stopped(walkResult, err)
-			}
-		}
-	}
-
-	failures := walkResult.failures
-	warnings := walkResult.warnings
-	failedDigests := walkResult.failedDigests
-	if failedDigests == nil {
-		failedDigests = make(map[digest.Digest]bool)
-	}
-	for dgst := range walkResult.verified {
-		verifiedDigests[dgst] = true
-	}
-
-	for _, entry := range ociReport.Failed {
-		if dgst, ok := blobPathDigest(entry.Path); ok {
-			if failedDigests[dgst] {
-				continue
-			}
-			failedDigests[dgst] = true
-			failures = append(failures, checkFinding{
-				desc:  ocispec.Descriptor{Digest: dgst},
-				class: c.classify(entry.Reason),
-				err:   entry.Reason,
-			})
-			if !walkResult.printedFailed[dgst] {
-				if err := c.printStatus(ocispec.Descriptor{Digest: dgst}, "Failed"); err != nil {
-					return err
-				}
-			}
-		} else {
-			failures = append(failures, checkFinding{
-				path:  entry.Path,
-				class: c.classify(entry.Reason),
-				err:   entry.Reason,
-			})
-		}
-	}
-
-	seenUnverifiable := make(map[string]bool)
-	for _, entry := range ociReport.Unverifiable {
-		if dgst, ok := blobPathDigest(entry.Path); ok {
-			if failedDigests[dgst] {
-				continue
-			}
-			failedDigests[dgst] = true
-			failures = append(failures, checkFinding{
-				desc:  ocispec.Descriptor{Digest: dgst},
-				class: classUnchecked,
-				err:   entry.Reason,
-			})
-			continue
-		}
-		if entry.Path == ocispec.ImageIndexFile && errors.Is(entry.Reason, errdef.ErrInvalidDigest) && walkInvalidIndexDigest {
-			continue
-		}
-		key := entry.Path + "\x00" + entry.Reason.Error()
-		if seenUnverifiable[key] {
-			continue
-		}
-		seenUnverifiable[key] = true
-		failures = append(failures, checkFinding{
-			path:  entry.Path,
-			class: classUnchecked,
-			err:   entry.Reason,
-		})
-	}
-
-	var leftovers []oci.LayoutFinding
-	for _, lf := range ociReport.Layout {
-		if lf.ModTime.IsZero() {
-			failures = append(failures, checkFinding{
-				path:  lf.Path,
-				class: classInvalid,
-				err:   lf.Reason,
-			})
-		} else {
-			leftovers = append(leftovers, lf)
-		}
-	}
-	sort.Slice(leftovers, func(i, j int) bool {
-		return leftovers[i].Path < leftovers[j].Path
-	})
-
-	// A blob that matched its path digest on disk may still have failed the
-	// manifest walk (for example, wrong descriptor size or invalid manifest
-	// shape), so remove any failed digest from the verified count.
-	for dgst := range failedDigests {
-		delete(verifiedDigests, dgst)
-	}
-	unprintedVerified := make([]digest.Digest, 0)
-	for dgst := range verifiedDigests {
-		if !walkResult.printedVerified[dgst] && !walkResult.printedFailed[dgst] {
-			unprintedVerified = append(unprintedVerified, dgst)
-		}
-	}
-	sort.Slice(unprintedVerified, func(i, j int) bool {
-		return unprintedVerified[i] < unprintedVerified[j]
-	})
-	descriptorOf := func(dgst digest.Digest) ocispec.Descriptor {
-		if desc, ok := seeded[dgst]; ok {
-			return desc
-		}
-		return ocispec.Descriptor{Digest: dgst}
-	}
-	for _, dgst := range unprintedVerified {
-		if err := c.printStatus(descriptorOf(dgst), "Verified"); err != nil {
-			return err
-		}
-	}
-	// Blobs oci.Verify hashed that the walk never printed, such as unreferenced
-	// blobs, keep the size recorded at seed time. They are not part of the
-	// verified count: the summary still reports them as not checked.
-	if c.progress != nil {
-		var leftovers []digest.Digest
-		for dgst := range seeded {
-			if verifiedDigests[dgst] || walkResult.printedVerified[dgst] || walkResult.printedFailed[dgst] || failedDigests[dgst] {
-				continue
-			}
-			leftovers = append(leftovers, dgst)
-		}
-		sort.Slice(leftovers, func(i, j int) bool {
-			return leftovers[i] < leftovers[j]
-		})
-		for _, dgst := range leftovers {
-			if err := c.printStatus(descriptorOf(dgst), "Verified"); err != nil {
-				return err
-			}
-		}
-	}
-
-	unreferenced := 0
-	for _, entry := range ociReport.Unreferenced {
-		if dgst, ok := blobPathDigest(entry.Path); ok && failedDigests[dgst] {
-			continue
-		}
-		unreferenced++
-	}
-
-	sortFindings(failures)
-	sortFindings(warnings)
-	return c.finish(true, len(verifiedDigests), failures, warnings, leftovers, &unreferenced)
-}
-
-// checkLayoutTar verifies every entry in index.json of an OCI image layout
-// tar archive without extracting it.
-func (c *checker) checkLayoutTar(ctx context.Context, concurrency int) error {
-	layout, err := newCheckLayout(c.layoutPath)
-	if err != nil {
-		return err
-	}
-
-	walkResult, err := c.walkLayoutManifests(ctx, layout, layout.manifests, oras.NewVerifiedSet(), concurrency)
-	if err != nil {
-		return c.stopped(walkResult, err)
-	}
-	if f := checkTarOCILayout(c.layoutPath); f != nil {
-		walkResult.failures = append(walkResult.failures, *f)
-	}
-
-	sortFindings(walkResult.failures)
-	sortFindings(walkResult.warnings)
-	// Unreferenced blobs are not checked in a tar archive, so their count is nil.
-	return c.finish(true, len(walkResult.verified), walkResult.failures, walkResult.warnings, nil, nil)
-}
-
-// stopped reports what a layout walk checked before it stopped, as an
-// incomplete result, and returns why it stopped.
-func (c *checker) stopped(walkResult layoutWalkResult, stopErr error) error {
-	sortFindings(walkResult.failures)
-	sortFindings(walkResult.warnings)
-	if err := c.finish(false, len(walkResult.verified), walkResult.failures, walkResult.warnings, nil, nil); err != nil {
-		return err
-	}
-	return fmt.Errorf("check stopped before it finished: %w", stopErr)
-}
-
-func checkTarOCILayout(layoutPath string) *checkFinding {
-	data, err := readTarFile(layoutPath, ocispec.ImageLayoutFile)
-	if err != nil {
-		if errors.Is(err, errdef.ErrNotFound) {
-			err = errdef.ErrNotFound
-		}
-		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: err}
-	}
-	var layout ocispec.ImageLayout
-	if err := json.Unmarshal(data, &layout); err != nil {
-		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: err}
-	}
-	if layout.Version != ocispec.ImageLayoutVersion {
-		return &checkFinding{
-			path:  ocispec.ImageLayoutFile,
-			class: classInvalid,
-			err:   fmt.Errorf("imageLayoutVersion %q: expected %q", layout.Version, ocispec.ImageLayoutVersion),
-		}
-	}
-	return nil
-}
-
-type layoutWalkResult struct {
-	verified        map[digest.Digest]bool
-	failures        []checkFinding
-	warnings        []checkFinding
-	failedDigests   map[digest.Digest]bool
-	printedVerified map[digest.Digest]bool
-	printedFailed   map[digest.Digest]bool
-}
-
-// walkLayoutManifests walks every descriptor in manifests, sharing verifiedSet
-// across calls so shared leaf blobs are not read more than once. A walk that
-// stops early returns what it checked so far with the error.
-func (c *checker) walkLayoutManifests(ctx context.Context, src content.ReadOnlyStorage, manifests []ocispec.Descriptor, verifiedSet *oras.VerifiedSet, concurrency int) (layoutWalkResult, error) {
-	result := layoutWalkResult{
-		verified:        make(map[digest.Digest]bool),
-		failedDigests:   make(map[digest.Digest]bool),
-		printedVerified: make(map[digest.Digest]bool),
-		printedFailed:   make(map[digest.Digest]bool),
-	}
-	c.mu.Lock()
-	for _, desc := range manifests {
-		if desc.Digest != "" {
-			// Every entry listed directly in index.json is required even if
-			// another manifest also points to it as a subject.
-			c.byOther[desc.Digest] = true
-		}
-	}
-	c.mu.Unlock()
-
-	var (
-		printMu   sync.Mutex
-		rawFailed []oras.FailedNode
-	)
-	printOnce := func(desc ocispec.Descriptor, verifyErr error, skipped bool) error {
-		printMu.Lock()
-		defer printMu.Unlock()
-		failed := verifyErr != nil
-		if failed {
-			if desc.Digest != "" && result.printedFailed[desc.Digest] {
-				return nil
-			}
-			if desc.Digest != "" {
-				result.printedFailed[desc.Digest] = true
-			}
-			if c.progress != nil {
-				return c.progress.Finish(desc, verifyErr)
-			}
-			return c.printStatus(desc, "Failed")
-		}
-		// A manifest listed twice is fetched again, which opens another row.
-		// Finish that row as checked. A skipped node was not fetched, so it
-		// has no new row.
-		if desc.Digest != "" && result.printedVerified[desc.Digest] {
-			if c.progress != nil && !skipped {
-				return c.progress.Finish(desc, nil)
-			}
-			return nil
-		}
-		// A node that could not be checked may succeed on a later manifest.
-		// The text line stays as it was; the progress row has to follow the new attempt.
-		if desc.Digest != "" && result.printedFailed[desc.Digest] {
-			if c.progress == nil || skipped {
-				return nil
-			}
-			result.printedVerified[desc.Digest] = true
-			return c.progress.Finish(desc, nil)
-		}
-		if desc.Digest != "" {
-			result.printedVerified[desc.Digest] = true
-		}
-		if c.progress != nil {
-			return c.progress.Finish(desc, nil)
-		}
-		return c.printStatus(desc, "Verified")
-	}
-
-	if c.out.tty != nil && c.progress == nil {
-		fetcher, err := newCheckProgress(src, c.out.tty)
-		if err != nil {
-			return result, err
-		}
-		c.progress = fetcher
-	}
-	graphSrc := src
-	if c.progress != nil {
-		graphSrc = c.progress
-	}
-	var stopErr error
-	for _, root := range manifests {
-		report, err := oras.VerifyGraph(ctx, graphSrc, root, oras.VerifyGraphOptions{
-			Concurrency:    concurrency,
-			KnownVerified:  verifiedSet,
-			FindSuccessors: c.findSuccessors,
-			PostVerify: func(_ context.Context, desc ocispec.Descriptor, verifyErr error) error {
-				return printOnce(desc, verifyErr, false)
-			},
-			OnVerifySkipped: func(_ context.Context, desc ocispec.Descriptor) error {
-				return printOnce(desc, nil, true)
-			},
-		})
-		if report != nil {
-			for _, desc := range report.Verified {
-				if desc.Digest != "" {
-					result.verified[desc.Digest] = true
-				}
-			}
-			for _, desc := range report.Skipped {
-				if desc.Digest != "" {
-					result.verified[desc.Digest] = true
-				}
-			}
-			rawFailed = append(rawFailed, report.Failed...)
-		}
-		if err != nil {
-			stopErr = err
-			break
-		}
-	}
-
-	seenWarnings := make(map[digest.Digest]bool)
-	for _, failed := range rawFailed {
-		finding := checkFinding{desc: failed.Descriptor, class: c.classify(failed.Err), err: failed.Err}
-		if c.isAbsentSubject(finding) {
-			if !seenWarnings[finding.desc.Digest] {
-				seenWarnings[finding.desc.Digest] = true
-				result.warnings = append(result.warnings, finding)
-			}
-			continue
-		}
-		if finding.desc.Digest != "" {
-			if result.failedDigests[finding.desc.Digest] {
-				continue
-			}
-			result.failedDigests[finding.desc.Digest] = true
-		}
-		result.failures = append(result.failures, finding)
-	}
-	for dgst := range result.failedDigests {
-		delete(result.verified, dgst)
-	}
-	return result, stopErr
-}
-
-// blobPathDigest extracts the digest from a layout blob path of the form
-// blobs/<algorithm>/<encoded>.
-func blobPathDigest(p string) (digest.Digest, bool) {
-	rest, ok := strings.CutPrefix(p, ocispec.ImageBlobsDir+"/")
-	if !ok {
-		return "", false
-	}
-	alg, encoded, ok := strings.Cut(rest, "/")
-	if !ok || strings.Contains(encoded, "/") {
-		return "", false
-	}
-	dgst := digest.NewDigestFromEncoded(digest.Algorithm(alg), encoded)
-	if err := dgst.Validate(); err != nil {
-		return "", false
-	}
-	return dgst, true
-}
-
-// findSuccessors reads a manifest or index, checks that its body matches the
-// media type of the descriptor that points to it, and returns every node it
-// references, including its config and its subject. Other nodes have no
-// successors and are checked by reading them in full.
-func (c *checker) findSuccessors(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-	if !isCheckManifest(desc.MediaType) {
-		return nil, nil
-	}
-	if desc.Size > maxCheckManifestSize {
-		return nil, fmt.Errorf("a manifest of %d bytes is larger than the limit of %d bytes, so it was not read", desc.Size, maxCheckManifestSize)
-	}
-	body, err := content.FetchAll(ctx, fetcher, desc)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkManifestShape(desc.MediaType, body); err != nil {
-		return nil, err
-	}
-	nodes, subject, config, err := graph.Successors(ctx, fetcher, desc)
-	if err != nil {
-		return nil, err
-	}
-
-	successors := make([]ocispec.Descriptor, 0, len(nodes)+2)
-	successors = append(successors, nodes...)
-	if config != nil {
-		successors = append(successors, *config)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, node := range nodes {
-		c.byOther[node.Digest] = true
-		if isForeignLayer(node.MediaType) {
-			c.foreign[node.Digest] = true
-		}
-	}
-	if config != nil {
-		c.byOther[config.Digest] = true
-	}
-	if subject != nil {
-		c.bySubject[subject.Digest] = true
-		// A referrer's subject points back at a node that was already checked.
-		// Walking it again would let that node's result depend on the referrer.
-		if !c.skipSubjects[subject.Digest] {
-			successors = append(successors, *subject)
-		}
-	}
-	return successors, nil
-}
-
-// finish renders the result of a check and returns an error if anything failed.
-// A check that did not complete is rendered as such and returns nil, so that the
-// caller returns why it stopped. unreferenced is nil when unreferenced blobs are
-// not checked.
-func (c *checker) finish(complete bool, verified int, failures, warnings []checkFinding, leftovers []oci.LayoutFinding, unreferenced *int) error {
-	if c.progress != nil {
-		_ = c.progress.Close()
-		c.progress = nil
-	}
+// check is the output model of a whole layout. A check that stopped is
+// incomplete.
+func (o layoutOutcome) check(path string) *model.Check {
 	var nodeFailures, layoutProblems []checkFinding
-	for _, f := range failures {
+	for _, f := range o.failures {
 		if f.desc.Digest != "" {
 			nodeFailures = append(nodeFailures, f)
 		} else {
 			layoutProblems = append(layoutProblems, f)
 		}
 	}
-	c.mu.Lock()
-	foreign := len(c.foreign)
-	c.mu.Unlock()
-
-	result := model.NewCheckResult()
-	result.OK = complete && len(nodeFailures) == 0 && len(layoutProblems) == 0
-	result.Verified = verified
-	result.Skipped = foreign
-	result.Failures = modelFindings(nodeFailures)
-	result.Warnings = modelFindings(warnings)
-	check := &model.Check{OK: result.OK, Complete: complete, Artifacts: []model.CheckedArtifact{}}
-	if c.layoutPath != "" {
-		layout := &model.CheckedLayout{
-			Path:         c.layoutPath,
-			CheckResult:  result,
-			Problems:     modelFindings(layoutProblems),
-			Leftovers:    []model.CheckLeftover{},
-			Unreferenced: unreferenced,
-		}
-		for _, lf := range leftovers {
-			layout.Leftovers = append(layout.Leftovers, model.CheckLeftover{Path: lf.Path, Modified: lf.ModTime})
-		}
-		check.Layout = layout
-	} else {
-		check.Artifacts = append(check.Artifacts, c.checkedArtifact(result))
+	complete := o.stopped == nil
+	result := newCheckResult(complete, o.verified, o.foreign, nodeFailures, o.warnings)
+	result.OK = result.OK && len(layoutProblems) == 0
+	layout := &model.CheckedLayout{
+		Path:         path,
+		CheckResult:  result,
+		Problems:     modelFindings(layoutProblems),
+		Leftovers:    []model.CheckLeftover{},
+		Unreferenced: o.unreferenced,
 	}
-	if err := c.out.handler.OnChecked(check); err != nil {
-		return err
+	for _, lf := range o.leftovers {
+		layout.Leftovers = append(layout.Leftovers, model.CheckLeftover{Path: lf.Path, Modified: lf.ModTime})
 	}
-	if err := c.out.handler.Render(); err != nil {
-		return err
-	}
-	if !complete || result.OK {
-		return nil
-	}
-
-	// An absent subject is not a node of the target, so it is not counted.
-	total := verified + len(nodeFailures)
-	// A plain error: it must not wrap errdef.ErrNotFound or an
-	// errcode.ErrorResponse, which Target.ModifyError would present as
-	// a registry error.
-	switch {
-	case len(nodeFailures) > 0 && len(layoutProblems) > 0:
-		return fmt.Errorf("check failed: %d of %d nodes did not pass; %d layout problems", len(nodeFailures), total, len(layoutProblems))
-	case len(nodeFailures) > 0:
-		return fmt.Errorf("check failed: %d of %d nodes did not pass", len(nodeFailures), total)
-	case len(layoutProblems) == 1:
-		return errors.New("check failed: 1 layout problem")
-	default:
-		return fmt.Errorf("check failed: %d layout problems", len(layoutProblems))
-	}
+	return &model.Check{OK: result.OK, Complete: complete, Artifacts: []model.CheckedArtifact{}, Layout: layout}
 }
 
-// checkedArtifact describes the artifact that was asked for, with its result.
-func (c *checker) checkedArtifact(result model.CheckResult) model.CheckedArtifact {
-	tags := []string{}
-	if _, err := digest.Parse(c.reference); err != nil {
-		tags = append(tags, c.reference)
-	}
-	return model.CheckedArtifact{
-		Reference:   c.repository + "@" + c.root.Digest.String(),
-		Tags:        tags,
-		MediaType:   c.root.MediaType,
-		Digest:      c.root.Digest.String(),
-		Size:        c.root.Size,
-		CheckResult: result,
-	}
+// newCheckResult is the result of checking one artifact or one layout.
+func newCheckResult(complete bool, verified, skipped int, failures, warnings []checkFinding) model.CheckResult {
+	result := model.NewCheckResult()
+	result.Verified = verified
+	result.Skipped = skipped
+	result.Failures = modelFindings(failures)
+	result.Warnings = modelFindings(warnings)
+	result.OK = complete && len(failures) == 0
+	return result
 }
 
 // modelFindings converts findings for the formatted output, always as a list.
@@ -1527,7 +1140,7 @@ func modelFindings(findings []checkFinding) []model.CheckFinding {
 	out := make([]model.CheckFinding, 0, len(findings))
 	for _, f := range findings {
 		finding := model.CheckFinding{
-			Class:     f.class.modelName(),
+			Class:     checkClassNames[f.class],
 			MediaType: f.desc.MediaType,
 			Digest:    f.desc.Digest.String(),
 			Size:      f.desc.Size,
@@ -1541,112 +1154,253 @@ func modelFindings(findings []checkFinding) []model.CheckFinding {
 	return out
 }
 
-// isAbsentSubject reports whether a failed node is a subject that is simply
-// not in the target. The OCI image spec allows that, so it is only a warning.
-// A subject that is present but fails, a node that is also reached another way,
-// and every artifact that was asked for are always failures.
-func (c *checker) isAbsentSubject(f checkFinding) bool {
-	if f.class != classMissing || f.desc.Digest == c.root.Digest || c.required[f.desc.Digest] {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.bySubject[f.desc.Digest] && !c.byOther[f.desc.Digest]
+// layoutChecker checks a whole OCI image layout, a directory or a tar archive.
+type layoutChecker struct {
+	path        string
+	concurrency int
+	status      status.CheckHandler
+	// stop stops the progress display; nil before the walk starts and once it
+	// has been stopped.
+	stop status.StopTrackSourceFunc
 }
 
-// classify names the problem behind an error. Only content that is proven
-// wrong is called corrupt; anything uncertain is unable to check.
-func (c *checker) classify(err error) checkClass {
-	var syntaxErr *json.SyntaxError
-	var typeErr *json.UnmarshalTypeError
-	switch {
-	case errors.Is(err, errdef.ErrNotFound):
-		return classMissing
-	case errors.Is(err, content.ErrMismatchedDigest), errors.Is(err, content.ErrTrailingData):
-		return classCorrupt
-	// A short read from a registry can be a dropped connection, so it is
-	// proof of corruption only for a local layout.
-	case errors.Is(err, io.ErrUnexpectedEOF) && c.isLayout:
-		return classCorrupt
-	case errors.Is(err, errCheckInvalid), errors.Is(err, errdef.ErrInvalidDigest),
-		errors.As(err, &syntaxErr), errors.As(err, &typeErr),
-		strings.Contains(err.Error(), "invalid successor descriptor"):
-		return classInvalid
-	default:
-		return classUnchecked
+func (lc *layoutChecker) stopProgress() {
+	if lc.stop != nil {
+		_ = lc.stop()
+		lc.stop = nil
 	}
 }
 
-func sortFindings(findings []checkFinding) {
-	sort.Slice(findings, func(i, j int) bool {
-		a, b := findings[i], findings[j]
-		if a.class != b.class {
-			return a.class < b.class
+// walk checks every manifest listed in index.json, sharing known across them so
+// that a blob shared by several manifests is read once. A walk that stops early
+// returns what it checked so far with the error.
+func (lc *layoutChecker) walk(ctx context.Context, src content.ReadOnlyStorage, manifests []ocispec.Descriptor, known *oras.VerifiedSet) (checkOutcome, int, error) {
+	tracked, stop, err := lc.status.TrackSource(src)
+	if err != nil {
+		return checkOutcome{}, 0, err
+	}
+	lc.stop = stop
+	v := &verifier{src: tracked, status: lc.status, concurrency: lc.concurrency, known: known}
+	w := newGraphWalk("")
+	// Every entry listed directly in index.json is required even if another
+	// manifest also points to it as a subject.
+	for _, desc := range manifests {
+		w.markRequired(desc.Digest)
+	}
+	var (
+		outcomes []walkOutcome
+		stopErr  error
+	)
+	for _, root := range manifests {
+		outcome, err := v.walk(ctx, w, root)
+		outcomes = append(outcomes, outcome)
+		if err != nil {
+			stopErr = err
+			break
 		}
-		if a.desc.MediaType != b.desc.MediaType {
-			return a.desc.MediaType < b.desc.MediaType
+	}
+	return w.outcome(true, outcomes...), w.foreignCount(), stopErr
+}
+
+// checkTar checks every entry in index.json of an OCI image layout tar archive
+// without extracting it. Unreferenced blobs are not checked in an archive.
+func (lc *layoutChecker) checkTar(ctx context.Context) (layoutOutcome, error) {
+	layout, err := newCheckLayout(lc.path)
+	if err != nil {
+		return layoutOutcome{}, err
+	}
+	walked, foreign, err := lc.walk(ctx, layout, layout.manifests, oras.NewVerifiedSet())
+	outcome := layoutOutcome{
+		verified: len(walked.seen),
+		foreign:  foreign,
+		failures: walked.failures,
+		warnings: walked.warnings,
+		stopped:  err,
+	}
+	if err != nil {
+		return outcome, nil
+	}
+	if f := checkTarOCILayout(lc.path); f != nil {
+		outcome.failures = append(outcome.failures, *f)
+	}
+	sortFindings(outcome.failures)
+	return outcome, nil
+}
+
+// checkDir checks a whole OCI image layout directory by combining oci.Verify,
+// which sweeps blobs/, the layout files and reachability, with the manifest
+// graph walk on every entry in index.json.
+func (lc *layoutChecker) checkDir(ctx context.Context) (layoutOutcome, error) {
+	fsys := os.DirFS(lc.path)
+	report, err := oci.Verify(ctx, fsys, oci.VerifyOptions{Concurrency: lc.concurrency})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return layoutOutcome{stopped: err}, nil
 		}
-		if a.desc.Digest != b.desc.Digest {
-			return a.desc.Digest < b.desc.Digest
+		return layoutOutcome{}, fmt.Errorf("%q is not an OCI image layout: %w", lc.path, err)
+	}
+
+	// Seed the verified set with the blobs oci.Verify already hashed, using their
+	// sizes on disk, so the manifest walk skips re-reading intact layers while
+	// still catching descriptor size mismatches.
+	known := oras.NewVerifiedSet()
+	seeded := make(map[digest.Digest]ocispec.Descriptor, len(report.Verified))
+	for _, entry := range report.Verified {
+		dgst, ok := blobPathDigest(entry.Path)
+		if !ok {
+			continue
 		}
-		return a.path < b.path
+		if info, err := fs.Stat(fsys, entry.Path); err == nil {
+			desc := ocispec.Descriptor{Digest: dgst, Size: info.Size()}
+			known.Add(desc)
+			seeded[dgst] = desc
+		}
+	}
+
+	var (
+		checked            checkOutcome
+		foreign            int
+		invalidIndexDigest bool
+	)
+
+	if manifests, ok := readLayoutIndex(lc.path); ok {
+		for _, desc := range manifests {
+			if desc.Digest.Validate() != nil {
+				invalidIndexDigest = true
+			}
+		}
+		checked, foreign, err = lc.walk(ctx, oci.NewStorageFromFS(fsys), manifests, known)
+		if err != nil {
+			return layoutOutcome{
+				verified: len(checked.seen),
+				foreign:  foreign,
+				failures: checked.failures,
+				warnings: checked.warnings,
+				stopped:  err,
+			}, nil
+		}
+	}
+
+	outcome := layoutOutcome{foreign: foreign, failures: checked.failures, warnings: checked.warnings}
+	failed := make(map[digest.Digest]bool)
+	for _, finding := range checked.failures {
+		if finding.desc.Digest != "" {
+			failed[finding.desc.Digest] = true
+		}
+	}
+
+	// Entries oci.Verify found wrong, or could not check, that the walk did not
+	// report. A blob that was wrong is also shown as failed.
+	seenPath := make(map[string]bool)
+	for _, group := range []struct {
+		entries   []oci.VerifyEntry
+		unchecked bool
+	}{{report.Failed, false}, {report.Unverifiable, true}} {
+		for _, entry := range group.entries {
+			finding := checkFinding{path: entry.Path, class: classUnchecked, err: entry.Reason}
+			if !group.unchecked {
+				finding.class = classify(entry.Reason, true)
+			}
+
+			if dgst, ok := blobPathDigest(entry.Path); ok {
+				if failed[dgst] {
+					continue
+				}
+
+				failed[dgst] = true
+				finding.desc, finding.path = ocispec.Descriptor{Digest: dgst}, ""
+				if !group.unchecked {
+					if err := lc.status.PostCheck(ctx, finding.desc, entry.Reason); err != nil {
+						return layoutOutcome{}, err
+					}
+				}
+			} else if key := entry.Path + "\x00" + entry.Reason.Error(); seenPath[key] ||
+				// The walk already reports an invalid digest in index.json.
+				(entry.Path == ocispec.ImageIndexFile && errors.Is(entry.Reason, errdef.ErrInvalidDigest) && invalidIndexDigest) {
+				continue
+			} else {
+				seenPath[key] = true
+			}
+			outcome.failures = append(outcome.failures, finding)
+		}
+	}
+
+	// A layout file with no modification time is invalid. Any other file that is
+	// not part of the layout is left over.
+	for _, lf := range report.Layout {
+		if lf.ModTime.IsZero() {
+			outcome.failures = append(outcome.failures, checkFinding{path: lf.Path, class: classInvalid, err: lf.Reason})
+		} else {
+			outcome.leftovers = append(outcome.leftovers, lf)
+		}
+	}
+
+	sort.Slice(outcome.leftovers, func(i, j int) bool {
+		return outcome.leftovers[i].Path < outcome.leftovers[j].Path
 	})
+
+	// A blob that matched its path digest on disk may still have failed the
+	// manifest walk, for example for a wrong descriptor size or an invalid
+	// manifest, so a failed digest is not verified.
+	verified := make([]digest.Digest, 0, len(checked.seen))
+	for dgst := range checked.seen {
+		if !failed[dgst] {
+			verified = append(verified, dgst)
+		}
+	}
+
+	sort.Slice(verified, func(i, j int) bool { return verified[i] < verified[j] })
+	for _, dgst := range verified {
+		desc, ok := seeded[dgst]
+		if !ok {
+			desc = ocispec.Descriptor{Digest: dgst}
+		}
+
+		// A node the walk already showed is not shown again.
+		if err := lc.status.OnCheckSkipped(ctx, desc); err != nil {
+			return layoutOutcome{}, err
+		}
+	}
+
+	outcome.verified = len(verified)
+
+	// Blobs oci.Verify hashed that no manifest in the walk reached, such as
+	// unreferenced blobs, are not nodes of the walk but are still intact.
+	leftover := make([]digest.Digest, 0, len(seeded))
+	for dgst := range seeded {
+		if !checked.seen[dgst] && !failed[dgst] {
+			leftover = append(leftover, dgst)
+		}
+	}
+	sort.Slice(leftover, func(i, j int) bool { return leftover[i] < leftover[j] })
+	for _, dgst := range leftover {
+		if err := lc.status.OnCheckSwept(ctx, seeded[dgst]); err != nil {
+			return layoutOutcome{}, err
+		}
+	}
+
+	unreferenced := 0
+
+	for _, entry := range report.Unreferenced {
+		if dgst, ok := blobPathDigest(entry.Path); ok && failed[dgst] {
+			continue
+		}
+		unreferenced++
+	}
+
+	outcome.unreferenced = &unreferenced
+	sortFindings(outcome.failures)
+	sortFindings(outcome.warnings)
+	return outcome, nil
 }
 
-func isCheckManifest(mediaType string) bool {
-	return isCheckIndex(mediaType) || isCheckImageManifest(mediaType)
-}
-
-func isCheckIndex(mediaType string) bool {
-	return mediaType == ocispec.MediaTypeImageIndex || mediaType == docker.MediaTypeManifestList
-}
-
-func isCheckImageManifest(mediaType string) bool {
-	return mediaType == ocispec.MediaTypeImageManifest || mediaType == docker.MediaTypeManifest ||
-		mediaType == graph.MediaTypeArtifactManifest
-}
-
-// isForeignLayer reports whether a layer is a foreign layer. These are the
-// exact media types that oras-go drops from the walk; any other type is
-// verified, not skipped.
-func isForeignLayer(mediaType string) bool {
-	switch mediaType {
-	case "application/vnd.oci.image.layer.nondistributable.v1.tar",
-		"application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
-		"application/vnd.oci.image.layer.nondistributable.v1.tar+zstd",
-		"application/vnd.docker.image.rootfs.foreign.diff.tar.gzip":
-		return true
-	}
-	return false
-}
-
-// checkManifestShape compares the body of a manifest with the media type of the
-// descriptor that points to it. The mediaType field of a manifest is optional,
-// so when it is absent the shape of the body decides: an index has manifests,
-// an image manifest has a config or blobs.
-func checkManifestShape(mediaType string, body []byte) error {
-	var fields struct {
-		MediaType string          `json:"mediaType"`
-		Manifests json.RawMessage `json:"manifests"`
-		Config    json.RawMessage `json:"config"`
-		Layers    json.RawMessage `json:"layers"`
-		Blobs     json.RawMessage `json:"blobs"`
-	}
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return err
-	}
-	if fields.MediaType != "" && fields.MediaType != mediaType {
-		return fmt.Errorf("%w: the body says its media type is %s, but it is described as %s", errCheckInvalid, fields.MediaType, mediaType)
-	}
-	hasIndexShape := fields.Manifests != nil
-	hasImageShape := fields.Config != nil || fields.Layers != nil || fields.Blobs != nil
-	switch {
-	case isCheckIndex(mediaType) && (!hasIndexShape || hasImageShape):
-		return fmt.Errorf("%w: it is described as %s but its body is not an index", errCheckInvalid, mediaType)
-	case isCheckImageManifest(mediaType) && (hasIndexShape || (!hasImageShape && fields.MediaType == "")):
-		return fmt.Errorf("%w: it is described as %s but its body is not a manifest", errCheckInvalid, mediaType)
-	}
-	return nil
+// manifestFields are the fields that tell a manifest from an index.
+type manifestFields struct {
+	MediaType string          `json:"mediaType"`
+	Manifests json.RawMessage `json:"manifests"`
+	Config    json.RawMessage `json:"config"`
+	Layers    json.RawMessage `json:"layers"`
+	Blobs     json.RawMessage `json:"blobs"`
 }
 
 // checkLayout reads an OCI image layout, in a directory or in a tar archive,
@@ -1684,11 +1438,6 @@ func newCheckLayout(layoutPath string) (*checkLayout, error) {
 	}
 	return &checkLayout{ReadOnlyStorage: storage, manifests: index.Manifests}, nil
 }
-
-// maxCheckManifestSize is the largest manifest or index that check reads into
-// memory, and the most of a blob that is read to find out what a digest
-// reference points to. It matches the default limit in oras-go.
-const maxCheckManifestSize = 4 * 1024 * 1024
 
 // Resolve finds a manifest in the top-level index by its tag, or by its digest.
 // A digest that is not listed in the top-level index, such as a manifest nested
@@ -1736,13 +1485,7 @@ func (l *checkLayout) resolveBlob(ctx context.Context, dgst digest.Digest) (ocis
 		desc.Size += rest
 		return desc, nil
 	}
-	var fields struct {
-		MediaType string          `json:"mediaType"`
-		Manifests json.RawMessage `json:"manifests"`
-		Config    json.RawMessage `json:"config"`
-		Layers    json.RawMessage `json:"layers"`
-		Blobs     json.RawMessage `json:"blobs"`
-	}
+	var fields manifestFields
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return desc, nil
 	}
@@ -1778,4 +1521,58 @@ func readTarFile(archive, name string) ([]byte, error) {
 			return io.ReadAll(reader)
 		}
 	}
+}
+
+// readLayoutIndex returns the manifests listed in the index.json of a layout
+// directory. It reports false if the index cannot be read, in which case the
+// layout sweep reports it.
+func readLayoutIndex(layoutPath string) ([]ocispec.Descriptor, bool) {
+	raw, err := os.ReadFile(filepath.Join(layoutPath, ocispec.ImageIndexFile))
+	if err != nil {
+		return nil, false
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(raw, &index); err != nil {
+		return nil, false
+	}
+	return index.Manifests, true
+}
+
+func checkTarOCILayout(layoutPath string) *checkFinding {
+	invalid := func(err error) *checkFinding {
+		return &checkFinding{path: ocispec.ImageLayoutFile, class: classInvalid, err: err}
+	}
+	data, err := readTarFile(layoutPath, ocispec.ImageLayoutFile)
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			err = errdef.ErrNotFound
+		}
+		return invalid(err)
+	}
+	var layout ocispec.ImageLayout
+	if err := json.Unmarshal(data, &layout); err != nil {
+		return invalid(err)
+	}
+	if layout.Version != ocispec.ImageLayoutVersion {
+		return invalid(fmt.Errorf("imageLayoutVersion %q: expected %q", layout.Version, ocispec.ImageLayoutVersion))
+	}
+	return nil
+}
+
+// blobPathDigest extracts the digest from a layout blob path of the form
+// blobs/<algorithm>/<encoded>.
+func blobPathDigest(p string) (digest.Digest, bool) {
+	rest, ok := strings.CutPrefix(p, ocispec.ImageBlobsDir+"/")
+	if !ok {
+		return "", false
+	}
+	alg, encoded, ok := strings.Cut(rest, "/")
+	if !ok || strings.Contains(encoded, "/") {
+		return "", false
+	}
+	dgst := digest.NewDigestFromEncoded(digest.Algorithm(alg), encoded)
+	if err := dgst.Validate(); err != nil {
+		return "", false
+	}
+	return dgst, true
 }

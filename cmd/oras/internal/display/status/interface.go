@@ -21,10 +21,14 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 )
 
 // StopTrackTargetFunc is the function type to stop tracking a target.
 type StopTrackTargetFunc func() error
+
+// StopTrackSourceFunc is the function type to stop tracking a source.
+type StopTrackSourceFunc func() error
 
 // PushHandler handles status output for push command.
 type PushHandler interface {
@@ -114,4 +118,25 @@ type BlobPushHandler interface {
 	OnBlobUploaded() error
 	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
 	StopTracking() error
+}
+
+// CheckHandler handles status output for check command.
+type CheckHandler interface {
+	// TrackSource returns a source whose reads are reported as progress and a
+	// function to stop tracking, which must be called once the check ends and
+	// before its result is rendered.
+	TrackSource(src content.ReadOnlyStorage) (content.ReadOnlyStorage, StopTrackSourceFunc, error)
+	// OnCheckSkipped is called when a node is not read because it is known to
+	// be intact. A node that was already shown is not shown again.
+	OnCheckSkipped(ctx context.Context, desc ocispec.Descriptor) error
+	// OnCheckSwept is called for a blob that was verified outside the walk and
+	// that no node of the walk reached, such as an unreferenced blob of a
+	// layout. It is not a node of the artifact, so a line-based output does not
+	// list it.
+	OnCheckSwept(ctx context.Context, desc ocispec.Descriptor) error
+	// PreCheck is called before a node is checked.
+	PreCheck(ctx context.Context, desc ocispec.Descriptor) error
+	// PostCheck is called after a node is checked. checkErr is why the node
+	// failed, or nil if it is intact.
+	PostCheck(ctx context.Context, desc ocispec.Descriptor, checkErr error) error
 }
