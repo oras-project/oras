@@ -190,19 +190,29 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 }
 
 // newClientBuilder returns a ClientBuilder for the primary registry in props.
-// Both the containers-config path and the default path behind ClientBuilderEnv
-// use it.
+// Both the containers-config path and the ClientBuilderEnv-enabled path use it.
+// ClientBuilderEnv remains opt-in. When it is unset and containers
+// configuration is disabled, the default path uses authClientWithProperties.
 //
-// BaseTransport is an *http.Transport carrying the --resolve dialer, so the
-// builder can apply TLS. CacheFactory returns this invocation's auth cache.
-// CredentialStore is the oras store, followed by fallbackStore when that is
-// set. WarningLogger logs registry warnings. UserAgent is oras/<version>.
-// With --debug, Logger and SensitiveHeaders carry this client's --header names,
-// so the source and destination of oras cp keep their own names.
+// The client certificate and --header values are scoped to the registry origin
+// by ClientBuilder in oras-go v3.1.0 (scopeToRegistryOrigin). A request whose
+// URL is any other origin, including a cross-origin redirect, receives neither.
+// BaseTransport stays an *http.Transport carrying the --resolve dialer, so the
+// builder can apply TLS. Wrapping it would drop CA, client certificate and
+// insecure settings. authClientWithProperties also clears the client
+// certificate when the dial address is not the registry, which keeps it off an
+// HTTPS proxy. scopeToRegistryOrigin does not do that, so ClientBuilderEnv
+// stays opt-in.
+//
+// CacheFactory returns this invocation's auth cache. CredentialStore is the
+// oras store, followed by fallbackStore when that is set. WarningLogger logs
+// registry warnings. UserAgent is oras/<version>. With --debug, Logger and
+// SensitiveHeaders carry this client's --header names, so the source and
+// destination of oras cp keep their own names.
 //
 // A non-empty CLI credential is written onto props and applies only to this
-// registry. fallbackStore is containers auth.json; the default path passes
-// nil and does not read that file.
+// registry. fallbackStore is containers auth.json. The ClientBuilderEnv path
+// passes nil and does not read that file.
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	if !cred.IsEmpty() {

@@ -16,15 +16,18 @@ limitations under the License.
 package option
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -417,6 +420,207 @@ func TestRemote_clientBuilderDistributionTokenFlow(t *testing.T) {
 	if len(methods) == 0 {
 		t.Fatal("the token endpoint was not called")
 	}
+}
+
+// redirectServers starts a registry that redirects its blob request to another
+// origin. Each server records the requests it receives.
+func redirectServers(t *testing.T, useTLS bool) (registry *httptest.Server, registryLog, redirectLog *requestLog) {
+	t.Helper()
+	registryLog = &requestLog{}
+	redirectLog = &requestLog{}
+	redirect := newBlobServer(t, useTLS, "", redirectLog)
+	registry = newBlobServer(t, useTLS, redirect.URL, registryLog)
+	return registry, registryLog, redirectLog
+}
+
+func setSecretHeader(t *testing.T, opts *Remote) {
+	t.Helper()
+	opts.headerFlags = []string{characterizationHeader + ": secret"}
+	if err := opts.parseCustomHeaders(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertCrossOriginRedirect checks that the registry received the --header
+// value and, when wantCert is set, the client certificate. The redirect origin
+// receives neither.
+func assertCrossOriginRedirect(t *testing.T, registryLog, redirectLog *requestLog, wantCert bool) {
+	t.Helper()
+	const wantHeader = "secret"
+	var wantDER []byte
+	if wantCert {
+		wantDER = localhostClientCertificateDER(t)
+	}
+	seen := registryLog.all()
+	if len(seen) == 0 {
+		t.Fatal("no request reached the registry")
+	}
+	for _, r := range seen {
+		if got := strings.TrimSpace(r.header.Get(characterizationHeader)); got != wantHeader {
+			t.Errorf("registry %s = %q, want %q", characterizationHeader, got, wantHeader)
+		}
+		if wantCert && !bytes.Equal(r.clientCertificate, wantDER) {
+			t.Error("registry request did not include the client certificate")
+		}
+		if !wantCert && r.clientCertificate != nil {
+			t.Error("registry request included a client certificate")
+		}
+	}
+	redirected := redirectLog.all()
+	if len(redirected) == 0 {
+		t.Fatal("the request was not redirected")
+	}
+	for _, r := range redirected {
+		if values := r.header.Values(characterizationHeader); len(values) != 0 {
+			t.Errorf("--header sent to the redirect origin %s: %q", r.host, values)
+		}
+		if r.clientCertificate != nil {
+			t.Errorf("client certificate sent to the redirect origin %s", r.host)
+		}
+	}
+}
+
+// assertOriginScopedTransport fails when the client was built by
+// authClientWithProperties. That path wraps the transport in
+// registryCredentialTransport. ClientBuilder's scopeToRegistryOrigin uses
+// originScopedTransport, which is unexported, so the type name is the check.
+func assertOriginScopedTransport(t *testing.T, raw any) {
+	t.Helper()
+	client, ok := raw.(*auth.Client)
+	if !ok {
+		t.Fatalf("Client = %T, want *auth.Client", raw)
+	}
+	if client.Client == nil || client.Client.Transport == nil {
+		t.Fatal("client has no transport")
+	}
+	const want = "*remote.originScopedTransport"
+	if got := fmt.Sprintf("%T", client.Client.Transport); got != want {
+		t.Fatalf("transport = %s, want %s", got, want)
+	}
+}
+
+func fetchRedirectedBlob(t *testing.T, opts *Remote, registry *httptest.Server) {
+	t.Helper()
+	reference := serverHost(t, registry) + "/repo"
+	repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	assertOriginScopedTransport(t, repo.Registry.Client)
+	rc, err := repo.Fetch(context.Background(), characterizationBlobDescriptor())
+	if err != nil {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("reading the blob: %v", err)
+	}
+	if !bytes.Equal(got, characterizationBlob) {
+		t.Fatalf("blob = %q, want the redirected blob", got)
+	}
+}
+
+func getRedirectedBlob(t *testing.T, opts *Remote, registry *httptest.Server) {
+	t.Helper()
+	reg, err := opts.NewRegistry(serverHost(t, registry), Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRegistry() error = %v", err)
+	}
+	assertOriginScopedTransport(t, reg.Client)
+	client, ok := reg.Client.(*auth.Client)
+	if !ok {
+		t.Fatalf("Client = %T, want *auth.Client", reg.Client)
+	}
+	blobURL := registry.URL + "/v2/repo/blobs/" + characterizationBlobDescriptor().Digest.String()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, blobURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !bytes.Equal(got, characterizationBlob) {
+		t.Fatalf("blob = %q, want the redirected blob", got)
+	}
+}
+
+// TestRemote_clientBuilderCrossOriginRedirect checks that a client built by
+// ClientBuilder keeps the client certificate and --header values on the
+// registry origin. A redirect to another origin receives neither.
+func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
+	t.Run("NewRepository", func(t *testing.T) {
+		useClientBuilder(t)
+		registry, registryLog, redirectLog := redirectServers(t, true)
+		opts := clientCertificateFlags(t)
+		setSecretHeader(t, &opts)
+		fetchRedirectedBlob(t, &opts, registry)
+		assertCrossOriginRedirect(t, registryLog, redirectLog, true)
+	})
+
+	t.Run("NewRegistry", func(t *testing.T) {
+		useClientBuilder(t)
+		registry, registryLog, redirectLog := redirectServers(t, true)
+		opts := clientCertificateFlags(t)
+		setSecretHeader(t, &opts)
+		getRedirectedBlob(t, &opts, registry)
+		assertCrossOriginRedirect(t, registryLog, redirectLog, true)
+	})
+
+	t.Run("plain HTTP header", func(t *testing.T) {
+		useClientBuilder(t)
+		opts := Remote{plainHTTP: plainHTTPEnabled}
+		setSecretHeader(t, &opts)
+
+		t.Run("NewRepository", func(t *testing.T) {
+			registry, registryLog, redirectLog := redirectServers(t, false)
+			fetchRedirectedBlob(t, &opts, registry)
+			assertCrossOriginRedirect(t, registryLog, redirectLog, false)
+		})
+		t.Run("NewRegistry", func(t *testing.T) {
+			registry, registryLog, redirectLog := redirectServers(t, false)
+			getRedirectedBlob(t, &opts, registry)
+			assertCrossOriginRedirect(t, registryLog, redirectLog, false)
+		})
+	})
+
+	t.Run("containers-config", func(t *testing.T) {
+		t.Setenv(ClientBuilderEnv, "")
+
+		run := func(t *testing.T, registry *httptest.Server, fetch func(*testing.T, *Remote, *httptest.Server)) {
+			t.Helper()
+			host := serverHost(t, registry)
+			// Certificate, key, and CA come from certs.d for this host.
+			useContainersConfigWithCertsDir(t, "", host, map[string][]byte{
+				"ca.crt":      localhostServerCert,
+				"client.cert": localhostClientCert,
+				"client.key":  testingKey(localhostClientKey),
+			})
+			opts := Remote{plainHTTP: plainHTTPNotSpecified}
+			setSecretHeader(t, &opts)
+			fetch(t, &opts, registry)
+		}
+
+		t.Run("NewRepository", func(t *testing.T) {
+			registry, registryLog, redirectLog := redirectServers(t, true)
+			run(t, registry, fetchRedirectedBlob)
+			assertCrossOriginRedirect(t, registryLog, redirectLog, true)
+		})
+		t.Run("NewRegistry", func(t *testing.T) {
+			registry, registryLog, redirectLog := redirectServers(t, true)
+			run(t, registry, getRedirectedBlob)
+			assertCrossOriginRedirect(t, registryLog, redirectLog, true)
+		})
+	})
 }
 
 func TestRemote_clientBuilderDigestReference(t *testing.T) {
