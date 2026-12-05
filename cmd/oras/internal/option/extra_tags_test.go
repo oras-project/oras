@@ -230,3 +230,46 @@ func TestTarget_ValidateOCILayoutReference(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateOCILayoutRefNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		refs    []string
+		wantErr bool
+	}{
+		{
+			name: "no refs",
+		},
+		{
+			name: "valid ref.name values",
+			refs: []string{"v1", "v1.0.0+build", "-lead", "example.registry.com/foo:latest", "Foo/Bar:v1"},
+		},
+		{
+			name:    "empty ref",
+			refs:    []string{"v1", ""},
+			wantErr: true,
+		},
+		{
+			name:    "invalid ref with space after valid ref",
+			refs:    []string{"v1", "BAD TAG"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid character exclamation",
+			refs:    []string{"foo!bar"},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateOCILayoutRefNames(tt.refs)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ValidateOCILayoutRefNames(%q) error = %v, wantErr %t", tt.refs, err, tt.wantErr)
+			}
+			if tt.wantErr && !errors.Is(err, errdef.ErrInvalidReference) {
+				t.Fatalf("ValidateOCILayoutRefNames(%q) error = %v, want ErrInvalidReference", tt.refs, err)
+			}
+		})
+	}
+}

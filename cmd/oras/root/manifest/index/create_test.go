@@ -18,14 +18,20 @@ package index
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/root/manifest/common"
 )
@@ -527,4 +533,124 @@ func Test_createCmd_invalidHeader(t *testing.T) {
 	if err == nil || err.Error() != `invalid header: "invalid"` {
 		t.Fatalf("got %v, want invalid header error", err)
 	}
+}
+
+func Test_createCmd_invalidOCILayoutReference(t *testing.T) {
+	ctx := t.Context()
+
+	setupLayoutWithManifest := func(t *testing.T) string {
+		t.Helper()
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/vnd.unknown.artifact.v1", oras.PackManifestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Tag(ctx, desc, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		return layoutDir
+	}
+
+	readBlobNames := func(t *testing.T, layoutDir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(layoutDir, "blobs", "sha256"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		return names
+	}
+
+	tests := []struct {
+		name string
+		args func(layoutDir string) []string
+	}{
+		{
+			name: "oci-layout invalid tag",
+			args: func(layoutDir string) []string {
+				return []string{"--oci-layout", layoutDir + ":BAD TAG", "v1"}
+			},
+		},
+		{
+			name: "oci-layout-path invalid bare tag",
+			args: func(layoutDir string) []string {
+				return []string{"--oci-layout-path", layoutDir, "BAD TAG", "v1"}
+			},
+		},
+		{
+			name: "oci-layout-path invalid repository tag",
+			args: func(layoutDir string) []string {
+				return []string{"--oci-layout-path", layoutDir, "example.com/repo:BAD TAG", "v1"}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+" new layout", func(t *testing.T) {
+			layoutDir := filepath.Join(t.TempDir(), "missing")
+			cmd := createCmd()
+			cmd.SetArgs(tt.args(layoutDir))
+			err := cmd.Execute()
+			if err == nil || !errors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), "BAD TAG") {
+				t.Fatalf("got error %v, want ErrInvalidReference for BAD TAG", err)
+			}
+			if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
+				t.Fatalf("layout directory %q should not be created on invalid reference, statErr=%v", layoutDir, statErr)
+			}
+		})
+
+		t.Run(tt.name+" existing layout", func(t *testing.T) {
+			layoutDir := setupLayoutWithManifest(t)
+			indexPath := filepath.Join(layoutDir, "index.json")
+			beforeIndex, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beforeBlobs := readBlobNames(t, layoutDir)
+
+			cmd := createCmd()
+			cmd.SetArgs(tt.args(layoutDir))
+			err = cmd.Execute()
+			if err == nil || !errors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), "BAD TAG") {
+				t.Fatalf("got error %v, want ErrInvalidReference for BAD TAG", err)
+			}
+
+			afterIndex, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(beforeIndex, afterIndex) {
+				t.Fatalf("index.json modified on invalid reference:\nbefore: %s\nafter:  %s", beforeIndex, afterIndex)
+			}
+			afterBlobs := readBlobNames(t, layoutDir)
+			if !reflect.DeepEqual(beforeBlobs, afterBlobs) {
+				t.Fatalf("orphan blobs written on invalid reference:\nbefore: %v\nafter:  %v", beforeBlobs, afterBlobs)
+			}
+		})
+	}
+
+	t.Run("oci-layout accepts oci.Store ref.name references", func(t *testing.T) {
+		for _, ref := range []string{"v1.0.0+build", "-lead", "foo/bar"} {
+			layoutDir := setupLayoutWithManifest(t)
+			cmd := createCmd()
+			cmd.SetArgs([]string{"--oci-layout", layoutDir + ":" + ref, "v1"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("ref %q: unexpected error: %v", ref, err)
+			}
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Resolve(ctx, ref); err != nil {
+				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
+			}
+		}
+	})
 }
