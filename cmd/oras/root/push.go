@@ -366,12 +366,19 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	// make manifest reproducible
 	opts.ApplyReproducible(&packOpts)
 
+	memoryStore := memory.New()
 	if opts.manifestConfigRef != "" {
 		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
 		if err != nil {
 			return err
 		}
-		desc, err := addFile(ctx, store, option.AnnotationConfig, cfgMediaType, path)
+		// Add the config under its title, if one is set, so that the file
+		// store can find it by the name in the config descriptor.
+		name := option.AnnotationConfig
+		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+			name = title
+		}
+		desc, err := addFile(ctx, store, name, cfgMediaType, path)
 		if err != nil {
 			return err
 		}
@@ -389,14 +396,15 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 			}
 		}
 		desc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageConfig, blob)
-		err = store.Push(ctx, desc, bytes.NewReader(blob))
+		// Push to the memory store, which finds content by digest only, so
+		// that a title annotation added below does not hide the config.
+		err = memoryStore.Push(ctx, desc, bytes.NewReader(blob))
 		if err != nil {
 			return err
 		}
 		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
 	}
-	memoryStore := memory.New()
 	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
 	statusHandler, metadataHandler, err := display.NewPushHandler(opts.Printer, opts.Format, opts.TTY, union)
 	if err != nil {
