@@ -123,6 +123,75 @@ var _ = Describe("OCI image layout users:", func() {
 					MatchErrKeyWords("Error:", "invalid reference").
 					Exec()
 			})
+			expectIndexUnchanged(root, func() {
+				ORAS("tag", Flags.Layout, LayoutRef(root, multi_arch.Tag), "valid-tag", invalidLayoutTag).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+			})
+		})
+
+		It("should reject it in `manifest push --oci-layout` and `--oci-layout-path` without creating or modifying the layout", func() {
+			tempDir := GinkgoT().TempDir()
+			manifestPath := filepath.Join(tempDir, "manifest.json")
+			manifestBody := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`)
+			Expect(os.WriteFile(manifestPath, manifestBody, 0o600)).Should(Succeed())
+
+			layoutDir := filepath.Join(tempDir, "layout-new")
+			ORAS("manifest", "push", Flags.Layout, LayoutRef(layoutDir, invalidLayoutTag), manifestPath).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+				Exec()
+			Expect(layoutDir).ShouldNot(BeADirectory())
+
+			existing := PrepareTempOCI(ImageRepo)
+			expectIndexUnchanged(existing, func() {
+				ORAS("manifest", "push", Flags.Layout, LayoutRef(existing, invalidLayoutTag), manifestPath).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+			})
+
+			for _, ref := range []string{invalidLayoutTag, "example.com/repo:" + invalidLayoutTag} {
+				pathDir := filepath.Join(tempDir, "layout-path-new")
+				Expect(os.RemoveAll(pathDir)).Should(Succeed())
+				ORAS("manifest", "push", ociLayoutPath, pathDir, ref, manifestPath).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+				Expect(pathDir).ShouldNot(BeADirectory())
+
+				existingPath := PrepareTempOCI(ImageRepo)
+				expectIndexUnchanged(existingPath, func() {
+					ORAS("manifest", "push", ociLayoutPath, existingPath, ref, manifestPath).
+						ExpectFailure().
+						MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+						Exec()
+				})
+			}
+		})
+
+		It("should reject it in `manifest index create --oci-layout` and `--oci-layout-path` without creating or modifying the layout", func() {
+			layoutDir := filepath.Join(GinkgoT().TempDir(), "layout-new")
+			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(layoutDir, invalidLayoutTag), multi_arch.Tag).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+				Exec()
+			Expect(layoutDir).ShouldNot(BeADirectory())
+
+			existing := PrepareTempOCI(ImageRepo)
+			expectIndexUnchanged(existing, func() {
+				ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(existing, invalidLayoutTag), multi_arch.Tag).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+			})
+			expectIndexUnchanged(existing, func() {
+				ORAS("manifest", "index", "create", ociLayoutPath, existing, "example.com/repo:"+invalidLayoutTag, multi_arch.Tag).
+					ExpectFailure().
+					MatchErrKeyWords("Error:", "invalid reference", invalidLayoutTag).
+					Exec()
+			})
 		})
 	})
 })

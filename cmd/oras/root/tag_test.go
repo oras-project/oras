@@ -16,11 +16,14 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -28,6 +31,8 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/internal/listener"
@@ -122,4 +127,104 @@ func Test_doTag_handlerCallOrder(t *testing.T) {
 	if got, want := recorder.Snapshot(), []string{"OnTagging", "OnTagged"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("handler calls = %v, want %v", got, want)
 	}
+}
+
+func Test_tagCmd_invalidOCILayoutTargetRefsNoPartialWrite(t *testing.T) {
+	ctx := t.Context()
+
+	setupLayout := func(t *testing.T) string {
+		t.Helper()
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/vnd.unknown.artifact.v1", oras.PackManifestOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Tag(ctx, desc, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		return layoutDir
+	}
+
+	tests := []struct {
+		name string
+		args func(layoutDir string) []string
+	}{
+		{
+			name: "oci-layout valid tag followed by invalid tag",
+			args: func(layoutDir string) []string {
+				return []string{"--oci-layout", layoutDir + ":v1", "v2", "BAD TAG"}
+			},
+		},
+		{
+			name: "oci-layout valid tag followed by empty tag",
+			args: func(layoutDir string) []string {
+				return []string{"--oci-layout", layoutDir + ":v1", "v2", ""}
+			},
+		},
+		{
+			name: "oci-layout-path bare source valid tag followed by invalid tag",
+			args: func(layoutDir string) []string {
+				return []string{"--oci-layout-path", layoutDir, "v1", "v2", "BAD TAG"}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			layoutDir := setupLayout(t)
+			indexPath := filepath.Join(layoutDir, "index.json")
+			before, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := tagCmd()
+			cmd.SetContext(ctx)
+			cmd.SetArgs(tt.args(layoutDir))
+			err = cmd.Execute()
+			if err == nil || !errors.Is(err, errdef.ErrInvalidReference) {
+				t.Fatalf("got error %v, want ErrInvalidReference", err)
+			}
+
+			after, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("index.json was partially modified on invalid target tag:\nbefore: %s\nafter:  %s", before, after)
+			}
+
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Resolve(ctx, "v2"); !errors.Is(err, errdef.ErrNotFound) {
+				t.Fatalf("expected v2 not to be written on failure, got err=%v", err)
+			}
+		})
+	}
+
+	t.Run("oci-layout still accepts oci.Store ref.name tags", func(t *testing.T) {
+		layoutDir := setupLayout(t)
+		validRefs := []string{"example.registry.com/foo:latest", "v1.0.0+build", "-lead"}
+		cmd := tagCmd()
+		cmd.SetContext(ctx)
+		cmd.SetArgs(append([]string{"--oci-layout", "--", layoutDir + ":v1"}, validRefs...))
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("unexpected error tagging valid OCI layout ref.name values: %v", err)
+		}
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ref := range validRefs {
+			if _, err := store.Resolve(ctx, ref); err != nil {
+				t.Fatalf("ref %q: expected tag to be resolvable, got %v", ref, err)
+			}
+		}
+	})
 }

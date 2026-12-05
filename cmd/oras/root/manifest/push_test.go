@@ -16,15 +16,21 @@ limitations under the License.
 package manifest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/option"
 )
@@ -163,4 +169,131 @@ func Test_doPushManifest_statusErrorStopsPush(t *testing.T) {
 	if got, want := recorder.Snapshot(), []string{"OnManifestPushing"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("handler calls = %v, want %v", got, want)
 	}
+}
+
+func Test_pushManifestCmd_invalidOCILayoutReference(t *testing.T) {
+	ctx := t.Context()
+	manifestBytes := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`)
+	manifestFile := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(manifestFile, manifestBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifestDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, manifestBytes)
+
+	tests := []struct {
+		name      string
+		args      func(dstDir string) []string
+		wantInErr string
+	}{
+		{
+			name: "oci-layout invalid tag",
+			args: func(dstDir string) []string {
+				return []string{"--oci-layout", dstDir + ":BAD TAG", manifestFile}
+			},
+			wantInErr: "BAD TAG",
+		},
+		{
+			name: "oci-layout invalid digest",
+			args: func(dstDir string) []string {
+				return []string{"--oci-layout", dstDir + "@not-a-digest", manifestFile}
+			},
+			wantInErr: "not-a-digest",
+		},
+		{
+			name: "oci-layout-path invalid bare tag",
+			args: func(dstDir string) []string {
+				return []string{"--oci-layout-path", dstDir, "BAD TAG", manifestFile}
+			},
+			wantInErr: "BAD TAG",
+		},
+		{
+			name: "oci-layout-path invalid repository tag",
+			args: func(dstDir string) []string {
+				return []string{"--oci-layout-path", dstDir, "example.com/repo:BAD TAG", manifestFile}
+			},
+			wantInErr: "BAD TAG",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+" new layout", func(t *testing.T) {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			cmd := pushCmd()
+			cmd.SetArgs(tt.args(dstDir))
+			err := cmd.Execute()
+			if err == nil || !errors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), tt.wantInErr) {
+				t.Fatalf("got error %v, want ErrInvalidReference containing %q", err, tt.wantInErr)
+			}
+			if _, statErr := os.Stat(dstDir); !os.IsNotExist(statErr) {
+				t.Fatalf("layout directory %q should not be created on invalid reference, statErr=%v", dstDir, statErr)
+			}
+		})
+
+		t.Run(tt.name+" existing layout", func(t *testing.T) {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			if _, err := oci.New(dstDir); err != nil {
+				t.Fatal(err)
+			}
+			indexPath := filepath.Join(dstDir, "index.json")
+			beforeIndex, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := pushCmd()
+			cmd.SetArgs(tt.args(dstDir))
+			err = cmd.Execute()
+			if err == nil || !errors.Is(err, errdef.ErrInvalidReference) || !strings.Contains(err.Error(), tt.wantInErr) {
+				t.Fatalf("got error %v, want ErrInvalidReference containing %q", err, tt.wantInErr)
+			}
+
+			afterIndex, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(beforeIndex, afterIndex) {
+				t.Fatalf("index.json modified on invalid reference:\nbefore: %s\nafter:  %s", beforeIndex, afterIndex)
+			}
+			blobPath := filepath.Join(dstDir, "blobs", "sha256", manifestDesc.Digest.Encoded())
+			if _, statErr := os.Stat(blobPath); !os.IsNotExist(statErr) {
+				t.Fatalf("orphan manifest blob %q should not be written on invalid reference, statErr=%v", blobPath, statErr)
+			}
+		})
+	}
+
+	t.Run("oci-layout accepts oci.Store ref.name references", func(t *testing.T) {
+		for _, ref := range []string{"v1.0.0+build", "-lead", "foo/bar"} {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			cmd := pushCmd()
+			cmd.SetArgs([]string{"--oci-layout", dstDir + ":" + ref, manifestFile})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("ref %q: unexpected error: %v", ref, err)
+			}
+			store, err := oci.New(dstDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Resolve(ctx, ref); err != nil {
+				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
+			}
+		}
+	})
+
+	t.Run("oci-layout-path accepts oci.Store ref.name references", func(t *testing.T) {
+		for _, ref := range []string{"v1.0.0+build", "Foo/Bar:v1"} {
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			cmd := pushCmd()
+			cmd.SetArgs([]string{"--oci-layout-path", dstDir, ref, manifestFile})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("ref %q: unexpected error: %v", ref, err)
+			}
+			store, err := oci.New(dstDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Resolve(ctx, ref); err != nil {
+				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
+			}
+		}
+	})
 }

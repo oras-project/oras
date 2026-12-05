@@ -104,6 +104,11 @@ Example - Create an index and output the index to stdout, auto push will be disa
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			if opts.outputPath == "" {
+				if err := opts.ValidateOCILayoutReference(); err != nil {
+					return err
+				}
+			}
 
 			return option.ValidateExtraTags(opts.extraRefs)
 		},

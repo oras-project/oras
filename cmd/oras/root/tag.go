@@ -126,6 +126,10 @@ func tagManifest(cmd *cobra.Command, opts *tagOptions) error {
 		if err := option.ValidateExtraTags(opts.targetRefs); err != nil {
 			return err
 		}
+	} else if opts.Type == option.TargetTypeOCILayout {
+		if err := option.ValidateOCILayoutRefNames(opts.targetRefs); err != nil {
+			return err
+		}
 	}
 	// With --oci-layout-path and a repository-qualified reference, store the new
 	// tags under that repository, as the extra tags of push and copy are.

@@ -63,6 +63,17 @@ func validateOCILayoutRefName(raw string) error {
 	return nil
 }
 
+// ValidateOCILayoutRefNames validates OCI layout reference names
+// (org.opencontainers.image.ref.name values) before writing to an OCI layout.
+func ValidateOCILayoutRefNames(refs []string) error {
+	for _, ref := range refs {
+		if err := validateOCILayoutRefName(ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ValidateExtraTags validates additional destination tags.
 func ValidateExtraTags(tags []string) error {
 	for _, tag := range tags {
