@@ -71,6 +71,8 @@ type pushOptions struct {
 	stdinMediaType    string
 	hasStdin          bool
 	stdin             io.Reader
+	// titledConfig is set by runPush when the config has a title annotation.
+	titledConfig *titledConfig
 	// Deprecated: verbose is deprecated and will be removed in the future.
 	verbose bool
 }
@@ -384,6 +386,9 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
+		if name != option.AnnotationConfig {
+			opts.titledConfig = &titledConfig{title: name, path: path, desc: desc}
+		}
 	} else if opts.Platform.Platform != nil {
 		blob, err := json.Marshal(opts.Platform.Platform)
 		if err != nil {
@@ -404,6 +409,9 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
+		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+			opts.titledConfig = &titledConfig{title: title, desc: desc}
+		}
 	}
 	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
 	statusHandler, metadataHandler, err := display.NewPushHandler(opts.Printer, opts.Format, opts.TTY, union)
@@ -521,7 +529,7 @@ func doPushCommand(
 	var descs []ocispec.Descriptor
 	if len(regularRefs) > 0 || !hasStdin {
 		var err error
-		descs, err = loadFiles(ctx, store, opts.Annotations, regularRefs, statusHandler)
+		descs, err = loadFiles(ctx, store, opts.Annotations, regularRefs, statusHandler, opts.titledConfig)
 		if err != nil {
 			return err
 		}

@@ -18,17 +18,36 @@ package root
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/fileref"
+	"oras.land/oras/cmd/oras/internal/option"
 )
 
-func loadFiles(ctx context.Context, store *file.Store, annotations map[string]map[string]string, fileRefs []string, displayStatus status.PushHandler) ([]ocispec.Descriptor, error) {
+// titledConfig is a config that has a title annotation.
+type titledConfig struct {
+	// title is the title annotation of the config.
+	title string
+	// path is the path of the config file. It is empty if the config is not
+	// a file, such as a generated platform config.
+	path string
+	// desc is the descriptor of the config.
+	desc ocispec.Descriptor
+}
+
+// loadFiles adds the files to the file store and returns their descriptors.
+// If config is not nil, a file with the same name as the config title is
+// rejected, unless it is the config file itself: then the config descriptor
+// is reused for the layer, since the file store already has the file under
+// that name.
+func loadFiles(ctx context.Context, store *file.Store, annotations map[string]map[string]string, fileRefs []string, displayStatus status.PushHandler, config *titledConfig) ([]ocispec.Descriptor, error) {
 	var files []ocispec.Descriptor
 	for _, fileRef := range fileRefs {
 		filename, mediaType, err := fileref.Parse(fileRef, "")
@@ -52,7 +71,12 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 		if err != nil {
 			return nil, err
 		}
-		file, err := addFile(ctx, store, name, mediaType, filename)
+		var file ocispec.Descriptor
+		if config != nil && name == config.title {
+			file, err = reuseConfigFile(config, name, mediaType, filename)
+		} else {
+			file, err = addFile(ctx, store, name, mediaType, filename)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -71,6 +95,39 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 		}
 	}
 	return files, nil
+}
+
+// reuseConfigFile returns a layer descriptor for a file that has the same
+// name as the config title. It returns an error unless the file is the config
+// file itself.
+func reuseConfigFile(config *titledConfig, name string, mediaType string, filename string) (ocispec.Descriptor, error) {
+	if config.path == "" || !sameFile(config.path, filename) {
+		return ocispec.Descriptor{}, fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
+	}
+	if mediaType == "" {
+		mediaType = ocispec.MediaTypeImageLayer
+	}
+	return ocispec.Descriptor{
+		MediaType: mediaType,
+		Digest:    config.desc.Digest,
+		Size:      config.desc.Size,
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: name,
+		},
+	}, nil
+}
+
+// sameFile reports whether both paths refer to the same regular file.
+func sameFile(path1, path2 string) bool {
+	fi1, err := os.Stat(path1)
+	if err != nil || !fi1.Mode().IsRegular() {
+		return false
+	}
+	fi2, err := os.Stat(path2)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(fi1, fi2)
 }
 
 func addFile(ctx context.Context, store *file.Store, name string, mediaType string, filename string) (ocispec.Descriptor, error) {

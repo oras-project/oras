@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2150,8 +2151,10 @@ func Test_runPush_configTitle(t *testing.T) {
 		name        string
 		args        []string
 		annotations string
+		layers      []string
 		wantTitle   string
 		wantConfig  string
+		wantLayers  []string
 		wantErr     string
 	}{
 		{
@@ -2169,6 +2172,13 @@ func Test_runPush_configTitle(t *testing.T) {
 			wantConfig:  `{"foo":"bar"}`,
 		},
 		{
+			name:        "config file without a title",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"com.example.key":"value"}}`,
+			wantTitle:   "",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
 			name:        "platform config with a title",
 			args:        []string{"--artifact-platform", "linux/amd64"},
 			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
@@ -2176,10 +2186,41 @@ func Test_runPush_configTitle(t *testing.T) {
 			wantConfig:  `{"architecture":"amd64","os":"linux"}`,
 		},
 		{
+			name:        "config file also pushed as a layer",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"config.json", "hi.txt"},
+		},
+		{
+			name:        "config file also pushed as a layer by another path",
+			args:        []string{"--config", "./config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"config.json", "hi.txt"},
+		},
+		{
+			name:        "different file with the config title",
+			args:        []string{"--config", "other/config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
 			name:        "config title same as a layer name",
 			args:        []string{"--config", "config.json"},
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
-			wantErr:     "duplicate name",
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name:        "platform config title same as a layer name",
+			args:        []string{"--artifact-platform", "linux/amd64"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
 		},
 	}
 	for _, tt := range tests {
@@ -2187,20 +2228,33 @@ func Test_runPush_configTitle(t *testing.T) {
 			ctx := context.Background()
 			tmpDir := t.TempDir()
 			t.Chdir(tmpDir)
+			if err := os.Mkdir("other", 0700); err != nil {
+				t.Fatal(err)
+			}
 			for name, data := range map[string]string{
-				"hi.txt":           "hello world",
-				"config.json":      `{"foo":"bar"}`,
-				"annotations.json": tt.annotations,
+				"hi.txt":            "hello world",
+				"config.json":       `{"foo":"bar"}`,
+				"other/config.json": `{"other":true}`,
+				"annotations.json":  tt.annotations,
 			} {
 				if err := os.WriteFile(name, []byte(data), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
+			layers := tt.layers
+			if layers == nil {
+				layers = []string{"hi.txt"}
+			}
+			wantLayers := tt.wantLayers
+			if wantLayers == nil {
+				wantLayers = layers
+			}
 
 			layoutDir := filepath.Join(tmpDir, "layout")
 			cmd := pushCmd()
 			args := append([]string{"--oci-layout", "--annotation-file", "annotations.json"}, tt.args...)
-			cmd.SetArgs(append(args, layoutDir+":v1", "hi.txt"))
+			args = append(args, layoutDir+":v1")
+			cmd.SetArgs(append(args, layers...))
 			cmd.SetContext(ctx)
 			err := cmd.Execute()
 			if tt.wantErr != "" {
@@ -2234,6 +2288,20 @@ func Test_runPush_configTitle(t *testing.T) {
 			}
 			if got := string(configBytes); got != tt.wantConfig {
 				t.Errorf("config = %s, want %s", got, tt.wantConfig)
+			}
+
+			var gotLayers []string
+			for _, layer := range manifest.Layers {
+				gotLayers = append(gotLayers, layer.Annotations[ocispec.AnnotationTitle])
+				if layer.MediaType != ocispec.MediaTypeImageLayer {
+					t.Errorf("layer %q media type = %q, want %q", layer.Annotations[ocispec.AnnotationTitle], layer.MediaType, ocispec.MediaTypeImageLayer)
+				}
+				if _, err := content.FetchAll(ctx, store, layer); err != nil {
+					t.Errorf("failed to fetch layer %q: %v", layer.Annotations[ocispec.AnnotationTitle], err)
+				}
+			}
+			if !slices.Equal(gotLayers, wantLayers) {
+				t.Errorf("layers = %v, want %v", gotLayers, wantLayers)
 			}
 		})
 	}
