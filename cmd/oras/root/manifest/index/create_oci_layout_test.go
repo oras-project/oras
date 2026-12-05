@@ -77,6 +77,36 @@ func Test_createCmd_doesNotCreateOCILayout(t *testing.T) {
 	}
 }
 
+func Test_createCmd_noSourcesCreatesOCILayout(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "oci layout",
+			args: []string{"--oci-layout", "layout:v1"},
+		},
+		{
+			name: "oci layout path",
+			args: []string{"--oci-layout-path", "layout", "v1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			if err := runCreate(tt.args); err != nil {
+				t.Fatalf("createCmd() error = %v", err)
+			}
+			for _, name := range []string{"oci-layout", "index.json", "blobs"} {
+				if _, err := os.Stat(filepath.Join("layout", name)); err != nil {
+					t.Errorf("os.Stat(%q) error = %v, want the file to exist", name, err)
+				}
+			}
+		})
+	}
+}
+
 func runCreate(args []string) error {
 	cmd := createCmd()
 	cmd.SetOut(io.Discard)
