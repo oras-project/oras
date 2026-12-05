@@ -18,11 +18,14 @@ package status
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"sync"
 
+	sprogress "oras.land/oras/cmd/oras/internal/display/status/progress"
 	"oras.land/oras/internal/graph"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -31,6 +34,10 @@ import (
 )
 
 var errTrackingNotStarted = errors.New("status tracking has not started")
+
+// errCheckStopped is recorded on a row that was still open when the check
+// ended. Closing it without Fail would draw a check mark.
+var errCheckStopped = errors.New("check stopped before it finished")
 
 func reportTracked(tracked track.GraphTarget, desc ocispec.Descriptor, state progress.State) error {
 	if tracked == nil {
@@ -407,4 +414,198 @@ func (bph *TTYBlobPushHandler) OnBlobUploading() error {
 // OnBlobUploaded implements BlobPushHandler.
 func (bph *TTYBlobPushHandler) OnBlobUploaded() error {
 	return nil
+}
+
+// TTYCheckHandler handles TTY status output for check events.
+type TTYCheckHandler struct {
+	tty *os.File
+
+	mu sync.Mutex
+	// manager is set when tracking starts.
+	manager progress.Manager
+	// rows are the nodes being checked, by digest.
+	rows map[digest.Digest]*checkRow
+	// shown holds the digests that have had a row.
+	shown   map[digest.Digest]bool
+	stopped bool
+}
+
+// trackedCheckSource reports the reads of the nodes being checked.
+type trackedCheckSource struct {
+	content.ReadOnlyStorage
+	handler *TTYCheckHandler
+}
+
+// checkRow is the tracker of a node being checked.
+type checkRow struct {
+	tracker progress.Tracker
+	// reading is true once the body of the node is wrapped. A second read of
+	// the same node, as for an empty index, is not counted again.
+	reading bool
+}
+
+// NewTTYCheckHandler returns a new handler for check status events.
+func NewTTYCheckHandler(tty *os.File) CheckHandler {
+	return &TTYCheckHandler{
+		tty:   tty,
+		rows:  make(map[digest.Digest]*checkRow),
+		shown: make(map[digest.Digest]bool),
+	}
+}
+
+// TrackSource returns a source whose reads of the nodes being checked are
+// reported as progress.
+func (h *TTYCheckHandler) TrackSource(src content.ReadOnlyStorage) (content.ReadOnlyStorage, StopTrackSourceFunc, error) {
+	manager, err := sprogress.NewManager(h.tty, map[progress.State]string{
+		progress.StateInitialized:  CheckPromptChecking,
+		progress.StateTransmitting: CheckPromptChecking,
+		progress.StateTransmitted:  CheckPromptChecked,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	h.mu.Lock()
+	h.manager = manager
+	h.mu.Unlock()
+	return &trackedCheckSource{ReadOnlyStorage: src, handler: h}, h.stop, nil
+}
+
+// OnCheckSkipped implements CheckHandler.
+func (h *TTYCheckHandler) OnCheckSkipped(_ context.Context, desc ocispec.Descriptor) error {
+	h.mu.Lock()
+	if h.shown[desc.Digest] {
+		h.mu.Unlock()
+		return nil
+	}
+	row, err := h.open(desc)
+	delete(h.rows, desc.Digest)
+	h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return finishRow(row, nil)
+}
+
+// OnCheckSwept implements CheckHandler. The blob gets a checked row.
+func (h *TTYCheckHandler) OnCheckSwept(ctx context.Context, desc ocispec.Descriptor) error {
+	return h.OnCheckSkipped(ctx, desc)
+}
+
+// PreCheck implements CheckHandler.
+func (h *TTYCheckHandler) PreCheck(_ context.Context, desc ocispec.Descriptor) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, err := h.open(desc)
+	return err
+}
+
+// PostCheck implements CheckHandler. A node that was checked again starts
+// another row, so a later successful read does not hide an earlier failure.
+func (h *TTYCheckHandler) PostCheck(_ context.Context, desc ocispec.Descriptor, checkErr error) error {
+	h.mu.Lock()
+	row, err := h.open(desc)
+	delete(h.rows, desc.Digest)
+	h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return finishRow(row, checkErr)
+}
+
+// Fetch fetches the content of target and reports the progress of reading it.
+func (s *trackedCheckSource) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
+	rc, err := s.ReadOnlyStorage.Fetch(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	s.handler.mu.Lock()
+	row, ok := s.handler.rows[target.Digest]
+	wrap := ok && !row.reading
+	if wrap {
+		row.reading = true
+	}
+	s.handler.mu.Unlock()
+	if !wrap {
+		return rc, nil
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{
+		// A display failure must not fail a node whose bytes were read.
+		Reader: progress.TrackReader(displayTracker{row.tracker}, rc),
+		Closer: rc,
+	}, nil
+}
+
+// open returns the row of desc and starts it if it is not open. h.mu must be
+// held.
+func (h *TTYCheckHandler) open(desc ocispec.Descriptor) (*checkRow, error) {
+	if row, ok := h.rows[desc.Digest]; ok {
+		return row, nil
+	}
+	if h.stopped {
+		return nil, errCheckStopped
+	}
+	if h.manager == nil {
+		return nil, errTrackingNotStarted
+	}
+	tracker, err := h.manager.Track(desc)
+	if err != nil {
+		return nil, err
+	}
+	if err := progress.Start(tracker); err != nil {
+		_ = tracker.Close()
+		return nil, err
+	}
+	row := &checkRow{tracker: tracker}
+	h.rows[desc.Digest] = row
+	h.shown[desc.Digest] = true
+	return row, nil
+}
+
+// stop fails the rows that are still open, closes them, and only then closes
+// the manager. Closing the manager while a tracker is open waits forever.
+func (h *TTYCheckHandler) stop() error {
+	h.mu.Lock()
+	if h.stopped {
+		h.mu.Unlock()
+		return nil
+	}
+	h.stopped = true
+	open := make([]*checkRow, 0, len(h.rows))
+	for _, row := range h.rows {
+		open = append(open, row)
+	}
+	clear(h.rows)
+	manager := h.manager
+	h.mu.Unlock()
+
+	var first error
+	for _, row := range open {
+		if err := row.tracker.Fail(errCheckStopped); err != nil && first == nil {
+			first = err
+		}
+		if err := row.tracker.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	if manager != nil {
+		if err := manager.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// finishRow marks a row as checked, or as failed, and closes it.
+func finishRow(row *checkRow, checkErr error) error {
+	if checkErr != nil {
+		if err := row.tracker.Fail(checkErr); err != nil {
+			return err
+		}
+	} else if err := progress.Done(row.tracker); err != nil {
+		return err
+	}
+	return row.tracker.Close()
 }

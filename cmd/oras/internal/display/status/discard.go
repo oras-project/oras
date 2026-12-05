@@ -21,6 +21,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 )
 
 func discardStopTrack() error {
@@ -62,6 +63,31 @@ func (DiscardHandler) PreCopy(_ context.Context, _ ocispec.Descriptor) error {
 
 // PostCopy implements PostCopy of CopyHandler.
 func (DiscardHandler) PostCopy(_ context.Context, _ ocispec.Descriptor) error {
+	return nil
+}
+
+// TrackSource returns the source as is.
+func (DiscardHandler) TrackSource(src content.ReadOnlyStorage) (content.ReadOnlyStorage, StopTrackSourceFunc, error) {
+	return src, discardStopTrack, nil
+}
+
+// OnCheckSkipped implements CheckHandler.
+func (DiscardHandler) OnCheckSkipped(_ context.Context, _ ocispec.Descriptor) error {
+	return nil
+}
+
+// OnCheckSwept implements CheckHandler.
+func (DiscardHandler) OnCheckSwept(_ context.Context, _ ocispec.Descriptor) error {
+	return nil
+}
+
+// PreCheck implements CheckHandler.
+func (DiscardHandler) PreCheck(_ context.Context, _ ocispec.Descriptor) error {
+	return nil
+}
+
+// PostCheck implements CheckHandler.
+func (DiscardHandler) PostCheck(_ context.Context, _ ocispec.Descriptor, _ error) error {
 	return nil
 }
 

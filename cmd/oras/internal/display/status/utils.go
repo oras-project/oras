@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/internal/progress"
 )
 
 // Prompts for pull events.
@@ -67,6 +68,8 @@ const (
 const (
 	CheckPromptChecking = "Checking"
 	CheckPromptChecked  = "Checked  "
+	CheckPromptVerified = "Verified"
+	CheckPromptFailed   = "Failed"
 )
 
 // Prompts for index events.
@@ -89,4 +92,19 @@ func DeduplicatedFilter(committed *sync.Map) func(desc ocispec.Descriptor) bool 
 		// committed but not printed == deduplicated
 		return ok && v != name
 	}
+}
+
+// displayTracker reports progress and drops display errors.
+type displayTracker struct {
+	progress.Tracker
+}
+
+func (t displayTracker) Update(status progress.Status) error {
+	_ = t.Tracker.Update(status)
+	return nil
+}
+
+func (t displayTracker) Fail(err error) error {
+	_ = t.Tracker.Fail(err)
+	return nil
 }
