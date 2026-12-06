@@ -46,6 +46,9 @@ func TestCommandExamples(t *testing.T) {
 			if strings.HasSuffix(cmd.Example, "\n") {
 				t.Errorf("%s: Example ends with a newline", cmd.CommandPath())
 			}
+			if first, _, _ := strings.Cut(strings.TrimLeft(cmd.Example, "\n"), "\n"); !strings.HasPrefix(first, "  #") {
+				t.Errorf("%s: Example does not start with a comment: %q", cmd.CommandPath(), first)
+			}
 			for i, line := range strings.Split(cmd.Example, "\n") {
 				if line != "" && !strings.HasPrefix(line, "  ") {
 					t.Errorf("%s: Example line %d is not indented by two spaces: %q", cmd.CommandPath(), i+1, line)
