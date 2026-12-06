@@ -163,6 +163,14 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 	if containsString(layoutRefNames(t, layout), "localhost:5000/b:"+sbomTag) {
 		t.Fatal("b has a referrer list for the SBOM")
 	}
+	manifestTag, err := referrersTag(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := referrerListManifests(t, layout, "localhost:5000/a:"+manifestTag)
+	if len(listed) != 1 || listed[0].Digest != sbom.Digest {
+		t.Fatalf("manifest referrer list = %#v, want only the SBOM", listed)
+	}
 	stores, _ := restoreTestLayout(t, layout, false)
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, sbom.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/a"], sbom, signature.Digest)
@@ -203,18 +211,25 @@ func Test_backupRestore_referrerOnIndexManifest(t *testing.T) {
 			if !containsString(names, "localhost:5000/a:"+childTag) || containsString(names, "localhost:5000/b:"+childTag) {
 				t.Fatalf("child referrer lists = %v", names)
 			}
+			indexTag, err := referrersTag(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			indexList := "localhost:5000/a:" + indexTag
+			var indexReferrers []digest.Digest
+			if indexReferrer {
+				listed := referrerListManifests(t, layout, indexList)
+				if len(listed) != 1 || listed[0].Digest != want[1] {
+					t.Fatalf("index referrer list = %#v, want only %s", listed, want[1])
+				}
+				indexReferrers = []digest.Digest{want[1]}
+			} else if containsString(names, indexList) {
+				t.Fatalf("index referrer list stored, refs = %v", names)
+			}
 			stores, _ := restoreTestLayout(t, layout, false)
 			assertReferrers(t, stores["localhost:6000/ns/a"], first, childReferrer.Digest)
 			assertReferrers(t, stores["localhost:6000/ns/b"], first)
-			if indexReferrer {
-				refs, err := registry.Referrers(context.Background(), stores["localhost:6000/ns/a"], index, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(refs) != 1 || refs[0].Digest != want[1] {
-					t.Fatalf("index referrers = %#v, want %s", refs, want[1])
-				}
-			}
+			assertReferrers(t, stores["localhost:6000/ns/a"], index, indexReferrers...)
 		})
 	}
 }
@@ -277,6 +292,33 @@ func Test_restore_referrerListsAreNotTags(t *testing.T) {
 	_, err = restoreTestLayoutErr(t, layout, "localhost:6000/ns", false, []string{"localhost:5000/a:" + listTag})
 	if err == nil || !strings.Contains(err.Error(), "match nothing") {
 		t.Fatalf("include of a referrer list: error = %v, want a pattern that matches nothing", err)
+	}
+}
+
+func Test_restore_keepsIndexTagThatOnlyLooksLikeAReferrerList(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	manifest := packTestManifest(t, repo, "application/example", nil)
+	if err := repo.Tag(ctx, manifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	index := pushTestIndex(t, repo, manifest)
+	// 64 hex characters, and not the digest of any manifest in the backup.
+	lookalike := "sha256-" + digest.FromString("not-a-subject").Encoded()
+	if err := repo.Tag(ctx, index, lookalike); err != nil {
+		t.Fatal(err)
+	}
+	layout := backupTestRepositories(t, false, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1", lookalike}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+
+	stores, _ := restoreTestLayout(t, layout, false)
+	got, err := stores["localhost:6000/ns/a"].Resolve(ctx, lookalike)
+	if err != nil {
+		t.Fatalf("lookalike tag was not restored: %v", err)
+	}
+	if got.Digest != index.Digest {
+		t.Fatalf("restored %s as %s, want %s", lookalike, got.Digest, index.Digest)
 	}
 }
 
