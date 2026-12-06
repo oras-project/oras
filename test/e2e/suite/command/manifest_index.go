@@ -241,7 +241,7 @@ var _ = Describe("1.1 registry users:", func() {
 			// create an index for testing purpose
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "latest"),
 				string(multi_arch.LinuxAMD64.Digest), string(multi_arch.LinuxARM64.Digest)).Exec()
-			// replace the existing manifest in the index
+			// add a manifest to the index
 			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "latest"),
 				"--add", string(multi_arch.LinuxARMV7.Digest)).
 				MatchKeyWords("sha256:84887718c9e61daa0f1996aad3ae2eb10db15dcbdab394e4b2dfee7967c55f2c").Exec()
@@ -343,7 +343,7 @@ var _ = Describe("1.1 registry users:", func() {
 			// create an index for testing purpose
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "v1"),
 				string(multi_arch.LinuxARM64.Digest)).Exec()
-			// add a manifest to the index
+			// replace the seeded manifest with the expected manifest
 			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "v1"),
 				"--remove", string(multi_arch.LinuxARM64.Digest),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", filePath).Exec()
@@ -356,7 +356,7 @@ var _ = Describe("1.1 registry users:", func() {
 			// create an index for testing purpose
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "v1"),
 				string(multi_arch.LinuxARM64.Digest)).Exec()
-			// add a manifest to the index
+			// replace the seeded manifest with the expected manifest
 			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "v1"),
 				"--remove", string(multi_arch.LinuxARM64.Digest),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", "-").MatchContent(multi_arch.OutputIndex).Exec()
@@ -713,7 +713,7 @@ var _ = Describe("OCI image layout users:", func() {
 			// create an index for testing purpose
 			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(root, "index01"),
 				string(multi_arch.LinuxARM64.Digest)).Exec()
-			// add a manifest to the index
+			// replace the seeded manifest with the expected manifest
 			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "index01"),
 				"--remove", string(multi_arch.LinuxARM64.Digest),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", filePath).Exec()
@@ -725,7 +725,7 @@ var _ = Describe("OCI image layout users:", func() {
 			// create an index for testing purpose
 			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(root, "index01"),
 				string(multi_arch.LinuxARM64.Digest)).Exec()
-			// add a manifest to the index
+			// replace the seeded manifest with the expected manifest
 			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "index01"),
 				"--remove", string(multi_arch.LinuxARM64.Digest),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", "-").MatchContent(multi_arch.OutputIndex).Exec()
