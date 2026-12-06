@@ -111,41 +111,39 @@ The check only proves that content matches its digests. It does not detect that
 a tag was moved to other content, and it does not prove who published the
 content. A blob that a registry cut short may be reported as unable to check
 rather than as corrupt. A backup made without its referrers still passes,
-because a layout can only show the referrers it holds.
-
-Example - Check an artifact in a registry:
+because a layout can only show the referrers it holds.`, defaultMaxReferrerDepth, defaultMaxReferrerCount),
+		Example: `  # Check an artifact in a registry
   oras check localhost:5000/hello-world:v1
 
-Example - Check several tags:
+  # Check several tags
   oras check localhost:5000/hello-world:v1,v2,v3
   oras check --oci-layout ./layout-dir:v1,v2
 
-Example - Check an artifact by digest:
+  # Check an artifact by digest
   oras check localhost:5000/hello-world@sha256:0a4d6bd4e0a1a3a5a0f1e5c0b0c4e3d2a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4
 
-Example - Check an artifact in an OCI image layout:
+  # Check an artifact in an OCI image layout
   oras check --oci-layout ./layout-dir:v1
 
-Example - Check an artifact and its referrers:
+  # Check an artifact and its referrers
   oras check --include-referrers localhost:5000/hello-world:v1
 
-Example - Check referrers using the Referrers Tag Schema:
+  # Check referrers using the Referrers Tag Schema
   oras check --include-referrers --distribution-spec v1.1-referrers-tag localhost:5000/hello-world:v1
 
-Example - Check a whole OCI image layout directory or tar archive:
+  # Check a whole OCI image layout directory or tar archive
   oras check --oci-layout ./layout-dir
   oras check --oci-layout ./layout.tar
   oras check --oci-layout-path ./layout-dir
 
-Example - Check the image for one platform of a multi-platform artifact:
+  # Check the image for one platform of a multi-platform artifact
   oras check --platform linux/arm64 localhost:5000/hello-world:v1
 
-Example - [Experimental] Check an artifact and print the result in JSON:
+  # [Experimental] Check an artifact and print the result in JSON
   oras check --format json localhost:5000/hello-world:v1
 
-Example - [Experimental] Check an artifact and print whether it passed, using the given Go template:
-  oras check --format go-template --template "{{.ok}}" localhost:5000/hello-world:v1
-`, defaultMaxReferrerDepth, defaultMaxReferrerCount),
+  # [Experimental] Check an artifact and print whether it passed, using the given Go template
+  oras check --format go-template --template "{{.ok}}" localhost:5000/hello-world:v1`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if opts.Path != "" {
 				return oerrors.CheckArgs(argument.AtMost(1), "the artifact reference to check")(cmd, args)

@@ -58,23 +58,21 @@ func listCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ls [flags] <registry>",
 		Short: "List the repositories under the registry",
-		Long: `List the repositories under the registry
-
-Example - List the repositories under the registry:
+		Long:  `List the repositories under the registry`,
+		Example: `  # List the repositories under the registry
   oras repo ls localhost:5000
 
-Example - List the repositories under a namespace in the registry:
+  # List the repositories under a namespace in the registry
   oras repo ls localhost:5000/example-namespace
 
-Example - List the repositories under the registry that include values lexically after last:
+  # List the repositories under the registry that include values lexically after last
   oras repo ls --last "last_repo" localhost:5000
 
-Example - [Experimental] List the repositories under the registry in JSON format:
+  # [Experimental] List the repositories under the registry in JSON format
   oras repo ls localhost:5000 --format json
 
-Example - [Experimental] List the repositories under the registry using the given Go template:
-  oras repo ls localhost:5000 --format go-template --template "{{.repositories}}"
-`,
+  # [Experimental] List the repositories under the registry using the given Go template
+  oras repo ls localhost:5000 --format go-template --template "{{.repositories}}"`,
 		Args:    oerrors.CheckArgs(argument.Exactly(1), "the target registry to list repositories from"),
 		Aliases: []string{"list"},
 		PreRunE: func(cmd *cobra.Command, _ []string) error {

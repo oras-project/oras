@@ -80,80 +80,78 @@ func pushCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push [flags] <name>[:<tag>[,<tag>][...]] <file>[:<type>] [...]",
 		Short: "Push files to a registry or an OCI image layout",
-		Long: `Push files to a registry or an OCI image layout
-
-Example - Push file "hi.txt" with media type "application/vnd.oci.image.layer.v1.tar" (default):
+		Long:  `Push files to a registry or an OCI image layout`,
+		Example: `  # Push file "hi.txt" with media type "application/vnd.oci.image.layer.v1.tar" (default)
   oras push localhost:5000/hello:v1 hi.txt
 
-Example - Push file "hi.txt" and export the pushed manifest to a specified path:
+  # Push file "hi.txt" and export the pushed manifest to a specified path
   oras push --export-manifest manifest.json localhost:5000/hello:v1 hi.txt
 
-Example - Push file "hi.txt" with the custom media type "application/vnd.me.hi":
+  # Push file "hi.txt" with the custom media type "application/vnd.me.hi"
   oras push localhost:5000/hello:v1 hi.txt:application/vnd.me.hi
 
-Example - Push multiple files with different media types:
+  # Push multiple files with different media types
   oras push localhost:5000/hello:v1 hi.txt:application/vnd.me.hi bye.txt:application/vnd.me.bye
 
-Example - Push file with colon in name "hi:txt" with the default media type:
+  # Push file with colon in name "hi:txt" with the default media type
   oras push localhost:5000/hello:v1 hi:txt:
 
-Example - Push file "hi.txt" with artifact type "application/vnd.example+type":
+  # Push file "hi.txt" with artifact type "application/vnd.example+type"
   oras push --artifact-type application/vnd.example+type localhost:5000/hello:v1 hi.txt
 
-Example - Push file "hi.txt" with config type "application/vnd.me.config":
+  # Push file "hi.txt" with config type "application/vnd.me.config"
   oras push --image-spec v1.0 --artifact-type application/vnd.me.config localhost:5000/hello:v1 hi.txt
 
-Example - Push file "hi.txt" with the custom manifest config "config.json" of the custom media type "application/vnd.me.config":
+  # Push file "hi.txt" with the custom manifest config "config.json" of the custom media type "application/vnd.me.config"
   oras push --config config.json:application/vnd.me.config localhost:5000/hello:v1 hi.txt
 
-Example - [Experimental] Push file "hi.txt" and format output in JSON:
+  # [Experimental] Push file "hi.txt" and format output in JSON
   oras push localhost:5000/hello:v1 hi.txt --format json
 
-Example - [Experimental] Push file "hi.txt" and format output with Go template:
+  # [Experimental] Push file "hi.txt" and format output with Go template
   oras push localhost:5000/hello:v1 hi.txt --format go-template="{{.digest}}"
 
-Example - Push file to the insecure registry:
+  # Push file to the insecure registry
   oras push --insecure localhost:5000/hello:v1 hi.txt
 
-Example - Push file to the HTTP registry:
+  # Push file to the HTTP registry
   oras push --plain-http localhost:5000/hello:v1 hi.txt
 
-Example - Push repository with manifest annotations:
+  # Push repository with manifest annotations
   oras push --annotation "key=val" localhost:5000/hello:v1
 
-Example - Push repository with manifest annotation file:
+  # Push repository with manifest annotation file
   oras push --annotation-file annotation.json localhost:5000/hello:v1
 
-Example - [Experimental] Push artifact to repository with platform:
+  # [Experimental] Push artifact to repository with platform
   oras push --artifact-platform linux/arm/v5 localhost:5000/hello:v1
 
-Example - Push file "hi.txt" with multiple tags:
+  # Push file "hi.txt" with multiple tags
   oras push localhost:5000/hello:tag1,tag2,tag3 hi.txt
 
-Example - Push file "hi.txt" with multiple tags and concurrency level tuned:
+  # Push file "hi.txt" with multiple tags and concurrency level tuned
   oras push --concurrency 6 localhost:5000/hello:tag1,tag2,tag3 hi.txt
 
-Example - Push file "hi.txt" into an OCI image layout folder 'layout-dir' with tag 'test':
+  # Push file "hi.txt" into an OCI image layout folder 'layout-dir' with tag 'test'
   oras push --oci-layout layout-dir:test hi.txt
 
-Example - Push file "hi.txt" into an OCI image layout folder 'layout-dir' with tag 'example.com:test':
+  # Push file "hi.txt" into an OCI image layout folder 'layout-dir' with tag 'example.com:test'
   oras push example.com:test hi.txt --oci-layout-path layout-dir
 
-Example - Push file "hi.txt" reproducibly with SOURCE_DATE_EPOCH:
+  # Push file "hi.txt" reproducibly with SOURCE_DATE_EPOCH
   SOURCE_DATE_EPOCH=1700000000 oras push localhost:5000/hello:v1 hi.txt
 
-Example - [Experimental] Push a directory recursively with hierarchical manifests:
+  # [Experimental] Push a directory recursively with hierarchical manifests
   oras push --recursive localhost:5000/hello:v1 ./mydir
 
-Example - [Experimental] Push a directory recursively with custom max blobs per manifest:
+  # [Experimental] Push a directory recursively with custom max blobs per manifest
   oras push --recursive --max-blobs-per-manifest 500 localhost:5000/hello:v1 ./mydir
 
-Example - Push content streamed from stdin (up to 4 GiB) with name "data.json" and custom media type:
+  # Push content streamed from stdin (up to 4 GiB) with name "data.json" and custom media type
   cat data.json | oras push localhost:5000/hello:v1 - --stdin-name data.json --stdin-media-type application/json
 
-Example - Push content streamed from stdin alongside local files:
-  tar -cz dir | oras push localhost:5000/hello:v1 - --stdin-name dir.tar.gz hi.txt
-`,
+  # Push content streamed from stdin alongside local files
+  tar -cz dir | oras push localhost:5000/hello:v1 - --stdin-name dir.tar.gz hi.txt`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination for pushing"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			refs := strings.Split(args[0], ",")

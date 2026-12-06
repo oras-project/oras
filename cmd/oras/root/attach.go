@@ -58,51 +58,49 @@ func attachCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "attach [flags] --artifact-type=<type> <name>{:<tag>|@<digest>} {<file>[:<layer_media_type>]|--annotation <key>=<value>} [...]",
 		Short: "Attach files to an existing artifact",
-		Long: `Attach files to an existing artifact
-
-Example - Attach file 'hi.txt' with artifact type 'doc/example' to manifest 'hello:v1' in registry 'localhost:5000':
+		Long:  `Attach files to an existing artifact`,
+		Example: `  # Attach file 'hi.txt' with artifact type 'doc/example' to manifest 'hello:v1' in registry 'localhost:5000'
   oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt
 
-Example - Attach file 'hi.txt' to a specific artifact with platform 'linux/amd64' in multi-arch index 'hello:v1'
+  # Attach file 'hi.txt' to a specific artifact with platform 'linux/amd64' in multi-arch index 'hello:v1'
   oras attach --artifact-type doc/example --platform linux/amd64 localhost:5000/hello:v1 hi.txt
 
-Example - Push file "hi.txt" with the custom layer media type 'application/vnd.me.hi':
+  # Push file "hi.txt" with the custom layer media type 'application/vnd.me.hi'
   oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt:application/vnd.me.hi
 
-Example - Attach file "hi.txt" using a specific method for the Referrers API:
+  # Attach file "hi.txt" using a specific method for the Referrers API
   oras attach --artifact-type doc/example --distribution-spec v1.1-referrers-api localhost:5000/hello:v1 hi.txt # via API
   oras attach --artifact-type doc/example --distribution-spec v1.1-referrers-tag localhost:5000/hello:v1 hi.txt # via tag scheme
 
-Example - Attach file 'hi.txt' and add annotations from file 'annotation.json':
+  # Attach file 'hi.txt' and add annotations from file 'annotation.json'
   oras attach --artifact-type doc/example --annotation-file annotation.json localhost:5000/hello:v1 hi.txt
 
-Example - Attach an artifact with manifest annotations:
+  # Attach an artifact with manifest annotations
   oras attach --artifact-type doc/example --annotation "key1=val1" --annotation "key2=val2" localhost:5000/hello:v1
 
-Example - Attach file 'hi.txt' and add manifest annotations:
+  # Attach file 'hi.txt' and add manifest annotations
   oras attach --artifact-type doc/example --annotation "key=val" localhost:5000/hello:v1 hi.txt
 
-Example - [Experimental] Attach file 'hi.txt' and format output in JSON:
+  # [Experimental] Attach file 'hi.txt' and format output in JSON
   oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt --format json
 
-Example - [Experimental] Attach file 'hi.txt' and format output with Go template:
+  # [Experimental] Attach file 'hi.txt' and format output with Go template
   oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt --format go-template --template "{{.digest}}"
 
-Example - Attach file 'hi.txt' and export the pushed manifest to 'manifest.json':
+  # Attach file 'hi.txt' and export the pushed manifest to 'manifest.json'
   oras attach --artifact-type doc/example --export-manifest manifest.json localhost:5000/hello:v1 hi.txt
 
-Example - Attach file to the manifest tagged 'v1' in an OCI image layout folder 'layout-dir':
+  # Attach file to the manifest tagged 'v1' in an OCI image layout folder 'layout-dir'
   oras attach --oci-layout --artifact-type doc/example layout-dir:v1 hi.txt
 
-Example - Attach file to the manifest tagged 'example.com:v1' in an OCI image layout folder 'layout-dir':
+  # Attach file to the manifest tagged 'example.com:v1' in an OCI image layout folder 'layout-dir'
   oras attach --artifact-type doc/example --oci-layout-path layout-dir example.com:v1 hi.txt
 
-Example - Attach file 'hi.txt' with the custom manifest config "config.json" of the custom media type "application/vnd.me.config":
+  # Attach file 'hi.txt' with the custom manifest config "config.json" of the custom media type "application/vnd.me.config"
   oras attach --artifact-type doc/example --config config.json:application/vnd.me.config localhost:5000/hello:v1 hi.txt
 
-Example - Attach file 'hi.txt' reproducibly with SOURCE_DATE_EPOCH:
-  SOURCE_DATE_EPOCH=1700000000 oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt
-`,
+  # Attach file 'hi.txt' reproducibly with SOURCE_DATE_EPOCH
+  SOURCE_DATE_EPOCH=1700000000 oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination artifact for attaching."),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
