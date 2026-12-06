@@ -37,25 +37,21 @@ func TestCommandExamples(t *testing.T) {
 			return
 		}
 		t.Run(cmd.CommandPath(), func(t *testing.T) {
-			checkExample(t, cmd)
+			if cmd.Example == "" {
+				t.Errorf("%s: Example is empty", cmd.CommandPath())
+			}
+			if strings.Contains(cmd.Long, "Example - ") {
+				t.Errorf("%s: Long contains examples; move them to Example", cmd.CommandPath())
+			}
+			if strings.HasSuffix(cmd.Example, "\n") {
+				t.Errorf("%s: Example ends with a newline", cmd.CommandPath())
+			}
+			for i, line := range strings.Split(cmd.Example, "\n") {
+				if line != "" && !strings.HasPrefix(line, "  ") {
+					t.Errorf("%s: Example line %d is not indented by two spaces: %q", cmd.CommandPath(), i+1, line)
+				}
+			}
 		})
 	}
 	walk(New())
-}
-
-func checkExample(t *testing.T, cmd *cobra.Command) {
-	if cmd.Example == "" {
-		t.Errorf("%s: Example is empty", cmd.CommandPath())
-	}
-	if strings.Contains(cmd.Long, "Example - ") {
-		t.Errorf("%s: Long contains examples; move them to Example", cmd.CommandPath())
-	}
-	if strings.HasSuffix(cmd.Example, "\n") {
-		t.Errorf("%s: Example ends with a newline", cmd.CommandPath())
-	}
-	for i, line := range strings.Split(cmd.Example, "\n") {
-		if line != "" && !strings.HasPrefix(line, "  ") {
-			t.Errorf("%s: Example line %d is not indented by two spaces: %q", cmd.CommandPath(), i+1, line)
-		}
-	}
 }
