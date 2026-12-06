@@ -50,38 +50,36 @@ func fetchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fetch [flags] <name>{:<tag>|@<digest>}",
 		Short: "Fetch manifest of the target artifact",
-		Long: `Fetch manifest of the target artifact
-
-Example - Fetch raw manifest from a registry:
+		Long:  `Fetch manifest of the target artifact`,
+		Example: `  # Fetch raw manifest from a registry
   oras manifest fetch localhost:5000/hello:v1
 
-Example - Fetch the descriptor of a manifest from a registry:
+  # Fetch the descriptor of a manifest from a registry
   oras manifest fetch --descriptor localhost:5000/hello:v1
 
-Example - [Experimental] Fetch the manifest digest from a registry similar to the resolve command:
+  # [Experimental] Fetch the manifest digest from a registry similar to the resolve command
   oras manifest fetch --format go-template --template '{{ .digest }}' localhost:5000/hello:v1
 
-Example - [Experimental] Fetch manifest and output metadata encoded in JSON:
+  # [Experimental] Fetch manifest and output metadata encoded in JSON
   oras manifest fetch localhost:5000/hello:v1 --format json
 
-Example - Fetch manifest from a registry with specified media type:
+  # Fetch manifest from a registry with specified media type
   oras manifest fetch --media-type 'application/vnd.oci.image.manifest.v1+json' localhost:5000/hello:v1
 
-Example - Fetch manifest from a registry with certain platform:
+  # Fetch manifest from a registry with certain platform
   oras manifest fetch --platform 'linux/arm/v5' localhost:5000/hello:v1
 
-Example - Fetch manifest from a registry with prettified json result:
+  # Fetch manifest from a registry with prettified json result
   oras manifest fetch --pretty localhost:5000/hello:v1
 
-Example - Fetch raw manifest from an OCI image layout folder 'layout-dir':
+  # Fetch raw manifest from an OCI image layout folder 'layout-dir'
   oras manifest fetch --oci-layout layout-dir:v1
 
-Example - Fetch raw manifest from an OCI layout archive file 'layout.tar':
+  # Fetch raw manifest from an OCI layout archive file 'layout.tar'
   oras manifest fetch --oci-layout layout.tar:v1
 
-Example - Fetch raw manifest tagged 'example.com:v1' from an OCI image layout folder 'layout-dir':
-  oras manifest fetch example.com:v1 --oci-layout-path layout-dir
-`,
+  # Fetch raw manifest tagged 'example.com:v1' from an OCI image layout folder 'layout-dir'
+  oras manifest fetch example.com:v1 --oci-layout-path layout-dir`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the manifest to fetch"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			switch {

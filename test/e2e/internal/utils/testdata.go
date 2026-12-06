@@ -17,7 +17,7 @@ package utils
 
 const (
 	PreviewDesc      = "** This command is in preview and under development. **"
-	ExampleDesc      = "\nExample - "
+	ExampleDesc      = "\nExamples:\n"
 	ImageRepo        = "command/images"
 	BlobRepo         = "command/blobs"
 	ArtifactRepo     = "command/artifacts"

@@ -96,47 +96,45 @@ The output format is determined by the file extension of the specified output pa
 
 --include-referrers backs up one repository at a time: it is rejected with more than one repository.
 
-With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
-
-Example - Back up a single artifact to a directory:
+With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.`,
+		Example: `  # Back up a single artifact to a directory
   oras backup --output hello localhost:5000/hello:v1
 
-Example - Back up to a tar archive:
+  # Back up to a tar archive
   oras backup --output hello.tar localhost:5000/hello:v1
 
-Example - Back up an artifact along with its referrers (e.g. attestations, SBOMs):
+  # Back up an artifact along with its referrers (e.g. attestations, SBOMs)
   oras backup --output hello --include-referrers localhost:5000/hello:v1
 
-Example - Back up only one platform of a multi-platform artifact (the stored tag points at that platform's manifest, not the index):
+  # Back up only one platform of a multi-platform artifact (the stored tag points at that platform's manifest, not the index)
   oras backup --output hello --platform linux/arm64 localhost:5000/hello:v1
 
-Example - Back up two platforms of a multi-platform artifact (the stored tag points at an index of the matching manifests):
+  # Back up two platforms of a multi-platform artifact (the stored tag points at an index of the matching manifests)
   oras backup --output hello --platform linux/amd64,linux/arm64 localhost:5000/hello:v1
 
-Example - Back up multiple specific tags:
+  # Back up multiple specific tags
   oras backup --output hello localhost:5000/hello:v1,v2,v3
 
-Example - Back up all tagged artifacts in a repository:
+  # Back up all tagged artifacts in a repository
   oras backup --output hello localhost:5000/hello
 
-Example - Back up several repositories from one registry into one tar archive, storing shared blobs once:
+  # Back up several repositories from one registry into one tar archive, storing shared blobs once
   oras backup --output bases.tar localhost:5000/alpine:3.18.0,3.19.0 localhost:5000/busybox
 
-Example - Use Referrers API for discovering referrers:
+  # Use Referrers API for discovering referrers
   oras backup --output hello --include-referrers --distribution-spec v1.1-referrers-api localhost:5000/hello:v1
 
-Example - Use Referrers Tag Schema for discovering referrers:
+  # Use Referrers Tag Schema for discovering referrers
   oras backup --output hello --include-referrers --distribution-spec v1.1-referrers-tag localhost:5000/hello:v1
 
-Example - Back up from an insecure registry:
+  # Back up from an insecure registry
   oras backup --output hello --insecure localhost:5000/hello:v1
 
-Example - Back up from a registry using plain HTTP (no TLS):
+  # Back up from a registry using plain HTTP (no TLS)
   oras backup --output hello --plain-http localhost:5000/hello:v1
 
-Example - Set custom concurrency level:
-  oras backup --output hello --concurrency 6 localhost:5000/hello:v1
-`,
+  # Set custom concurrency level
+  oras backup --output hello --concurrency 6 localhost:5000/hello:v1`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the artifacts to back up"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := option.Parse(cmd, &opts); err != nil {

@@ -54,35 +54,33 @@ func discoverCmd() *cobra.Command {
 		Short: "[Preview] Discover referrers of a manifest in a registry or an OCI image layout",
 		Long: `[Preview] Discover referrers of a manifest in a registry or an OCI image layout
 
-** This command is in preview and under development. **
-
-Example - Discover referrers of manifest 'hello:v1' in registry 'localhost:5000', displayed in a tree view:
+** This command is in preview and under development. **`,
+		Example: `  # Discover referrers of manifest 'hello:v1' in registry 'localhost:5000', displayed in a tree view
   oras discover localhost:5000/hello:v1
 
-Example - Discover referrers via referrers API:
+  # Discover referrers via referrers API
   oras discover --distribution-spec v1.1-referrers-api localhost:5000/hello:v1
 
-Example - Discover referrers via tag scheme:
+  # Discover referrers via tag scheme
   oras discover --distribution-spec v1.1-referrers-tag localhost:5000/hello:v1
 
-Example - [Experimental] Discover referrers and display in a table view:
+  # [Experimental] Discover referrers and display in a table view
   oras discover localhost:5000/hello:v1 --format table
 
-Example - [Experimental] Discover referrers and format output with Go template:
+  # [Experimental] Discover referrers and format output with Go template
   oras discover localhost:5000/hello:v1 --format go-template --template "{{.referrers}}"
 
-Example - [Experimental] Discover only direct referrers, displayed in json view:
+  # [Experimental] Discover only direct referrers, displayed in json view
   oras discover localhost:5000/hello:v1 --format json --depth 1
 
-Example - Discover referrers with type 'test-artifact' of manifest 'hello:v1' in registry 'localhost:5000':
+  # Discover referrers with type 'test-artifact' of manifest 'hello:v1' in registry 'localhost:5000'
   oras discover --artifact-type test-artifact localhost:5000/hello:v1
 
-Example - Discover referrers of the manifest tagged 'v1' in an OCI image layout folder 'layout-dir':
+  # Discover referrers of the manifest tagged 'v1' in an OCI image layout folder 'layout-dir'
   oras discover --oci-layout layout-dir:v1
 
-Example - Discover referrers of the manifest tagged 'example.com:v1' in an OCI image layout folder 'layout-dir':
-  oras discover example.com:v1 --oci-layout-path layout-dir
-`,
+  # Discover referrers of the manifest tagged 'example.com:v1' in an OCI image layout folder 'layout-dir'
+  oras discover example.com:v1 --oci-layout-path layout-dir`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target artifact to discover referrers from"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "format", "output"); err != nil {

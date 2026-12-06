@@ -31,11 +31,9 @@ func versionCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Show the oras version information",
-		Long: `Show the oras version information
-
-Example - print version:
-  oras version
-`,
+		Long:  `Show the oras version information`,
+		Example: `  # print version
+  oras version`,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
 				_, err := fmt.Fprintf(os.Stderr, "warning: `oras version` requires no argument, %q will be ignored\n", strings.Join(args, ","))

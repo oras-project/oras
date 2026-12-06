@@ -52,26 +52,24 @@ func fetchConfigCmd() *cobra.Command {
 		Use:     "fetch-config [flags] <name>{:<tag>|@<digest>}",
 		Aliases: []string{"get-config"},
 		Short:   "Fetch the config of a manifest from a registry or an OCI image layout",
-		Long: `Fetch the config of a manifest from a registry or an OCI image layout
-
-Example - Fetch the config:
+		Long:    `Fetch the config of a manifest from a registry or an OCI image layout`,
+		Example: `  # Fetch the config
   oras manifest fetch-config localhost:5000/hello:v1
 
-Example - Fetch the config of certain platform:
+  # Fetch the config of certain platform
   oras manifest fetch-config --platform 'linux/arm/v5' localhost:5000/hello:v1
 
-Example - Fetch and print the prettified config:
+  # Fetch and print the prettified config
   oras manifest fetch-config --pretty localhost:5000/hello:v1
 
-Example - Fetch the config and save it to a local file:
+  # Fetch the config and save it to a local file
   oras manifest fetch-config --output config.json localhost:5000/hello:v1
 
-Example - Fetch the descriptor of the config:
+  # Fetch the descriptor of the config
   oras manifest fetch-config --descriptor localhost:5000/hello:v1
 
-Example - Fetch and print the prettified descriptor of the config:
-  oras manifest fetch-config --descriptor --pretty localhost:5000/hello:v1
-`,
+  # Fetch and print the prettified descriptor of the config
+  oras manifest fetch-config --descriptor --pretty localhost:5000/hello:v1`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the manifest config to fetch"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if opts.outputPath == "-" && opts.OutputDescriptor {

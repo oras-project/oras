@@ -48,41 +48,39 @@ func showTagsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tags [flags] <name>",
 		Short: "Show tags of the target repository",
-		Long: `Show tags of the target repository
-
-Example - Show tags of the target repository:
+		Long:  `Show tags of the target repository`,
+		Example: `  # Show tags of the target repository
   oras repo tags localhost:5000/hello
 
-Example - Show tags in the target repository with digest-like tags hidden:
+  # Show tags in the target repository with digest-like tags hidden
   oras repo tags --exclude-digest-tags localhost:5000/hello
 
-Example - Show tags of the target repository that include values lexically after last:
+  # Show tags of the target repository that include values lexically after last
   oras repo tags --last "last_tag" localhost:5000/hello
 
-Example - Show tags of the target OCI image layout folder 'layout-dir':
+  # Show tags of the target OCI image layout folder 'layout-dir'
   oras repo tags --oci-layout layout-dir
 
-Example - Show tags of the target OCI layout archive 'layout.tar':
+  # Show tags of the target OCI layout archive 'layout.tar'
   oras repo tags --oci-layout layout.tar
 
-Example - [Experimental] Show tags associated with a particular tagged resource:
+  # [Experimental] Show tags associated with a particular tagged resource
   oras repo tags localhost:5000/hello:latest
 
-Example - [Experimental] Show tags associated with a digest:
+  # [Experimental] Show tags associated with a digest
   oras repo tags localhost:5000/hello@sha256:c551125a624189cece9135981621f3f3144564ddabe14b523507bf74c2281d9b
 
-Example - [Experimental] Show tags associated with a digest with concurrency level tuned:
+  # [Experimental] Show tags associated with a digest with concurrency level tuned
   oras repo tags --concurrency 6 localhost:5000/hello@sha256:c551125a624189cece9135981621f3f3144564ddabe14b523507bf74c2281d9b
 
-Example - [Experimental] Show tags of the target repository in JSON format:
+  # [Experimental] Show tags of the target repository in JSON format
   oras repo tags localhost:5000/hello --format json
 
-Example - [Experimental] Show tags of the target repository using the given Go template:
+  # [Experimental] Show tags of the target repository using the given Go template
   oras repo tags localhost:5000/hello --format go-template --template "{{.tags}}"
 
-Example - [Experimental] Show tags of a specific repository in OCI layout:
-  oras repo tags --oci-layout-path layout-dir localhost:5000/hello
-`,
+  # [Experimental] Show tags of a specific repository in OCI layout
+  oras repo tags --oci-layout-path layout-dir localhost:5000/hello`,
 		Args:    oerrors.CheckArgs(argument.Exactly(1), "the target repository to list tags from"),
 		Aliases: []string{"show-tags"},
 		PreRunE: func(cmd *cobra.Command, args []string) error {

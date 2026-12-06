@@ -1,0 +1,57 @@
+/*
+Copyright The ORAS Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package root
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+// TestCommandExamples guards the help text layout that the generated CLI
+// reference relies on: cobra/doc renders Long as prose and only Example as a
+// code block, so usage examples must live in Example.
+func TestCommandExamples(t *testing.T) {
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+		// Parent commands (no Run) and hidden or deprecated commands have no
+		// examples of their own.
+		if !cmd.Runnable() || !cmd.IsAvailableCommand() {
+			return
+		}
+		t.Run(cmd.CommandPath(), func(t *testing.T) {
+			if cmd.Example == "" {
+				t.Errorf("%s: Example is empty", cmd.CommandPath())
+			}
+			if strings.Contains(cmd.Long, "Example - ") {
+				t.Errorf("%s: Long contains examples; move them to Example", cmd.CommandPath())
+			}
+			if strings.HasSuffix(cmd.Example, "\n") {
+				t.Errorf("%s: Example ends with a newline", cmd.CommandPath())
+			}
+			for i, line := range strings.Split(cmd.Example, "\n") {
+				if line != "" && !strings.HasPrefix(line, "  ") {
+					t.Errorf("%s: Example line %d is not indented by two spaces: %q", cmd.CommandPath(), i+1, line)
+				}
+			}
+		})
+	}
+	walk(New())
+}

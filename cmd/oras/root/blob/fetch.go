@@ -50,26 +50,24 @@ func fetchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fetch [flags] {--output <file> | --descriptor} <name>@<digest>",
 		Short: "Fetch a blob from a registry or an OCI image layout",
-		Long: `Fetch a blob from a registry or an OCI image layout
-
-Example - Fetch a blob from registry and save it to a local file:
+		Long:  `Fetch a blob from a registry or an OCI image layout`,
+		Example: `  # Fetch a blob from registry and save it to a local file
   oras blob fetch --output blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Fetch a blob from registry and print the raw blob content:
+  # Fetch a blob from registry and print the raw blob content
   oras blob fetch --output - localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Fetch and print the descriptor of a blob:
+  # Fetch and print the descriptor of a blob
   oras blob fetch --descriptor localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Fetch a blob, save it to a local file and print the descriptor:
+  # Fetch a blob, save it to a local file and print the descriptor
   oras blob fetch --output blob.tar.gz --descriptor localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Fetch and print a blob from OCI image layout folder 'layout-dir':
+  # Fetch and print a blob from OCI image layout folder 'layout-dir'
   oras blob fetch --oci-layout --output - layout-dir@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Fetch and print a blob from OCI image layout archive file 'layout.tar':
-  oras blob fetch --oci-layout --output - layout.tar@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
-`,
+  # Fetch and print a blob from OCI image layout archive file 'layout.tar'
+  oras blob fetch --oci-layout --output - layout.tar@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target blob to fetch"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if opts.outputPath == "" && !opts.OutputDescriptor {

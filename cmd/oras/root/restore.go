@@ -76,44 +76,42 @@ Backups created by earlier versions record only tags, so they are restored to th
 
 All artifacts in the backup are restored unless --include is used. Each --include pattern
 [<registry>/]<repository>[:<tag>] selects the artifacts whose source reference matches it, where '*' matches
-any sequence of characters within the repository or the tag.
-
-Example - Restore all tagged artifacts from a tar archive:
+any sequence of characters within the repository or the tag.`,
+		Example: `  # Restore all tagged artifacts from a tar archive
   oras restore --input hello.tar localhost:5000
 
-Example - Restore all tagged artifacts from a directory under a namespace:
+  # Restore all tagged artifacts from a directory under a namespace
   oras restore --input hello localhost:5000/backup
 
-Example - Perform a dry run without actually uploading artifacts:
+  # Perform a dry run without actually uploading artifacts
   oras restore --input hello --dry-run localhost:5000
 
-Example - Restore only some repositories and tags:
+  # Restore only some repositories and tags
   oras restore --input hello --include library/alpine --include library/busybox:1.36.1 localhost:5000
 
-Example - Restore every repository from one source registry:
+  # Restore every repository from one source registry
   oras restore --input hello --include "registry.lan:5000/*" localhost:5000
 
-Example - Keep the source registry in the target repository path, e.g. restore localhost:5001/app to localhost:5000/localhost_5001/app:
+  # Keep the source registry in the target repository path, e.g. restore localhost:5001/app to localhost:5000/localhost_5001/app
   oras restore --input hello --preserve-source-registry localhost:5000
 
-Example - Exclude referrers when restoring artifacts:
+  # Exclude referrers when restoring artifacts
   oras restore --input hello --exclude-referrers localhost:5000
 
-Example - Use Referrers API for discovering referrers:
+  # Use Referrers API for discovering referrers
   oras restore --input hello --distribution-spec v1.1-referrers-api localhost:5000
 
-Example - Use Referrers Tag Schema for discovering referrers:
+  # Use Referrers Tag Schema for discovering referrers
   oras restore --input hello --distribution-spec v1.1-referrers-tag localhost:5000
 
-Example - Restore to an insecure registry:
+  # Restore to an insecure registry
   oras restore --input hello --insecure localhost:5000
 
-Example - Restore to a plain HTTP registry (no TLS):
+  # Restore to a plain HTTP registry (no TLS)
   oras restore --input hello --plain-http localhost:5000
 
-Example - Set custom concurrency level:
-  oras restore --input hello --concurrency 6 localhost:5000
-`,
+  # Set custom concurrency level
+  oras restore --input hello --concurrency 6 localhost:5000`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the targets to restore to"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := option.Parse(cmd, &opts); err != nil {
