@@ -16,12 +16,16 @@ limitations under the License.
 package status
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"oras.land/oras/cmd/oras/internal/output"
@@ -404,8 +408,8 @@ func TestTextPushHandler_TrackTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TrackTarget() error = %v", err)
 	}
-	if tracked != gt {
-		t.Error("TrackTarget() should return the original target")
+	if tracked == gt {
+		t.Error("TrackTarget() should return a tracked target")
 	}
 	if err := stop(); err != nil {
 		t.Errorf("stop() error = %v", err)
@@ -560,5 +564,125 @@ func TestTextBlobPushHandler_StartStopTracking(t *testing.T) {
 	}
 	if err := bh.StopTracking(); err != nil {
 		t.Errorf("StopTracking() error = %v", err)
+	}
+}
+
+// lockedBuffer is a bytes.Buffer that is safe for the concurrent output of
+// the status handler.
+type lockedBuffer struct {
+	lock sync.Mutex
+	buf  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.lock.Lock()
+	defer b.lock.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.lock.Lock()
+	defer b.lock.Unlock()
+	return b.buf.String()
+}
+
+// stallingReader returns the first half of its content, then blocks until
+// released, like a slow upload.
+type stallingReader struct {
+	content []byte
+	read    int
+	release chan struct{}
+}
+
+func (r *stallingReader) Read(p []byte) (int, error) {
+	half := len(r.content) / 2
+	if r.read < half {
+		n := copy(p, r.content[r.read:half])
+		r.read += n
+		return n, nil
+	}
+	<-r.release
+	if r.read == len(r.content) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.content[r.read:])
+	r.read += n
+	return n, nil
+}
+
+func TestTextPushHandler_TrackTarget_reportsSlowUpload(t *testing.T) {
+	old := pushProgressInterval
+	pushProgressInterval = 10 * time.Millisecond
+	t.Cleanup(func() { pushProgressInterval = old })
+
+	out := &lockedBuffer{}
+	ph := NewTextPushHandler(output.NewPrinter(out, os.Stderr), mockFetcher.Fetcher)
+	tracked, stop, err := ph.TrackTarget(memory.New())
+	if err != nil {
+		t.Fatalf("TrackTarget() error = %v", err)
+	}
+
+	content := []byte("0123456789")
+	desc := ocispec.Descriptor{
+		MediaType:   "application/vnd.test.layer",
+		Digest:      digest.FromBytes(content),
+		Size:        int64(len(content)),
+		Annotations: map[string]string{ocispec.AnnotationTitle: "big.bin"},
+	}
+	reader := &stallingReader{content: content, release: make(chan struct{})}
+	pushed := make(chan error, 1)
+	go func() { pushed <- tracked.Push(ctx, desc, reader) }()
+
+	want := "Uploading " + desc.Digest.Encoded()[:12] + " big.bin  5 B / 10 B"
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(out.String(), want) {
+		select {
+		case <-deadline:
+			t.Fatalf("output %q does not contain %q", out.String(), want)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+	close(reader.release)
+	if err := <-pushed; err != nil {
+		t.Fatalf("Push() error = %v", err)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("stop() error = %v", err)
+	}
+	// a finished upload is not reported again
+	before := out.String()
+	time.Sleep(50 * time.Millisecond)
+	if after := out.String(); after != before {
+		t.Errorf("output changed after the upload finished: %q -> %q", before, after)
+	}
+}
+
+func TestTextPushHandler_reportProgress(t *testing.T) {
+	titled := ocispec.Descriptor{Digest: digest.FromString("a"), Annotations: map[string]string{ocispec.AnnotationTitle: "a.txt"}}
+	untitled := ocispec.Descriptor{Digest: digest.FromString("b"), MediaType: "application/vnd.test"}
+
+	out := &lockedBuffer{}
+	p := output.NewPrinter(out, os.Stderr)
+	ph := &TextPushHandler{printer: p}
+	if err := ph.reportProgress(titled, "titled line"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ph.reportProgress(untitled, "untitled line"); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "titled line\n" {
+		t.Errorf("output = %q, want only the titled line", got)
+	}
+
+	out = &lockedBuffer{}
+	p = output.NewPrinter(out, os.Stderr)
+	p.Verbose = true
+	ph = &TextPushHandler{printer: p}
+	if err := ph.reportProgress(untitled, "untitled line"); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "untitled line\n" {
+		t.Errorf("verbose output = %q, want the untitled line", got)
 	}
 }
