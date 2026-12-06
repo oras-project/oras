@@ -1,0 +1,465 @@
+/*
+Copyright The ORAS Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package root
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+
+	"github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/specs-go"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	"oras.land/oras/internal/descriptor"
+	"oras.land/oras/internal/graph"
+)
+
+// skippedReferrersWarning is the recommendation shown when a backup contains
+// referrers of a tag but the tag's repository has no referrer list. Backups
+// from earlier versions have no lists; restoring them skips those referrers.
+const skippedReferrersWarning = "the backup has referrers but no referrer list for this repository; create the backup again with the current version of oras"
+
+// referrersTagEncodedLen is the maximum length of the encoded digest in a
+// referrers tag. Shorter encodings are not referrers tags: sha256 uses all 64
+// characters, and longer digests are truncated to 64.
+// Reference: https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema
+const referrersTagEncodedLen = 64
+
+var (
+	digestAlgorithmPattern = regexp.MustCompile(`^[a-z0-9]+(?:[.+_-][a-z0-9]+)*$`)
+	digestEncodedPattern   = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
+
+// referrerListSet holds the referrer lists stored in a backup, keyed by
+// repository and subject digest. An empty slice is a list that names no
+// referrers.
+type referrerListSet struct {
+	lists map[string]map[digest.Digest][]ocispec.Descriptor
+}
+
+// direct returns the referrers named by repository's list for subject.
+func (s referrerListSet) direct(repository string, subject digest.Digest) ([]ocispec.Descriptor, bool) {
+	bySubject, ok := s.lists[repository]
+	if !ok {
+		return nil, false
+	}
+	refs, ok := bySubject[subject]
+	return refs, ok
+}
+
+// count returns the number of referrers reachable from root through
+// repository's lists, including referrers of those referrers and, when root
+// is an index, referrers of the manifests it lists.
+func (s referrerListSet) count(ctx context.Context, fetcher content.Fetcher, repository string, root ocispec.Descriptor) (int, error) {
+	return walkReferrerSubjects(ctx, fetcher, root, func(_ context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		refs, ok := s.direct(repository, desc.Digest)
+		if !ok {
+			return nil, nil
+		}
+		return refs, nil
+	})
+}
+
+// findPredecessors returns the referrers named by repository's lists.
+// A subject with no list has no referrers in that repository.
+func (s referrerListSet) findPredecessors(repository string) func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return func(_ context.Context, _ content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		refs, ok := s.direct(repository, desc.Digest)
+		if !ok {
+			return nil, nil
+		}
+		return refs, nil
+	}
+}
+
+// add records the direct referrers of subject in repository.
+func (s *referrerListSet) add(repository string, subject digest.Digest, refs []ocispec.Descriptor) {
+	if s.lists == nil {
+		s.lists = make(map[string]map[digest.Digest][]ocispec.Descriptor)
+	}
+	bySubject, ok := s.lists[repository]
+	if !ok {
+		bySubject = make(map[digest.Digest][]ocispec.Descriptor)
+		s.lists[repository] = bySubject
+	}
+	bySubject[subject] = refs
+}
+
+// referrersTag returns the referrers tag schema tag for desc.
+// The encoded digest is limited to 64 characters.
+func referrersTag(desc ocispec.Descriptor) (string, error) {
+	if err := desc.Digest.Validate(); err != nil {
+		return "", fmt.Errorf("failed to build referrers tag for %s: %w", desc.Digest, err)
+	}
+	encoded := desc.Digest.Encoded()
+	if len(encoded) > referrersTagEncodedLen {
+		encoded = encoded[:referrersTagEncodedLen]
+	}
+	return desc.Digest.Algorithm().String() + "-" + encoded, nil
+}
+
+// splitReferrersTag splits a referrers tag into its algorithm and encoded
+// digest. Tags that are not <algorithm>-<64 character encoding> are rejected
+// so ordinary tags that contain a '-' are left alone.
+func splitReferrersTag(tag string) (algorithm, encoded string, ok bool) {
+	if len(tag) < referrersTagEncodedLen+2 || tag[len(tag)-referrersTagEncodedLen-1] != '-' {
+		return "", "", false
+	}
+	encoded = tag[len(tag)-referrersTagEncodedLen:]
+	algorithm = tag[:len(tag)-referrersTagEncodedLen-1]
+	if algorithm == "" || !digestAlgorithmPattern.MatchString(algorithm) || !digestEncodedPattern.MatchString(encoded) {
+		return "", "", false
+	}
+	return algorithm, encoded, true
+}
+
+// writeRepositoryReferrerLists writes an image index of each subject's direct
+// referrers in src and tags it repository:<algorithm>-<encoded digest>.
+// A list is written only when the subject has referrers. The returned count is
+// taken from those lists.
+func writeRepositoryReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, repository string, root ocispec.Descriptor) (int, error) {
+	count, err := walkReferrerSubjects(ctx, src, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		refs, err := directReferrers(ctx, src, desc)
+		if err != nil || len(refs) == 0 {
+			return refs, err
+		}
+		if err := putReferrerList(ctx, dst, repository, desc, refs); err != nil {
+			return nil, err
+		}
+		return refs, nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to record referrer lists for %s: %w", repository, err)
+	}
+	return count, nil
+}
+
+// partitionReferrerLists separates referrer lists from the tags in a backup.
+// An entry is a list when its tag is <algorithm>-<encoded digest>, its content
+// is an image index, and the digest is that of a manifest in the backup.
+// Tag-only names from backups created by earlier versions are never lists.
+func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, refs []string, roots []ocispec.Descriptor) (keptRefs, keptTags []string, keptRoots []ocispec.Descriptor, lists referrerListSet, err error) {
+	for i, ref := range refs {
+		repository, tag, full, err := backupRefParts(ref)
+		if err != nil {
+			return nil, nil, nil, referrerListSet{}, err
+		}
+		subject, isList, err := referrerListSubject(ctx, src, tag, full, roots[i], roots)
+		if err != nil {
+			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to read referrer list %q: %w", ref, err)
+		}
+		if !isList {
+			keptRefs = append(keptRefs, ref)
+			keptTags = append(keptTags, tag)
+			keptRoots = append(keptRoots, roots[i])
+			continue
+		}
+		manifests, err := indexManifests(ctx, src, roots[i])
+		if err != nil {
+			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to read referrer list %q: %w", ref, err)
+		}
+		lists.add(repository, subject, cleanReferrers(manifests))
+	}
+	return keptRefs, keptTags, keptRoots, lists, nil
+}
+
+// backupRefParts splits a stored reference into its repository and tag.
+// full is false for a tag-only name written by an earlier version.
+func backupRefParts(name string) (repository, tag string, full bool, err error) {
+	if isTagOnlyRefName(name) {
+		tag, err = tagFromRefName(name)
+		return "", tag, false, err
+	}
+	ref, err := properties.NewReference(name)
+	if err != nil {
+		return "", "", false, fmt.Errorf("invalid reference %q in the backup: %w", name, err)
+	}
+	if ref.Tag == "" || ref.Digest != "" {
+		return "", "", false, fmt.Errorf("reference %q in the backup must have a tag and no digest: %w", name, errdef.ErrInvalidReference)
+	}
+	tag = ref.Tag
+	ref.Tag = ""
+	return ref.String(), tag, true, nil
+}
+
+// referrerListSubject reports the manifest a referrers tag names, when tag is
+// a referrer list for root. Tag-only names and indexes whose digest names no
+// manifest in the backup are not lists.
+func referrerListSubject(ctx context.Context, src oras.ReadOnlyGraphTarget, tag string, full bool, root ocispec.Descriptor, seeds []ocispec.Descriptor) (digest.Digest, bool, error) {
+	if !full || root.MediaType != ocispec.MediaTypeImageIndex {
+		return "", false, nil
+	}
+	algorithm, encoded, ok := splitReferrersTag(tag)
+	if !ok {
+		return "", false, nil
+	}
+	if dgst, err := digest.Parse(algorithm + ":" + encoded); err == nil {
+		isManifest, err := manifestInStore(ctx, src, dgst)
+		if err != nil || !isManifest {
+			return "", false, err
+		}
+		return dgst, true, nil
+	}
+	// A digest longer than 64 encoded characters is stored truncated, so the
+	// tag does not parse as a digest. Match it against manifests in the backup.
+	alg := digest.Algorithm(algorithm)
+	if !alg.Available() || alg.Size()*2 <= referrersTagEncodedLen {
+		return "", false, nil
+	}
+	return findTruncatedSubject(ctx, src, tag, seeds)
+}
+
+// manifestInStore reports whether dgst names a manifest in src.
+func manifestInStore(ctx context.Context, src oras.ReadOnlyTarget, dgst digest.Digest) (bool, error) {
+	desc, err := oras.Resolve(ctx, src, dgst.String(), oras.DefaultResolveOptions)
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return isReferrerSubject(desc), nil
+}
+
+// findTruncatedSubject returns the manifest in seeds' graph whose referrers
+// tag is tag.
+func findTruncatedSubject(ctx context.Context, src oras.ReadOnlyGraphTarget, tag string, seeds []ocispec.Descriptor) (digest.Digest, bool, error) {
+	seen := make(map[digest.Digest]struct{})
+	queue := append([]ocispec.Descriptor(nil), seeds...)
+	for len(queue) > 0 {
+		desc := queue[0]
+		queue = queue[1:]
+		if desc.Digest == "" {
+			continue
+		}
+		if _, ok := seen[desc.Digest]; ok {
+			continue
+		}
+		seen[desc.Digest] = struct{}{}
+		if !isReferrerSubject(desc) {
+			continue
+		}
+		got, err := referrersTag(desc)
+		if err != nil {
+			return "", false, err
+		}
+		if got == tag {
+			return desc.Digest, true, nil
+		}
+		refs, err := registry.Referrers(ctx, src, desc, "")
+		if err != nil {
+			return "", false, err
+		}
+		queue = append(queue, refs...)
+		successors, err := content.Successors(ctx, src, desc)
+		if err != nil {
+			return "", false, err
+		}
+		queue = append(queue, successors...)
+	}
+	return "", false, nil
+}
+
+// directReferrers lists desc's direct referrers in src. Manifests an index
+// itself lists are not referrers of that index.
+func directReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if !isReferrerSubject(desc) {
+		return nil, nil
+	}
+	refs, err := registry.Referrers(ctx, src, desc, "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to list referrers of %s: %w", desc.Digest, err)
+	}
+	if descriptor.IsIndex(desc) {
+		children, err := indexManifests(ctx, src, desc)
+		if err != nil {
+			return nil, err
+		}
+		refs = withoutDigests(refs, children)
+	}
+	return cleanReferrers(refs), nil
+}
+
+// walkReferrerSubjects visits root, the referrers direct reports, and the
+// manifests of root when root is an index. It returns how many distinct
+// referrers direct reported.
+func walkReferrerSubjects(ctx context.Context, fetcher content.Fetcher, root ocispec.Descriptor, direct func(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error)) (int, error) {
+	type item struct {
+		desc           ocispec.Descriptor
+		expandChildren bool
+	}
+	seenSubject := make(map[digest.Digest]struct{})
+	seenReferrer := make(map[digest.Digest]struct{})
+	queue := []item{{desc: root, expandChildren: true}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.desc.Digest == "" {
+			continue
+		}
+		if _, ok := seenSubject[cur.desc.Digest]; ok {
+			continue
+		}
+		seenSubject[cur.desc.Digest] = struct{}{}
+		if !isReferrerSubject(cur.desc) {
+			continue
+		}
+		refs, err := direct(ctx, cur.desc)
+		if err != nil {
+			return 0, err
+		}
+		for _, ref := range refs {
+			if _, ok := seenReferrer[ref.Digest]; !ok {
+				seenReferrer[ref.Digest] = struct{}{}
+			}
+			queue = append(queue, item{desc: ref})
+		}
+		if cur.expandChildren && descriptor.IsIndex(cur.desc) {
+			children, err := indexManifests(ctx, fetcher, cur.desc)
+			if err != nil {
+				return 0, err
+			}
+			for _, child := range children {
+				if isReferrerSubject(child) {
+					queue = append(queue, item{desc: child})
+				}
+			}
+		}
+	}
+	return len(seenReferrer), nil
+}
+
+// putReferrerList pushes an image index of refs and tags it with the
+// referrers tag of subject in repository.
+func putReferrerList(ctx context.Context, dst oras.GraphTarget, repository string, subject ocispec.Descriptor, refs []ocispec.Descriptor) error {
+	tag, err := referrersTag(subject)
+	if err != nil {
+		return err
+	}
+	desc, raw, err := referrersIndex(refs)
+	if err != nil {
+		return err
+	}
+	if err := dst.Push(ctx, desc, bytes.NewReader(raw)); err != nil && !errors.Is(err, errdef.ErrAlreadyExists) {
+		return fmt.Errorf("failed to push referrer list %s: %w", tag, err)
+	}
+	reference := repository + ":" + tag
+	if err := dst.Tag(ctx, desc, reference); err != nil {
+		return fmt.Errorf("failed to tag referrer list %s: %w", reference, err)
+	}
+	return nil
+}
+
+// referrersIndex returns an image index whose manifests are refs.
+func referrersIndex(refs []ocispec.Descriptor) (ocispec.Descriptor, []byte, error) {
+	if refs == nil {
+		refs = []ocispec.Descriptor{}
+	}
+	index := ocispec.Index{
+		Versioned: specs.Versioned{
+			SchemaVersion: 2,
+		},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: refs,
+	}
+	raw, err := json.Marshal(index)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	return ocispec.Descriptor{
+		MediaType: index.MediaType,
+		Digest:    digest.FromBytes(raw),
+		Size:      int64(len(raw)),
+	}, raw, nil
+}
+
+// indexManifests fetches desc and returns the manifests it lists.
+func indexManifests(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	raw, err := content.FetchAll(ctx, fetcher, desc)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch index %s: %w", desc.Digest, err)
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(raw, &index); err != nil {
+		return nil, fmt.Errorf("failed to decode index %s: %w", desc.Digest, err)
+	}
+	return index.Manifests, nil
+}
+
+// cleanReferrers copies the fields a referrer list records and drops duplicates.
+func cleanReferrers(refs []ocispec.Descriptor) []ocispec.Descriptor {
+	if len(refs) == 0 {
+		return []ocispec.Descriptor{}
+	}
+	cleaned := make([]ocispec.Descriptor, 0, len(refs))
+	seen := make(map[digest.Digest]struct{}, len(refs))
+	for _, ref := range refs {
+		if _, ok := seen[ref.Digest]; ok {
+			continue
+		}
+		seen[ref.Digest] = struct{}{}
+		cleaned = append(cleaned, ocispec.Descriptor{
+			MediaType:    ref.MediaType,
+			Digest:       ref.Digest,
+			Size:         ref.Size,
+			Annotations:  ref.Annotations,
+			ArtifactType: ref.ArtifactType,
+			Platform:     ref.Platform,
+		})
+	}
+	return cleaned
+}
+
+// withoutDigests returns refs whose digests are not in drop.
+func withoutDigests(refs, drop []ocispec.Descriptor) []ocispec.Descriptor {
+	if len(drop) == 0 {
+		return refs
+	}
+	kept := make([]ocispec.Descriptor, 0, len(refs))
+	for _, ref := range refs {
+		skip := false
+		for _, child := range drop {
+			if child.Digest == ref.Digest {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			kept = append(kept, ref)
+		}
+	}
+	return kept
+}
+
+// isReferrerSubject reports whether desc can be the subject of a referrer.
+func isReferrerSubject(desc ocispec.Descriptor) bool {
+	return descriptor.IsManifest(desc) || desc.MediaType == graph.MediaTypeArtifactManifest
+}
+
+// repositoryFromBackupRef returns the repository of a stored reference.
+// A tag-only name has no repository.
+func repositoryFromBackupRef(name string) (string, error) {
+	repository, _, _, err := backupRefParts(name)
+	return repository, err
+}
