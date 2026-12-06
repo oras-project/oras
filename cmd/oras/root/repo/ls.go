@@ -154,6 +154,9 @@ func listLayoutRepository(cmd *cobra.Command, opts *repositoryOptions) error {
 	ctx, _ := command.GetLogger(cmd, &opts.Common)
 	info, err := os.Stat(opts.layout)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("invalid argument %q: failed to find path %q: %w", opts.layout, opts.layout, err)
+		}
 		return err
 	}
 	var store *oci.ReadOnlyStore

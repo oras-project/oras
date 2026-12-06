@@ -179,6 +179,17 @@ func Test_listCmd_ociLayoutPath(t *testing.T) {
 	}
 }
 
+func Test_listCmd_ociLayoutPath_missingPath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	_, err := runListRepos(t, "--oci-layout-path", missing)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repo ls error = %v, want %v", err, os.ErrNotExist)
+	}
+	if want := "invalid argument"; !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "failed to find path") {
+		t.Errorf("repo ls error = %q, want it to contain %q and \"failed to find path\"", err, want)
+	}
+}
+
 type errTagLister struct{ err error }
 
 func (l errTagLister) Tags(context.Context, string, func([]string) error) error {
