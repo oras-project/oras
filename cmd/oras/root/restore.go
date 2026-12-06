@@ -350,7 +350,7 @@ func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag stri
 // referrers are excluded. When this repository has no list for root and the
 // layout still holds referrers of root that no list names, those referrers
 // are skipped and a warning recommends creating the backup again.
-func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, opts *restoreOptions, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copy bool, err error) {
+func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, opts *restoreOptions, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
 	if opts.excludeReferrers {
 		return 0, false, nil
 	}

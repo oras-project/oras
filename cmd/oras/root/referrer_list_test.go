@@ -100,8 +100,8 @@ func Test_backupRestore_referrersStayWithTheirRepository(t *testing.T) {
 		t.Fatalf("referrer list = %#v, want the signature", listed)
 	}
 
-	stores, hook := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
-	if warningsContain(hook, skippedReferrersWarning) {
+	stores, hook := restoreTestLayout(t, layout, false, nil)
+	if warningsContain(hook) {
 		t.Fatalf("warnings = %v, want none", hook.AllEntries())
 	}
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, signature.Digest)
@@ -125,7 +125,7 @@ func Test_backupRestore_sameReferrerInBothRepositories(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB})
 
-	stores, _ := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
+	stores, _ := restoreTestLayout(t, layout, false, nil)
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, signature.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/b"], manifest, signature.Digest)
 }
@@ -163,7 +163,7 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 	if containsString(layoutRefNames(t, layout), "localhost:5000/b:"+sbomTag) {
 		t.Fatal("b has a referrer list for the SBOM")
 	}
-	stores, _ := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
+	stores, _ := restoreTestLayout(t, layout, false, nil)
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, sbom.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/a"], sbom, signature.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/b"], manifest)
@@ -203,7 +203,7 @@ func Test_backupRestore_referrerOnIndexManifest(t *testing.T) {
 			if !containsString(names, "localhost:5000/a:"+childTag) || containsString(names, "localhost:5000/b:"+childTag) {
 				t.Fatalf("child referrer lists = %v", names)
 			}
-			stores, _ := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
+			stores, _ := restoreTestLayout(t, layout, false, nil)
 			assertReferrers(t, stores["localhost:6000/ns/a"], first, childReferrer.Digest)
 			assertReferrers(t, stores["localhost:6000/ns/b"], first)
 			if indexReferrer {
@@ -303,8 +303,8 @@ func Test_restore_skipsReferrersWhenTheBackupHasNoLists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stores, hook := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
-	if !warningsContain(hook, skippedReferrersWarning) {
+	stores, hook := restoreTestLayout(t, layout, false, nil)
+	if !warningsContain(hook) {
 		t.Fatalf("warnings = %v, want the skipped-referrers warning", hook.AllEntries())
 	}
 	assertReferrers(t, stores["localhost:6000/ns/old"], manifest)
@@ -363,7 +363,7 @@ func Test_restore_warnsForTheRepositoryThatHasNoList(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stores, hook := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
+	stores, hook := restoreTestLayout(t, layout, false, nil)
 	var warnedOld, warnedNew bool
 	for _, entry := range hook.AllEntries() {
 		if !strings.Contains(entry.Message, skippedReferrersWarning) {
@@ -396,8 +396,8 @@ func Test_restore_excludeReferrersIgnoresLists(t *testing.T) {
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
 
-	stores, hook := restoreTestLayout(t, layout, "localhost:6000/ns", true, nil)
-	if warningsContain(hook, skippedReferrersWarning) {
+	stores, hook := restoreTestLayout(t, layout, true, nil)
+	if warningsContain(hook) {
 		t.Fatalf("warnings = %v, want none", hook.AllEntries())
 	}
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest)
@@ -429,8 +429,8 @@ func Test_restore_readsReferrerTagsBackedUpWithoutIncludeReferrers(t *testing.T)
 	layout := backupTestRepositories(t, false, []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1", listTag}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
-	stores, hook := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
-	if warningsContain(hook, skippedReferrersWarning) {
+	stores, hook := restoreTestLayout(t, layout, false, nil)
+	if warningsContain(hook) {
 		t.Fatalf("warnings = %v, want none", hook.AllEntries())
 	}
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, signature.Digest)
@@ -467,9 +467,9 @@ func backupTestRepositories(t *testing.T, includeReferrers bool, sources []backu
 	return layout
 }
 
-func restoreTestLayout(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook) {
+func restoreTestLayout(t *testing.T, layout string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook) {
 	t.Helper()
-	stores, hook, err := restoreTestLayoutResult(t, layout, target, exclude, includes)
+	stores, hook, err := restoreTestLayoutResult(t, layout, "localhost:6000/ns", exclude, includes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,9 +612,9 @@ func referrerDigests(t *testing.T, store oras.ReadOnlyGraphTarget, subject ocisp
 	return got
 }
 
-func warningsContain(hook *logrustest.Hook, text string) bool {
+func warningsContain(hook *logrustest.Hook) bool {
 	for _, entry := range hook.AllEntries() {
-		if strings.Contains(entry.Message, text) {
+		if strings.Contains(entry.Message, skippedReferrersWarning) {
 			return true
 		}
 	}
