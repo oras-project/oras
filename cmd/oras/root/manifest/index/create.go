@@ -92,7 +92,7 @@ func createCmd() *cobra.Command {
 
   # Create an index and output the index to stdout, auto push will be disabled
   oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty`,
-		Args: oerrors.CheckArgs(argument.AtLeast(2), "the target reference and at least one source manifest"),
+		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination index to create."),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			refs := strings.Split(args[0], ",")
 			opts.RawReference = refs[0]
@@ -123,10 +123,17 @@ func createCmd() *cobra.Command {
 
 func createIndex(cmd *cobra.Command, opts createOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
+	// A genuinely source-less index (no source manifests and no meaningful
+	// metadata options) is rejected to avoid silently creating an empty index.
+	// Option-based creation (with --artifact-type or --annotation) is allowed.
+	newTarget := opts.NewExistingTarget
 	if len(opts.sources) == 0 {
-		return fmt.Errorf("at least one source manifest is required")
+		if opts.artifactType == "" && len(opts.ManifestAnnotations) == 0 {
+			return fmt.Errorf("at least one source manifest is required")
+		}
+		newTarget = opts.NewTarget
 	}
-	target, err := opts.NewExistingTarget(opts.Common, logger)
+	target, err := newTarget(opts.Common, logger)
 	if err != nil {
 		return err
 	}

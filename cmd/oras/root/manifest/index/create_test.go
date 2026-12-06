@@ -33,6 +33,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/root/manifest/common"
 )
 
@@ -518,6 +519,25 @@ func Test_createCmd_invalidExtraTag(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || err.Error() != "empty extra tag" {
 		t.Fatalf("got %v, want empty extra tag error", err)
+	}
+}
+
+func Test_createCmd_requiresSourceManifestDirect(t *testing.T) {
+	// This directly exercises the guard in createIndex() with no source manifests
+	// or metadata options.
+	cmd := createCmd()
+	cmd.SetContext(t.Context())
+	opts := createOptions{
+		Common:  option.Common{},
+		sources: []string{},
+	}
+	err := createIndex(cmd, opts)
+	if err == nil {
+		t.Fatal("createIndex() with empty sources succeeded, want error " +
+			"\"at least one source manifest is required\"")
+	}
+	if err.Error() != "at least one source manifest is required" {
+		t.Fatalf("createIndex() error = %q, want %q", err.Error(), "at least one source manifest is required")
 	}
 }
 

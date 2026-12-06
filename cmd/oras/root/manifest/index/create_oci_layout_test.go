@@ -105,8 +105,10 @@ func Test_createCmd_requiresSourceManifest(t *testing.T) {
 			if err == nil {
 				t.Fatalf("createCmd() succeeded, want error requiring source manifest")
 			}
-			if !strings.Contains(err.Error(), "requires at least 2 arguments") {
-				t.Errorf("createCmd() error = %v, want error requiring at least 2 arguments", err)
+			// Args validation now allows 1 argument, so the guard in createIndex()
+			// is responsible for rejecting zero sources when there are no metadata options.
+			if !strings.Contains(err.Error(), "at least one source manifest is required") {
+				t.Errorf("createCmd() error = %v, want error requiring source manifest", err)
 			}
 			if _, err := os.Stat("layout"); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("layout directory exists after invalid command, stat error = %v", err)
