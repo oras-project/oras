@@ -16,10 +16,13 @@ limitations under the License.
 package repo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -124,5 +127,69 @@ func Test_doListLayoutRepository(t *testing.T) {
 				t.Fatalf("handler calls = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func runListRepos(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := listCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage = true
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func Test_listCmd_ociLayoutPath(t *testing.T) {
+	root, _ := newScopedTagsTestLayout(t)
+	notTar := filepath.Join(t.TempDir(), "layout.tar")
+	if err := os.WriteFile(notTar, []byte("not a tar"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		want    string
+		wantErr bool
+	}{
+		{"all", []string{"--oci-layout-path", root}, "example.com/repo\nother.com/other\n", false},
+		{"registry", []string{"--oci-layout-path", root, "example.com"}, "repo\n", false},
+		{"too many args", []string{"--oci-layout-path", root, "a.com", "b.com"}, "", true},
+		{"invalid registry", []string{"--oci-layout-path", root, "example.com/repo:v1"}, "", true},
+		{"missing path", []string{"--oci-layout-path", filepath.Join(root, "missing")}, "", true},
+		{"not a tar", []string{"--oci-layout-path", notTar}, "", true},
+		{"no registry without layout", []string{}, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := runListRepos(t, tt.args...)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("repo ls error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("repo ls output = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+type errTagLister struct{ err error }
+
+func (l errTagLister) Tags(context.Context, string, func([]string) error) error {
+	return l.err
+}
+
+func Test_doListLayoutRepository_errors(t *testing.T) {
+	wantedErr := errors.New("listing failed")
+	handler := &displaytest.RecordingRepoListHandler{Recorder: &displaytest.CallRecorder{}}
+	if err := doListLayoutRepository(context.Background(), errTagLister{wantedErr}, "", "", "", handler); !errors.Is(err, wantedErr) {
+		t.Errorf("doListLayoutRepository() error = %v, want %v", err, wantedErr)
+	}
+	handler = &displaytest.RecordingRepoListHandler{Recorder: &displaytest.CallRecorder{}, RepositoryListedErr: wantedErr}
+	if err := doListLayoutRepository(context.Background(), testTagLister{"a.com/b:v1"}, "", "", "", handler); !errors.Is(err, wantedErr) {
+		t.Errorf("doListLayoutRepository() error = %v, want %v", err, wantedErr)
 	}
 }
