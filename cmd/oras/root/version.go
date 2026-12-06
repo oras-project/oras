@@ -32,7 +32,7 @@ func versionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Show the oras version information",
 		Long:  `Show the oras version information`,
-		Example: `  # print version
+		Example: `  # Print version
   oras version`,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
