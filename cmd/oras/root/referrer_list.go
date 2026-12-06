@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
@@ -168,15 +169,53 @@ func splitReferrersTag(tag string) (algorithm, encoded string, ok bool) {
 	return algorithm, encoded, true
 }
 
-// writeRepositoryReferrerLists writes an image index of each subject's direct
-// referrers in src and tags it repository:<algorithm>-<encoded digest>.
+// referrerSeen records the referrers reported for each subject while a copy is
+// walking the graph. The first report is kept, so a later registry query cannot
+// name a referrer the copy did not fetch.
+type referrerSeen struct {
+	mu       sync.Mutex
+	byDigest map[digest.Digest][]ocispec.Descriptor
+}
+
+// find is a FindPredecessors callback. It lists referrers once per subject.
+func (s *referrerSeen) find(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	refs, err := registry.Referrers(ctx, src, desc, "")
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.byDigest == nil {
+		s.byDigest = make(map[digest.Digest][]ocispec.Descriptor)
+	}
+	if _, ok := s.byDigest[desc.Digest]; !ok {
+		s.byDigest[desc.Digest] = cleanReferrers(refs)
+	}
+	return refs, nil
+}
+
+func (s *referrerSeen) direct(dgst digest.Digest) []ocispec.Descriptor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byDigest[dgst]
+}
+
+// writeRecordedReferrerLists writes an image index of each subject's direct
+// referrers from seen and tags it repository:<algorithm>-<encoded digest>.
 // A list is written only when the subject has referrers. The returned count is
-// taken from those lists.
-func writeRepositoryReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, repository string, root ocispec.Descriptor) (int, error) {
-	count, err := walkReferrerSubjects(ctx, src, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-		refs, err := directReferrers(ctx, src, desc)
-		if err != nil || len(refs) == 0 {
-			return refs, err
+// taken from those lists. Manifests an index itself lists are not referrers.
+func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repository string, root ocispec.Descriptor, seen *referrerSeen) (int, error) {
+	count, err := walkReferrerSubjects(ctx, dst, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		refs := seen.direct(desc.Digest)
+		if descriptor.IsIndex(desc) {
+			children, err := indexManifests(ctx, dst, desc)
+			if err != nil {
+				return nil, err
+			}
+			refs = withoutDigests(refs, children)
+		}
+		if len(refs) == 0 {
+			return nil, nil
 		}
 		if err := putReferrerList(ctx, dst, repository, desc, refs); err != nil {
 			return nil, err
@@ -187,6 +226,23 @@ func writeRepositoryReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTar
 		return 0, fmt.Errorf("failed to record referrer lists for %s: %w", repository, err)
 	}
 	return count, nil
+}
+
+// skipReferrerListTags drops tags that use the referrers tag schema.
+// A registry without the Referrers API stores each list as such a tag. Backup
+// writes those lists itself, so copying the source tags would tag the same
+// name twice.
+func skipReferrerListTags(tags []string, roots []ocispec.Descriptor) ([]string, []ocispec.Descriptor) {
+	keptTags := make([]string, 0, len(tags))
+	keptRoots := make([]ocispec.Descriptor, 0, len(roots))
+	for i, tag := range tags {
+		if _, _, ok := splitReferrersTag(tag); ok {
+			continue
+		}
+		keptTags = append(keptTags, tag)
+		keptRoots = append(keptRoots, roots[i])
+	}
+	return keptTags, keptRoots
 }
 
 // partitionReferrerLists separates referrer lists from the tags in a backup.
@@ -313,26 +369,6 @@ func findTruncatedSubject(ctx context.Context, src oras.ReadOnlyGraphTarget, tag
 		queue = append(queue, successors...)
 	}
 	return "", false, nil
-}
-
-// directReferrers lists desc's direct referrers in src. Manifests an index
-// itself lists are not referrers of that index.
-func directReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-	if !isReferrerSubject(desc) {
-		return nil, nil
-	}
-	refs, err := registry.Referrers(ctx, src, desc, "")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list referrers of %s: %w", desc.Digest, err)
-	}
-	if descriptor.IsIndex(desc) {
-		children, err := indexManifests(ctx, src, desc)
-		if err != nil {
-			return nil, err
-		}
-		refs = withoutDigests(refs, children)
-	}
-	return cleanReferrers(refs), nil
 }
 
 // walkReferrerSubjects visits root, the referrers direct reports, and the

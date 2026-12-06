@@ -303,9 +303,6 @@ func doBackup(
 	copyGraphOpts.OnCopySkipped = statusHandler.OnCopySkipped
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyGraphOpts,
-		FindPredecessors: func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-			return registry.Referrers(ctx, src, desc, "")
-		},
 	}
 
 	for i, tag := range tags {
@@ -317,6 +314,7 @@ func doBackup(
 		fullRef := repositories[i] + ":" + tag
 
 		var referrerCount int
+		var seen *referrerSeen
 		if err := func() (retErr error) {
 			trackedDst, err := statusHandler.StartTracking(dstOCI)
 			if err != nil {
@@ -330,18 +328,22 @@ func doBackup(
 			}()
 
 			if opts.includeReferrers {
-				return recursiveCopy(ctx, srcRepo, trackedDst, fullRef, roots[i], extCopyGraphOpts)
+				// Record the referrers this copy finds. A later query could name
+				// a referrer pushed after the copy, which the backup would not hold.
+				seen = &referrerSeen{}
+				copyOpts := extCopyGraphOpts
+				copyOpts.FindPredecessors = seen.find
+				return recursiveCopy(ctx, srcRepo, trackedDst, fullRef, roots[i], copyOpts)
 			}
 			return backupTag(ctx, srcRepo, trackedDst, fullRef, roots[i], copyGraphOpts)
 		}(); err != nil {
 			return fmt.Errorf("failed to back up tag %q from %q to %q: %w", tag, repositories[i], dstRoot, oerrors.UnwrapCopyError(err))
 		}
 		// Record lists after tracking stops so the list blobs are not reported
-		// as copied artifacts. The count comes from the lists, which are taken
-		// from this repository rather than from the shared layout.
-		if opts.includeReferrers {
+		// as copied artifacts. The count comes from the referrers the copy found.
+		if seen != nil {
 			var err error
-			referrerCount, err = writeRepositoryReferrerLists(ctx, srcRepo, dstOCI, repositories[i], roots[i])
+			referrerCount, err = writeRecordedReferrerLists(ctx, dstOCI, repositories[i], roots[i], seen)
 			if err != nil {
 				return fmt.Errorf("failed to record referrers of tag %q from %q: %w", tag, repositories[i], err)
 			}
@@ -370,6 +372,11 @@ func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.Fi
 	tags, roots, err := resolveTags(ctx, srcRepo, source.tags)
 	if err != nil {
 		return backupSet{}, err
+	}
+	// Listing every tag also returns referrers tags on a registry without the
+	// Referrers API. Those lists are written by the copy, so they are not tags.
+	if opts.includeReferrers && len(source.tags) == 0 {
+		tags, roots = skipReferrerListTags(tags, roots)
 	}
 	skipped := 0
 	if len(opts.Platforms.Platforms) > 0 {

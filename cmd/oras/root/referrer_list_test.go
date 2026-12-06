@@ -141,14 +141,6 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 	sbom := packTestManifest(t, repoA, "application/spdx+json", &manifest)
 	signature := packTestManifest(t, repoA, "application/vnd.example.sig", &sbom)
 
-	count, err := writeRepositoryReferrerLists(ctx, repoA, mustOCI(t), "localhost:5000/a", manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count != 2 {
-		t.Fatalf("referrer count = %d, want 2", count)
-	}
-
 	layout := backupTestRepositories(t, true, []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
@@ -292,6 +284,72 @@ func Test_restore_referrerListsAreNotTags(t *testing.T) {
 	_, err = restoreTestLayoutErr(t, layout, "localhost:6000/ns", false, []string{"localhost:5000/a:" + listTag})
 	if err == nil || !strings.Contains(err.Error(), "match nothing") {
 		t.Fatalf("include of a referrer list: error = %v, want a pattern that matches nothing", err)
+	}
+}
+
+func Test_backup_listUsesReferrersFoundWhileCopying(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	if err := base.Tag(ctx, manifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	signature := packTestManifest(t, base, "application/vnd.example.sig", &manifest)
+	extra := packTestManifest(t, base, "application/vnd.example.late", &manifest)
+	src := &lateReferrer{Store: base, subject: manifest.Digest, extra: extra}
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": src})
+
+	listTag, err := referrersTag(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := referrerListManifests(t, layout, "localhost:5000/a:"+listTag)
+	if len(listed) != 1 || listed[0].Digest != signature.Digest {
+		t.Fatalf("referrer list = %#v, want only the referrer found while copying", listed)
+	}
+	if src.calls != 1 {
+		t.Fatalf("referrers queried %d times, want 1", src.calls)
+	}
+}
+
+func Test_backup_skipsReferrerTagsWhenListing(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	manifest := packTestManifest(t, repo, "application/example", nil)
+	if err := repo.Tag(ctx, manifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	signature := packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
+	listTag, err := referrersTag(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listDesc, raw, err := referrersIndex(cleanReferrers([]ocispec.Descriptor{signature}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Push(ctx, listDesc, bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Tag(ctx, listDesc, listTag); err != nil {
+		t.Fatal(err)
+	}
+	src := listingStore{Store: repo, tags: []string{"v1", listTag}}
+
+	withReferrers := backupListedTags(t, true, src)
+	if pulled := countCalls(withReferrers.recorder, "OnArtifactPulled"); pulled != 1 {
+		t.Fatalf("backed up %d tag(s) with --include-referrers, want 1", pulled)
+	}
+	listed := referrerListManifests(t, withReferrers.layout, "localhost:5000/a:"+listTag)
+	if len(listed) != 1 || listed[0].Digest != signature.Digest {
+		t.Fatalf("referrer list = %#v, want the signature", listed)
+	}
+
+	without := backupListedTags(t, false, src)
+	if pulled := countCalls(without.recorder, "OnArtifactPulled"); pulled != 2 {
+		t.Fatalf("backed up %d tag(s) without --include-referrers, want 2", pulled)
 	}
 }
 
@@ -481,6 +539,78 @@ func Test_restore_readsReferrerTagsBackedUpWithoutIncludeReferrers(t *testing.T)
 	}
 }
 
+// lateReferrer reports extra as a referrer of subject after the first lookup,
+// as if it had been pushed while the backup was still running.
+type lateReferrer struct {
+	*memory.Store
+	subject digest.Digest
+	extra   ocispec.Descriptor
+	calls   int
+}
+
+func (s *lateReferrer) Predecessors(ctx context.Context, node ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	refs, err := s.Store.Predecessors(ctx, node)
+	if err != nil || node.Digest != s.subject {
+		return refs, err
+	}
+	s.calls++
+	if s.calls == 1 {
+		return withoutDigests(refs, []ocispec.Descriptor{s.extra}), nil
+	}
+	return refs, nil
+}
+
+// listingStore lists tags, which memory.Store does not.
+type listingStore struct {
+	*memory.Store
+	tags []string
+}
+
+func (s listingStore) Tags(_ context.Context, _ string, fn func([]string) error) error {
+	return fn(s.tags)
+}
+
+type listedBackup struct {
+	layout   string
+	recorder *displaytest.CallRecorder
+}
+
+func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget) listedBackup {
+	t.Helper()
+	layout := t.TempDir()
+	dst, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := &displaytest.CallRecorder{}
+	logger, _ := logrustest.NewNullLogger()
+	err = doBackup(context.Background(), &backupOptions{
+		output:           layout,
+		outputFormat:     outputFormatDir,
+		includeReferrers: includeReferrers,
+		sources:          []backupSource{{repository: "localhost:5000/a"}},
+	}, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo != "localhost:5000/a" {
+			t.Fatalf("unexpected repository %s", repo)
+		}
+		return src, nil
+	}, dst, layout, time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, &displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listedBackup{layout: layout, recorder: recorder}
+}
+
+func countCalls(recorder *displaytest.CallRecorder, name string) int {
+	n := 0
+	for _, call := range recorder.Snapshot() {
+		if call == name {
+			n++
+		}
+	}
+	return n
+}
+
 func backupTestRepositories(t *testing.T, includeReferrers bool, sources []backupSource, repos map[string]oras.GraphTarget) string {
 	t.Helper()
 	layout := t.TempDir()
@@ -578,15 +708,6 @@ func pushTestIndex(t *testing.T, store oras.Target, manifests ...ocispec.Descrip
 		t.Fatal(err)
 	}
 	return desc
-}
-
-func mustOCI(t *testing.T) *oci.Store {
-	t.Helper()
-	store, err := oci.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store
 }
 
 func layoutRefNames(t *testing.T, layout string) []string {
