@@ -49,7 +49,7 @@ func TestCommandExamples(t *testing.T) {
 			}
 			lines := strings.Split(cmd.Example, "\n")
 			// the first line with text, skipping blank and whitespace-only lines
-			if i := slices.IndexFunc(lines, func(line string) bool { return strings.TrimSpace(line) != "" }); i >= 0 && !strings.HasPrefix(lines[i], "  #") {
+			if i := slices.IndexFunc(lines, func(line string) bool { return strings.TrimSpace(line) != "" }); i >= 0 && !strings.HasPrefix(lines[i], "  # ") {
 				t.Errorf("%s: Example does not start with a comment: %q", cmd.CommandPath(), lines[i])
 			}
 			for i, line := range strings.Split(cmd.Example, "\n") {
