@@ -92,7 +92,7 @@ func createCmd() *cobra.Command {
 
   # Create an index and output the index to stdout, auto push will be disabled
   oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty`,
-		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination index to create."),
+		Args: oerrors.CheckArgs(argument.AtLeast(2), "the target reference and at least one source manifest"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			refs := strings.Split(args[0], ",")
 			opts.RawReference = refs[0]
@@ -123,11 +123,10 @@ func createCmd() *cobra.Command {
 
 func createIndex(cmd *cobra.Command, opts createOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	newTarget := opts.NewExistingTarget
 	if len(opts.sources) == 0 {
-		newTarget = opts.NewTarget
+		return fmt.Errorf("at least one source manifest is required")
 	}
-	target, err := newTarget(opts.Common, logger)
+	target, err := opts.NewExistingTarget(opts.Common, logger)
 	if err != nil {
 		return err
 	}
