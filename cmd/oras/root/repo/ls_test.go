@@ -81,3 +81,48 @@ func Test_doListRepository_handlerErrorSkipsRender(t *testing.T) {
 		t.Fatalf("handler calls = %v, want %v", got, want)
 	}
 }
+
+type testTagLister []string
+
+func (l testTagLister) Tags(_ context.Context, _ string, fn func(tags []string) error) error {
+	return fn(l)
+}
+
+func Test_doListLayoutRepository(t *testing.T) {
+	tags := testTagLister{
+		"v1",
+		"bar.example.com/dev/hello-world:v1",
+		"bar.example.com/dev/hello-world:v2",
+		"bar.example.com/something/else:latest",
+		"foo.example.com/test:v1",
+	}
+	tests := []struct {
+		name      string
+		hostname  string
+		last      string
+		namespace string
+		want      []string
+	}{
+		{"all", "", "", "", []string{"bar.example.com/dev/hello-world", "bar.example.com/something/else", "foo.example.com/test"}},
+		{"registry", "bar.example.com", "", "", []string{"dev/hello-world", "something/else"}},
+		{"namespace", "bar.example.com", "", "dev/", []string{"dev/hello-world"}},
+		{"last", "", "bar.example.com/something/else", "", []string{"foo.example.com/test"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := &displaytest.CallRecorder{}
+			handler := &displaytest.RecordingRepoListHandler{Recorder: recorder}
+			if err := doListLayoutRepository(context.Background(), tags, tt.hostname, tt.last, tt.namespace, handler); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			for _, repo := range tt.want {
+				want = append(want, "OnRepositoryListed:"+repo)
+			}
+			want = append(want, "Render")
+			if got := recorder.Snapshot(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("handler calls = %v, want %v", got, want)
+			}
+		})
+	}
+}
