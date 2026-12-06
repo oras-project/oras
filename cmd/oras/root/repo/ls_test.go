@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 )
 
@@ -133,13 +134,15 @@ func Test_doListLayoutRepository(t *testing.T) {
 func runListRepos(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	cmd := listCmd()
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SilenceUsage = true
-	cmd.SetArgs(args)
-	err := cmd.Execute()
+	// run under a parent command, as the CLI does, since argument errors
+	// include the parent command path
+	parent := &cobra.Command{Use: "repo", SilenceUsage: true}
+	parent.AddCommand(listCmd())
+	parent.SetContext(context.Background())
+	parent.SetOut(&out)
+	parent.SetErr(&bytes.Buffer{})
+	parent.SetArgs(append([]string{"ls"}, args...))
+	err := parent.Execute()
 	return out.String(), err
 }
 
