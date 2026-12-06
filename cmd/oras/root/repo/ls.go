@@ -19,9 +19,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"slices"
 	"strings"
 
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -39,6 +45,7 @@ type repositoryOptions struct {
 	hostname  string
 	namespace string
 	last      string
+	layout    string
 }
 
 func emitRepositories(repos []string, namespace string, handler metadata.RepoListHandler) error {
@@ -65,6 +72,12 @@ func listCmd() *cobra.Command {
   # List the repositories under a namespace in the registry
   oras repo ls localhost:5000/example-namespace
 
+  # [Experimental] List the repositories in the OCI image layout folder 'layout-dir'
+  oras repo ls --oci-layout-path layout-dir
+
+  # [Experimental] List the repositories of a registry in the OCI image layout folder 'layout-dir'
+  oras repo ls --oci-layout-path layout-dir localhost:5000
+
   # List the repositories under the registry that include values lexically after last
   oras repo ls --last "last_repo" localhost:5000
 
@@ -73,21 +86,32 @@ func listCmd() *cobra.Command {
 
   # [Experimental] List the repositories under the registry using the given Go template
   oras repo ls localhost:5000 --format go-template --template "{{.repositories}}"`,
-		Args:    oerrors.CheckArgs(argument.Exactly(1), "the target registry to list repositories from"),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if opts.layout != "" {
+				return oerrors.CheckArgs(argument.AtMost(1), "the registry to list repositories from")(cmd, args)
+			}
+			return oerrors.CheckArgs(argument.Exactly(1), "the target registry to list repositories from")(cmd, args)
+		},
 		Aliases: []string{"list"},
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			return option.Parse(cmd, &opts)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var err error
-			if opts.hostname, opts.namespace, err = repository.ParseRemoteRepository(args[0]); err != nil {
-				return fmt.Errorf("could not parse repository path: %w", err)
+			if len(args) == 1 {
+				var err error
+				if opts.hostname, opts.namespace, err = repository.ParseRemoteRepository(args[0]); err != nil {
+					return fmt.Errorf("could not parse repository path: %w", err)
+				}
+			}
+			if opts.layout != "" {
+				return listLayoutRepository(cmd, &opts)
 			}
 			return listRepository(cmd, &opts)
 		},
 	}
 
 	cmd.Flags().StringVar(&opts.last, "last", "", "start after the repository specified by `last`")
+	cmd.Flags().StringVar(&opts.layout, "oci-layout-path", "", "[Experimental] list the repositories in the OCI image layout at `path`")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
@@ -123,5 +147,62 @@ func doListRepository(ctx context.Context, reg *remote.Registry, last, namespace
 		return errors.Join(repoErr, err)
 	}
 
+	return handler.Render()
+}
+
+func listLayoutRepository(cmd *cobra.Command, opts *repositoryOptions) error {
+	ctx, _ := command.GetLogger(cmd, &opts.Common)
+	info, err := os.Stat(opts.layout)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("invalid argument %q: failed to find path %q: %w", opts.layout, opts.layout, err)
+		}
+		return err
+	}
+	var store *oci.ReadOnlyStore
+	if info.IsDir() {
+		store, err = oci.NewFromFS(ctx, os.DirFS(opts.layout))
+	} else {
+		store, err = oci.NewFromTar(ctx, opts.layout)
+	}
+	if err != nil {
+		return err
+	}
+	handler, err := display.NewRepoListHandler(opts.Printer, opts.Format, opts.hostname, opts.namespace)
+	if err != nil {
+		return err
+	}
+	return doListLayoutRepository(ctx, store, opts.hostname, opts.last, opts.namespace, handler)
+}
+
+// doListLayoutRepository lists the repositories of the repository-qualified
+// tags (<registry>/<repository>:<tag>) in an OCI layout. Other tags are skipped.
+// If hostname is set, only its repositories are listed, without the registry.
+func doListLayoutRepository(ctx context.Context, lister registry.TagLister, hostname, last, namespace string, handler metadata.RepoListHandler) error {
+	set := make(map[string]struct{})
+	err := lister.Tags(ctx, "", func(tags []string) error {
+		for _, tag := range tags {
+			ref, err := properties.NewReference(tag)
+			if err != nil || ref.Tag == "" || (hostname != "" && ref.Registry != hostname) {
+				continue
+			}
+			if hostname != "" {
+				set[ref.Repository] = struct{}{}
+			} else {
+				set[ref.Registry+"/"+ref.Repository] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	repos := slices.Sorted(maps.Keys(set))
+	if last != "" {
+		repos = slices.DeleteFunc(repos, func(repo string) bool { return repo <= last })
+	}
+	if err := emitRepositories(repos, namespace, handler); err != nil {
+		return err
+	}
 	return handler.Render()
 }
