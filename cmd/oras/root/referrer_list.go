@@ -58,6 +58,40 @@ type referrerListSet struct {
 	lists map[string]map[digest.Digest][]ocispec.Descriptor
 }
 
+// namesReferrer reports whether any repository's list names dgst.
+func (s referrerListSet) namesReferrer(dgst digest.Digest) bool {
+	for _, bySubject := range s.lists {
+		for _, refs := range bySubject {
+			for _, ref := range refs {
+				if ref.Digest == dgst {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hasUnnamedReferrers reports whether the layout holds referrers of root that
+// no list names, and this repository has no list for root. Referrers named by
+// another repository's list are that repository's, so a shared manifest does
+// not warn.
+func (s referrerListSet) hasUnnamedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, repository string, root ocispec.Descriptor) (bool, error) {
+	if _, ok := s.direct(repository, root.Digest); ok {
+		return false, nil
+	}
+	referrers, err := tagReferrers(ctx, src, root)
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range referrers {
+		if !s.namesReferrer(ref.Digest) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // direct returns the referrers named by repository's list for subject.
 func (s referrerListSet) direct(repository string, subject digest.Digest) ([]ocispec.Descriptor, bool) {
 	bySubject, ok := s.lists[repository]
@@ -450,6 +484,28 @@ func withoutDigests(refs, drop []ocispec.Descriptor) []ocispec.Descriptor {
 		}
 	}
 	return kept
+}
+
+// tagReferrers returns the referrers of root in src, including referrers of
+// the manifests root lists when root is an index. This is the set countReferrers
+// counts, independent of which repository's list names them.
+func tagReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	referrers, err := graph.RecursiveFindReferrers(ctx, src, []ocispec.Descriptor{root}, oras.DefaultExtendedCopyGraphOptions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find referrers of %s: %w", root.Digest, err)
+	}
+	if !descriptor.IsIndex(root) {
+		return referrers, nil
+	}
+	children, err := indexManifests(ctx, src, root)
+	if err != nil {
+		return nil, err
+	}
+	childReferrers, err := graph.RecursiveFindReferrers(ctx, src, children, oras.DefaultExtendedCopyGraphOptions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find referrers of the manifests in %s: %w", root.Digest, err)
+	}
+	return append(referrers, childReferrers...), nil
 }
 
 // isReferrerSubject reports whether desc can be the subject of a referrer.

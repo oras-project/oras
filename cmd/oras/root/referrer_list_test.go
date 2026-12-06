@@ -316,6 +316,76 @@ func Test_restore_skipsReferrersWhenTheBackupHasNoLists(t *testing.T) {
 	}
 }
 
+func Test_restore_warnsForTheRepositoryThatHasNoList(t *testing.T) {
+	ctx := context.Background()
+	oldRepo := memory.New()
+	oldManifest := packTestManifest(t, oldRepo, "application/example", nil)
+	if err := oldRepo.Tag(ctx, oldManifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	oldSignature := packTestManifest(t, oldRepo, "application/vnd.example.sig", &oldManifest)
+
+	newRepo := memory.New()
+	newManifest := packTestManifest(t, newRepo, "application/example.other", nil)
+	if err := newRepo.Tag(ctx, newManifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	newSignature := packTestManifest(t, newRepo, "application/vnd.example.sig", &newManifest)
+
+	layout := t.TempDir()
+	dst, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An earlier version copied oldRepo's referrers and wrote no list.
+	opts := oras.ExtendedCopyGraphOptions{
+		FindPredecessors: func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+			return registry.Referrers(ctx, src, desc, "")
+		},
+	}
+	if err := recursiveCopy(ctx, oldRepo, dst, "localhost:5000/old:v1", oldManifest, opts); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &displaytest.CallRecorder{}
+	logger, _ := logrustest.NewNullLogger()
+	err = doBackup(ctx, &backupOptions{
+		output:           layout,
+		outputFormat:     outputFormatDir,
+		includeReferrers: true,
+		sources:          []backupSource{{repository: "localhost:5000/new", tags: []string{"v1"}}},
+	}, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo != "localhost:5000/new" {
+			t.Fatalf("unexpected repository %s", repo)
+		}
+		return newRepo, nil
+	}, dst, layout, time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, &displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stores, hook := restoreTestLayout(t, layout, "localhost:6000/ns", false, nil)
+	var warnedOld, warnedNew bool
+	for _, entry := range hook.AllEntries() {
+		if !strings.Contains(entry.Message, skippedReferrersWarning) {
+			continue
+		}
+		if strings.Contains(entry.Message, "localhost:5000/old:v1") {
+			warnedOld = true
+		}
+		if strings.Contains(entry.Message, "localhost:5000/new:v1") {
+			warnedNew = true
+		}
+	}
+	if !warnedOld || warnedNew {
+		t.Fatalf("warnings = %v, want a warning for old only", hook.AllEntries())
+	}
+	assertReferrers(t, stores["localhost:6000/ns/old"], oldManifest)
+	if got := referrerDigests(t, stores["localhost:6000/ns/old"], oldManifest); len(got) != 0 {
+		t.Fatalf("restored referrers of old = %v, want none (skipped %s)", got, oldSignature.Digest)
+	}
+	assertReferrers(t, stores["localhost:6000/ns/new"], newManifest, newSignature.Digest)
+}
+
 func Test_restore_excludeReferrersIgnoresLists(t *testing.T) {
 	base := memory.New()
 	manifest := packTestManifest(t, base, "application/example", nil)
