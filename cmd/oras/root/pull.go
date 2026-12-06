@@ -69,7 +69,7 @@ func pullCmd() *cobra.Command {
 		Example: `  # Pull artifact files from a registry
   oras pull localhost:5000/hello:v1
 
-  # Recursively pulling all files from a registry, including subjects of hello:v1
+  # Recursively pull all files from a registry, including subjects of hello:v1
   oras pull --include-subject localhost:5000/hello:v1
 
   # Pull files from an insecure registry

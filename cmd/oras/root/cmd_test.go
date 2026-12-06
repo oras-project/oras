@@ -16,6 +16,7 @@ limitations under the License.
 package root
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,8 @@ func TestCommandExamples(t *testing.T) {
 			return
 		}
 		t.Run(cmd.CommandPath(), func(t *testing.T) {
-			if cmd.Example == "" {
+			// an Example of only spaces or newlines counts as empty
+			if strings.TrimSpace(cmd.Example) == "" {
 				t.Errorf("%s: Example is empty", cmd.CommandPath())
 			}
 			if strings.Contains(cmd.Long, "Example - ") {
@@ -45,6 +47,12 @@ func TestCommandExamples(t *testing.T) {
 			}
 			if strings.HasSuffix(cmd.Example, "\n") {
 				t.Errorf("%s: Example ends with a newline", cmd.CommandPath())
+			}
+			lines := strings.Split(cmd.Example, "\n")
+			// the first line with text, skipping blank and whitespace-only lines;
+			// an Example with no such line is reported as empty above
+			if i := slices.IndexFunc(lines, func(line string) bool { return strings.TrimSpace(line) != "" }); i >= 0 && !strings.HasPrefix(lines[i], "  # ") {
+				t.Errorf("%s: Example does not start with a comment: %q", cmd.CommandPath(), lines[i])
 			}
 			for i, line := range strings.Split(cmd.Example, "\n") {
 				if line != "" && !strings.HasPrefix(line, "  ") {
