@@ -117,7 +117,7 @@ func fetchCmd() *cobra.Command {
 
 func fetchManifest(cmd *cobra.Command, opts *fetchOptions) (fetchErr error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	metadataHandler, contentHandler, err := display.NewManifestFetchHandler(opts.Printer, opts.Format, opts.OutputDescriptor, opts.Pretty.Pretty, opts.outputPath)
+	metadataHandler, contentHandler, err := display.NewManifestFetchHandler(opts.Printer, logger, opts.Format, opts.OutputDescriptor, opts.Pretty.Pretty, opts.outputPath)
 	if err != nil {
 		return err
 	}

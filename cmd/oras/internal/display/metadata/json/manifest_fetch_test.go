@@ -18,9 +18,12 @@ package json
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 )
 
 func TestManifestFetchHandler_OnFetched(t *testing.T) {
@@ -33,6 +36,7 @@ func TestManifestFetchHandler_OnFetched(t *testing.T) {
 		name        string
 		content     []byte
 		wantContent string
+		wantWarning bool
 	}{
 		{
 			name:        "JSON manifest is embedded as content",
@@ -43,12 +47,14 @@ func TestManifestFetchHandler_OnFetched(t *testing.T) {
 			name:        "non-JSON content is reported as null",
 			content:     []byte("not json"),
 			wantContent: "null",
+			wantWarning: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			buf := &bytes.Buffer{}
-			handler := NewManifestFetchHandler(buf)
+			logger, hook := test.NewNullLogger()
+			handler := NewManifestFetchHandler(buf, logger)
 			if err := handler.OnFetched("localhost:5000/test", desc, tt.content); err != nil {
 				t.Fatalf("OnFetched() error = %v, want nil", err)
 			}
@@ -72,6 +78,20 @@ func TestManifestFetchHandler_OnFetched(t *testing.T) {
 			}
 			if got.String() != tt.wantContent {
 				t.Errorf("OnFetched() content = %s, want %s", got.String(), tt.wantContent)
+			}
+
+			entries := hook.AllEntries()
+			if !tt.wantWarning {
+				if len(entries) != 0 {
+					t.Errorf("OnFetched() logged %d entries, want none", len(entries))
+				}
+				return
+			}
+			if len(entries) != 1 {
+				t.Fatalf("OnFetched() logged %d entries, want 1 warning", len(entries))
+			}
+			if entries[0].Level != logrus.WarnLevel || !strings.Contains(entries[0].Message, "localhost:5000/test") {
+				t.Errorf("OnFetched() logged %q at %s, want a warning naming the reference", entries[0].Message, entries[0].Level)
 			}
 		})
 	}
