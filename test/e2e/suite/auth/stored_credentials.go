@@ -85,12 +85,12 @@ var _ = Describe("Common registry user with stored credentials", func() {
 	When("the registry host is mapped by --resolve", func() {
 		It("should use the credential stored under the mapped host", func() {
 			config := writeRegistryConfig(mappedHost)
-			resolve(imageRef(mappedHost), config, mappedHost).MatchKeyWords("sha256:").Exec()
+			resolve(imageRef(mappedHost), config, mappedHost).MatchContent(foobar.Digest + "\n").Exec()
 		})
 
 		It("should use the credential stored under the mapped host for a reference with the default port", func() {
 			config := writeRegistryConfig(mappedHost)
-			resolve(imageRef(mappedHost+":80"), config, mappedHost).MatchKeyWords("sha256:").Exec()
+			resolve(imageRef(mappedHost+":80"), config, mappedHost).MatchContent(foobar.Digest + "\n").Exec()
 		})
 
 		It("should fail when no credential is stored for the mapped host", func() {
@@ -105,12 +105,12 @@ var _ = Describe("Common registry user with stored credentials", func() {
 	When("the registry is Docker Hub mapped by --resolve", func() {
 		It("should use the credential stored under the Docker Hub legacy key", func() {
 			config := writeRegistryConfig(dockerHubCredentialKey)
-			resolve(imageRef("docker.io"), config, dockerHubHost).MatchKeyWords("sha256:").Exec()
+			resolve(imageRef("docker.io"), config, dockerHubHost).MatchContent(foobar.Digest + "\n").Exec()
 		})
 
 		It("should use the credential stored under the Docker Hub legacy key for a registry-1.docker.io reference", func() {
 			config := writeRegistryConfig(dockerHubCredentialKey)
-			resolve(imageRef(dockerHubHost), config, dockerHubHost).MatchKeyWords("sha256:").Exec()
+			resolve(imageRef(dockerHubHost), config, dockerHubHost).MatchContent(foobar.Digest + "\n").Exec()
 		})
 
 		It("should fail when no Docker Hub credential is stored", func() {
