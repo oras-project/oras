@@ -314,6 +314,87 @@ func Test_backup_listUsesReferrersFoundWhileCopying(t *testing.T) {
 	}
 }
 
+func Test_backup_listKeepsReferrersDeletedBeforeTheNextQuery(t *testing.T) {
+	base := memory.New()
+	child := packTestManifest(t, base, "application/example", nil)
+	index := pushTestIndex(t, base, child)
+	repo := memory.New()
+	copyTestDescriptor(t, base, repo, index, "v1")
+	first := packTestManifest(t, repo, "application/vnd.example.one", &child)
+	second := packTestManifest(t, repo, "application/vnd.example.two", &child)
+	src := &shrinkingReferrer{Store: repo, subject: child.Digest, drop: second}
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": src})
+
+	childTag, err := referrersTag(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := referrerListManifests(t, layout, "localhost:5000/a:"+childTag)
+	if len(listed) != 2 {
+		t.Fatalf("referrer list = %#v, want both referrers from the first query", listed)
+	}
+	stores, _ := restoreTestLayout(t, layout, false)
+	assertReferrers(t, stores["localhost:6000/ns/a"], child, first.Digest, second.Digest)
+	if src.calls != 1 {
+		t.Fatalf("referrers queried %d times, want 1", src.calls)
+	}
+}
+
+func Test_backupRestore_sha512Subject(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	configRaw := []byte(`{}`)
+	configDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageConfig,
+		Digest:    digest.SHA512.FromBytes(configRaw),
+		Size:      int64(len(configRaw)),
+	}
+	if err := repo.Push(ctx, configDesc, bytes.NewReader(configRaw)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    configDesc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.SHA512.FromBytes(raw),
+		Size:      int64(len(raw)),
+	}
+	if err := repo.Push(ctx, manifest, bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Tag(ctx, manifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	signature := packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+
+	listTag, err := referrersTag(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := digest.Parse("sha512:" + strings.TrimPrefix(listTag, "sha512-")); err == nil {
+		t.Fatal("sha512 referrers tag parsed as a complete digest")
+	}
+	if !containsString(layoutRefNames(t, layout), "localhost:5000/a:"+listTag) {
+		t.Fatal("missing referrer list for the sha512 subject")
+	}
+	stores, _ := restoreTestLayout(t, layout, false)
+	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, signature.Digest)
+	if _, err := stores["localhost:6000/ns/a"].Resolve(ctx, listTag); err == nil {
+		t.Fatal("referrer list was pushed as a tag")
+	}
+}
+
 func Test_backup_skipsReferrerTagsWhenListing(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.New()
@@ -558,6 +639,27 @@ func (s *lateReferrer) Predecessors(ctx context.Context, node ocispec.Descriptor
 		return withoutDigests(refs, []ocispec.Descriptor{s.extra}), nil
 	}
 	return refs, nil
+}
+
+// shrinkingReferrer drops drop from subject's referrers after the first lookup,
+// as if it had been deleted before the copy asked again.
+type shrinkingReferrer struct {
+	*memory.Store
+	subject digest.Digest
+	drop    ocispec.Descriptor
+	calls   int
+}
+
+func (s *shrinkingReferrer) Predecessors(ctx context.Context, node ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	refs, err := s.Store.Predecessors(ctx, node)
+	if err != nil || node.Digest != s.subject {
+		return refs, err
+	}
+	s.calls++
+	if s.calls == 1 {
+		return refs, nil
+	}
+	return withoutDigests(refs, []ocispec.Descriptor{s.drop}), nil
 }
 
 // listingStore lists tags, which memory.Store does not.

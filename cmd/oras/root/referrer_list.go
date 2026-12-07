@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sync"
 
 	"github.com/opencontainers/go-digest"
@@ -57,20 +58,13 @@ var (
 // referrers.
 type referrerListSet struct {
 	lists map[string]map[digest.Digest][]ocispec.Descriptor
+	named map[digest.Digest]struct{}
 }
 
 // namesReferrer reports whether any repository's list names dgst.
 func (s referrerListSet) namesReferrer(dgst digest.Digest) bool {
-	for _, bySubject := range s.lists {
-		for _, refs := range bySubject {
-			for _, ref := range refs {
-				if ref.Digest == dgst {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	_, ok := s.named[dgst]
+	return ok
 }
 
 // hasUnnamedReferrers reports whether the layout holds referrers of root that
@@ -139,6 +133,12 @@ func (s *referrerListSet) add(repository string, subject digest.Digest, refs []o
 		s.lists[repository] = bySubject
 	}
 	bySubject[subject] = refs
+	if s.named == nil {
+		s.named = make(map[digest.Digest]struct{})
+	}
+	for _, ref := range refs {
+		s.named[ref.Digest] = struct{}{}
+	}
 }
 
 // referrersTag returns the referrers tag schema tag for desc.
@@ -177,21 +177,34 @@ type referrerSeen struct {
 	byDigest map[digest.Digest][]ocispec.Descriptor
 }
 
-// find is a FindPredecessors callback. It lists referrers once per subject.
+// find is a FindPredecessors callback. It lists referrers once per subject and
+// returns that same slice on every later call, so the copy and the list cannot
+// diverge when the registry answer changes.
 func (s *referrerSeen) find(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	s.mu.Lock()
+	if refs, ok := s.byDigest[desc.Digest]; ok {
+		s.mu.Unlock()
+		return slices.Clone(refs), nil
+	}
+	s.mu.Unlock()
+
 	refs, err := registry.Referrers(ctx, src, desc, "")
 	if err != nil {
 		return nil, err
 	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.byDigest == nil {
 		s.byDigest = make(map[digest.Digest][]ocispec.Descriptor)
 	}
-	if _, ok := s.byDigest[desc.Digest]; !ok {
-		s.byDigest[desc.Digest] = cleanReferrers(refs)
+	// Another goroutine may have recorded this subject while we queried.
+	recorded, ok := s.byDigest[desc.Digest]
+	if !ok {
+		recorded = cleanReferrers(refs)
+		s.byDigest[desc.Digest] = recorded
 	}
-	return refs, nil
+	return slices.Clone(recorded), nil
 }
 
 func (s *referrerSeen) direct(dgst digest.Digest) []ocispec.Descriptor {
