@@ -166,6 +166,26 @@ func TestPrinter_Print(t *testing.T) {
 			},
 			want: "root\n├── hello\n├── foo\n│   └── bar\n│       └── 42\n└── world\n",
 		},
+		{
+			name: "multi-line values",
+			root: &Node{
+				Value: "root",
+				Nodes: []*Node{
+					{
+						Value: "foo: |-\n    bar\n    baz",
+					},
+					{
+						Value: "hello\nworld",
+						Nodes: []*Node{
+							{
+								Value: 42,
+							},
+						},
+					},
+				},
+			},
+			want: "root\n├── foo: |-\n│       bar\n│       baz\n└── hello\n    world\n    └── 42\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
