@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -435,18 +436,20 @@ func redirectServers(t *testing.T, useTLS bool) (registry *httptest.Server, regi
 
 func setSecretHeader(t *testing.T, opts *Remote) {
 	t.Helper()
-	opts.headerFlags = []string{characterizationHeader + ": secret"}
+	// The name is repeated: every value must reach the registry and none the
+	// redirect origin.
+	opts.headerFlags = []string{characterizationHeader + ": secret", characterizationHeader + ": secret-2"}
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// assertCrossOriginRedirect checks that the registry received the --header
+// assertCrossOriginRedirect checks that the registry received every --header
 // value and, when wantCert is set, the client certificate. The redirect origin
 // receives neither.
 func assertCrossOriginRedirect(t *testing.T, registryLog, redirectLog *requestLog, wantCert bool) {
 	t.Helper()
-	const wantHeader = "secret"
+	wantHeader := []string{"secret", "secret-2"}
 	var wantDER []byte
 	if wantCert {
 		wantDER = localhostClientCertificateDER(t)
@@ -456,7 +459,11 @@ func assertCrossOriginRedirect(t *testing.T, registryLog, redirectLog *requestLo
 		t.Fatal("no request reached the registry")
 	}
 	for _, r := range seen {
-		if got := strings.TrimSpace(r.header.Get(characterizationHeader)); got != wantHeader {
+		got := r.header.Values(characterizationHeader)
+		for i := range got {
+			got[i] = strings.TrimSpace(got[i])
+		}
+		if !slices.Equal(got, wantHeader) {
 			t.Errorf("registry %s = %q, want %q", characterizationHeader, got, wantHeader)
 		}
 		if wantCert && !bytes.Equal(r.clientCertificate, wantDER) {

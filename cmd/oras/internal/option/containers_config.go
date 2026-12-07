@@ -270,8 +270,10 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 // applyPrimaryTransportFlags merges CLI transport flags into the primary
 // registry transport. --ca-file sets CACert, which replaces the system roots,
 // and leaves the certs.d CAs in CACerts. --cert-file and --key-file replace
-// the certs.d client certificate. --insecure sets Insecure. HeaderFlags keeps
-// one value per name, so a repeated --header name keeps the last value.
+// the certs.d client certificate. --insecure sets Insecure. --header values go
+// to Transport.Header, so a repeated name sends every value, as the default
+// client does. A HeaderFlags entry with the same name, compared
+// case-insensitively, is removed so that the --header flag wins.
 func (remo *Remote) applyPrimaryTransportFlags(transport *properties.Transport) {
 	if remo.CACertFilePath != "" {
 		transport.CACert = remo.CACertFilePath
@@ -286,15 +288,14 @@ func (remo *Remote) applyPrimaryTransportFlags(transport *properties.Transport) 
 	if len(remo.headers) == 0 {
 		return
 	}
-	if transport.HeaderFlags == nil {
-		transport.HeaderFlags = make(map[string]string, len(remo.headers))
-	}
-	for name, values := range remo.headers {
-		if len(values) == 0 {
-			continue
+	for name := range remo.headers {
+		for key := range transport.HeaderFlags {
+			if strings.EqualFold(key, name) {
+				delete(transport.HeaderFlags, key)
+			}
 		}
-		transport.HeaderFlags[name] = values[len(values)-1]
 	}
+	transport.Header = remo.headers.Clone()
 }
 
 // headerNames returns the custom header names configured for this client.

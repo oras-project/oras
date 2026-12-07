@@ -488,7 +488,7 @@ func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug b
 	}
 	// Logging sits inside retry, matching ClientBuilder.wrapTransport, so each
 	// attempt is recorded. SensitiveHeaders are the --header names for this
-	// client; oras-go does not take them from properties.Transport.HeaderFlags.
+	// client; the default client does not take them from properties.Transport.
 	registryTransport := retry.NewTransport(debugTransport(baseTransport, debug, logger, sensitiveHeaders))
 	var fallbackTransport http.RoundTripper = registryTransport
 	if hasClientCertificate {
