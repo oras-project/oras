@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/sirupsen/logrus"
 	"oras.land/oras/internal/testutils"
 
 	"oras.land/oras/cmd/oras/internal/display/content"
@@ -462,20 +463,20 @@ func TestNewManifestFetchHandler(t *testing.T) {
 		{
 			name:             "json stdout",
 			format:           option.Format{Type: option.FormatTypeJSON.Name},
-			wantMetadataType: reflect.TypeOf(json.NewManifestFetchHandler(out)),
+			wantMetadataType: reflect.TypeOf(json.NewManifestFetchHandler(out, logrus.New())),
 			wantContentType:  reflect.TypeOf(content.NewDiscardHandler()),
 		},
 		{
 			name:             "template file",
 			format:           option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.digest}}"},
 			outputPath:       "manifest.json",
-			wantMetadataType: reflect.TypeOf(template.NewManifestFetchHandler(out, "{{.digest}}")),
+			wantMetadataType: reflect.TypeOf(template.NewManifestFetchHandler(out, "{{.digest}}", logrus.New())),
 			wantContentType:  reflect.TypeOf(content.NewManifestFetchHandler(out, false, "manifest.json")),
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			metadataHandler, contentHandler, err := NewManifestFetchHandler(out, tt.format, tt.outputDescriptor, false, tt.outputPath)
+			metadataHandler, contentHandler, err := NewManifestFetchHandler(out, logrus.New(), tt.format, tt.outputDescriptor, false, tt.outputPath)
 			if err != nil {
 				t.Fatalf("NewManifestFetchHandler() error = %v", err)
 			}
