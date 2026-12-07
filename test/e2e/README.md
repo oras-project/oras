@@ -327,6 +327,7 @@ variables (see `k8s/e2e-test-job.yaml`):
 - `ORAS_PATH` - Path to the `oras` binary under test
 - `GOCOVERDIR` - Per-Pod coverage directory; causes suite setup to rebuild ORAS with instrumentation instead of using `ORAS_PATH`
 - `ORAS_E2E_PLAIN_HTTP` - Set to "true" for plain HTTP communication
+- `ORAS_EXPERIMENTAL_CLIENT_BUILDER` - Set to "true" to run against the ClientBuilder client instead of the default client; `run-tests.sh` passes its own value of this variable to the Job (default: false), and the e2e-k8s workflow runs both
 - `ORAS_E2E_TIMEOUT` - Test timeout (default: 10m)
 
 The host variables, `ORAS_PATH`, and `ORAS_E2E_PLAIN_HTTP` are the keys read by

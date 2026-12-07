@@ -28,7 +28,14 @@ permissions:
 
 jobs:
   e2e-k8s:
+    # The default client keeps the job name "e2e-k8s". The ClientBuilder
+    # variant runs in parallel until the CLI transport is removed.
+    name: ${{ matrix.client-builder == 'true' && 'e2e-k8s (client builder)' || 'e2e-k8s' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        client-builder: ['false', 'true']
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +78,7 @@ jobs:
           ./run-tests.sh
         env:
           ORAS_PATH: /workspace/bin/linux/amd64/oras
+          ORAS_EXPERIMENTAL_CLIENT_BUILDER: ${{ matrix.client-builder }}
 
       - name: Collect E2E Coverage
         id: coverage
@@ -81,7 +89,7 @@ jobs:
         if: ${{ !cancelled() && steps.coverage.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-coverage
+          name: e2e-coverage-client-builder-${{ matrix.client-builder }}
           path: test/e2e/coverage.txt
           if-no-files-found: error
 
@@ -94,7 +102,7 @@ jobs:
           fail_ci_if_error: true
           files: test/e2e/coverage.txt
           disable_search: true
-          name: e2e
+          name: e2e-client-builder-${{ matrix.client-builder }}
 
       - name: Show Registry Logs on Failure
         if: failure()
