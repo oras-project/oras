@@ -33,6 +33,7 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	"github.com/sirupsen/logrus"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/graph"
 )
@@ -244,12 +245,15 @@ func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repos
 // skipReferrerListTags drops tags that use the referrers tag schema.
 // A registry without the Referrers API stores each list as such a tag. Backup
 // writes those lists itself, so copying the source tags would tag the same
-// name twice.
-func skipReferrerListTags(tags []string, roots []ocispec.Descriptor) ([]string, []ocispec.Descriptor) {
+// name twice. Only an image index tagged <algorithm>-<encoded digest> with a
+// known algorithm is a list; other tags such as build-<64 hex> are kept.
+func skipReferrerListTags(logger logrus.FieldLogger, tags []string, roots []ocispec.Descriptor) ([]string, []ocispec.Descriptor) {
 	keptTags := make([]string, 0, len(tags))
 	keptRoots := make([]ocispec.Descriptor, 0, len(roots))
 	for i, tag := range tags {
-		if _, _, ok := splitReferrersTag(tag); ok {
+		algorithm, _, ok := splitReferrersTag(tag)
+		if ok && roots[i].MediaType == ocispec.MediaTypeImageIndex && digest.Algorithm(algorithm).Available() {
+			logger.Debugf("skipping referrers tag %s", tag)
 			continue
 		}
 		keptTags = append(keptTags, tag)

@@ -34,6 +34,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 )
@@ -432,6 +433,33 @@ func Test_backup_skipsReferrerTagsWhenListing(t *testing.T) {
 	if pulled := countCalls(without.recorder, "OnArtifactPulled"); pulled != 2 {
 		t.Fatalf("backed up %d tag(s) without --include-referrers, want 2", pulled)
 	}
+	if !logContains(withReferrers.hook, "skipping referrers tag "+listTag) {
+		t.Fatalf("logs = %v, want a debug line for the skipped referrers tag", withReferrers.hook.AllEntries())
+	}
+}
+
+func Test_backup_keepsBuildTagWhenListingReferrers(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	manifest := packTestManifest(t, repo, "application/example", nil)
+	if err := repo.Tag(ctx, manifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	buildTag := "build-" + digest.FromString("build").Encoded()
+	if err := repo.Tag(ctx, manifest, buildTag); err != nil {
+		t.Fatal(err)
+	}
+	src := listingStore{Store: repo, tags: []string{"v1", buildTag}}
+	got := backupListedTags(t, true, src)
+	if pulled := countCalls(got.recorder, "OnArtifactPulled"); pulled != 2 {
+		t.Fatalf("backed up %d tag(s), want v1 and %s", pulled, buildTag)
+	}
+	if !containsString(layoutRefNames(t, got.layout), "localhost:5000/a:"+buildTag) {
+		t.Fatal("build tag was not backed up")
+	}
+	if logContains(got.hook, buildTag) {
+		t.Fatalf("logs = %v, want no skip line for %s", got.hook.AllEntries(), buildTag)
+	}
 }
 
 func Test_restore_keepsIndexTagThatOnlyLooksLikeAReferrerList(t *testing.T) {
@@ -675,6 +703,7 @@ func (s listingStore) Tags(_ context.Context, _ string, fn func([]string) error)
 type listedBackup struct {
 	layout   string
 	recorder *displaytest.CallRecorder
+	hook     *logrustest.Hook
 }
 
 func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget) listedBackup {
@@ -685,7 +714,8 @@ func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget)
 		t.Fatal(err)
 	}
 	recorder := &displaytest.CallRecorder{}
-	logger, _ := logrustest.NewNullLogger()
+	logger, hook := logrustest.NewNullLogger()
+	logger.SetLevel(logrus.DebugLevel)
 	err = doBackup(context.Background(), &backupOptions{
 		output:           layout,
 		outputFormat:     outputFormatDir,
@@ -700,7 +730,16 @@ func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listedBackup{layout: layout, recorder: recorder}
+	return listedBackup{layout: layout, recorder: recorder, hook: hook}
+}
+
+func logContains(hook *logrustest.Hook, text string) bool {
+	for _, entry := range hook.AllEntries() {
+		if strings.Contains(entry.Message, text) {
+			return true
+		}
+	}
+	return false
 }
 
 func countCalls(recorder *displaytest.CallRecorder, name string) int {

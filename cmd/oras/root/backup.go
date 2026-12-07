@@ -376,7 +376,7 @@ func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.Fi
 	// Listing every tag also returns referrers tags on a registry without the
 	// Referrers API. Those lists are written by the copy, so they are not tags.
 	if opts.includeReferrers && len(source.tags) == 0 {
-		tags, roots = skipReferrerListTags(tags, roots)
+		tags, roots = skipReferrerListTags(logger, tags, roots)
 	}
 	skipped := 0
 	if len(opts.Platforms.Platforms) > 0 {
