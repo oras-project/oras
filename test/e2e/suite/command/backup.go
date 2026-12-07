@@ -733,7 +733,7 @@ var _ = Describe("ORAS users:", func() {
 			ORAS("attach", "--artifact-type", "application/vnd.example.sig", refA, fmt.Sprintf("%s:%s", foobar.AttachFileName, foobar.AttachFileMedia)).
 				WithWorkDir(tempDir).Exec()
 			// copy the image with its referrer, so both repositories hold the same referrer
-			ORAS("cp", "-r", refA, refB).Exec()
+			ORAS("cp", Flags.IncludeReferrers, refA, refB).Exec()
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-shared-referrer")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).

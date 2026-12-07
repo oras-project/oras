@@ -159,7 +159,7 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB})
 	// the referrer count includes both levels
-	if want := map[string]int{"localhost:5000/a:v1": 2, "localhost:5000/b:v1": 0}; !reflect.DeepEqual(pulled, want) {
+	if want := map[string][]int{"localhost:5000/a:v1": {2}, "localhost:5000/b:v1": {0}}; !reflect.DeepEqual(pulled, want) {
 		t.Fatalf("backup referrer counts = %v, want %v", pulled, want)
 	}
 	sbomTag, err := referrersTag(sbom)
@@ -184,7 +184,7 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]int{"localhost:5000/a:v1": 2, "localhost:5000/b:v1": 0}; !reflect.DeepEqual(pushed, want) {
+	if want := map[string][]int{"localhost:5000/a:v1": {2}, "localhost:5000/b:v1": {0}}; !reflect.DeepEqual(pushed, want) {
 		t.Fatalf("restore referrer counts = %v, want %v", pushed, want)
 	}
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, sbom.Digest)
@@ -789,8 +789,8 @@ func backupTestRepositories(t *testing.T, includeReferrers bool, sources []backu
 }
 
 // backupTestRepositoriesWithCounts backs up repos and also returns the
-// referrer count reported for each backed up reference.
-func backupTestRepositoriesWithCounts(t *testing.T, includeReferrers bool, sources []backupSource, repos map[string]oras.GraphTarget) (string, map[string]int) {
+// referrer counts reported for each backed up reference.
+func backupTestRepositoriesWithCounts(t *testing.T, includeReferrers bool, sources []backupSource, repos map[string]oras.GraphTarget) (string, map[string][]int) {
 	t.Helper()
 	layout := t.TempDir()
 	dst, err := oci.New(layout)
@@ -805,7 +805,7 @@ func backupTestRepositoriesWithCounts(t *testing.T, includeReferrers bool, sourc
 	}
 	recorder := &displaytest.CallRecorder{}
 	logger, _ := logrustest.NewNullLogger()
-	metadataHandler := &countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string]int)}
+	metadataHandler := &countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}
 	err = doBackup(context.Background(), opts, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		src, ok := repos[repo]
 		if !ok {
@@ -819,27 +819,27 @@ func backupTestRepositoriesWithCounts(t *testing.T, includeReferrers bool, sourc
 	return layout, metadataHandler.counts
 }
 
-// countingBackupHandler records the referrer count reported for each pulled
-// reference.
+// countingBackupHandler records every referrer count reported for each pulled
+// reference, so that a reference reported more than once is detected.
 type countingBackupHandler struct {
 	displaytest.RecordingBackupMetadataHandler
-	counts map[string]int
+	counts map[string][]int
 }
 
 func (h *countingBackupHandler) OnArtifactPulled(ref string, referrerCount int) error {
-	h.counts[ref] = referrerCount
+	h.counts[ref] = append(h.counts[ref], referrerCount)
 	return h.RecordingBackupMetadataHandler.OnArtifactPulled(ref, referrerCount)
 }
 
-// countingRestoreHandler records the referrer count reported for each pushed
-// source reference.
+// countingRestoreHandler records every referrer count reported for each pushed
+// source reference, so that a reference reported more than once is detected.
 type countingRestoreHandler struct {
 	displaytest.RecordingRestoreMetadataHandler
-	counts map[string]int
+	counts map[string][]int
 }
 
 func (h *countingRestoreHandler) OnArtifactPushed(srcRef, dstRef string, referrerCount int) error {
-	h.counts[srcRef] = referrerCount
+	h.counts[srcRef] = append(h.counts[srcRef], referrerCount)
 	return h.RecordingRestoreMetadataHandler.OnArtifactPushed(srcRef, dstRef, referrerCount)
 }
 
@@ -865,8 +865,8 @@ func restoreTestLayoutResult(t *testing.T, layout, target string, exclude bool, 
 }
 
 // restoreTestLayoutWithCounts restores layout and also returns the referrer
-// count reported for each restored source reference.
-func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook, map[string]int, error) {
+// counts reported for each restored source reference.
+func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook, map[string][]int, error) {
 	t.Helper()
 	opts := &restoreOptions{input: layout, target: target, excludeReferrers: exclude}
 	if len(includes) > 0 {
@@ -879,7 +879,7 @@ func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bo
 	logger, hook := logrustest.NewNullLogger()
 	newTarget, stores := newRestoreTestTargets()
 	recorder := &displaytest.CallRecorder{}
-	metadataHandler := &countingRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}, counts: make(map[string]int)}
+	metadataHandler := &countingRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}
 	err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, metadataHandler)
 	return stores, hook, metadataHandler.counts, err
 }
