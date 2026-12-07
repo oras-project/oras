@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // Box-drawing symbols
@@ -51,7 +52,10 @@ func (p *Printer) Print(root *Node) error {
 
 // print prints a tree recursively.
 func (p *Printer) print(prefix string, n *Node) error {
-	if _, err := fmt.Fprintln(p.writer, n.Value); err != nil {
+	// indent the continuation lines of a multi-line value so that they stay
+	// within the tree structure
+	value := strings.ReplaceAll(fmt.Sprint(n.Value), "\n", "\n"+prefix)
+	if _, err := fmt.Fprintln(p.writer, value); err != nil {
 		return err
 	}
 	size := len(n.Nodes)
