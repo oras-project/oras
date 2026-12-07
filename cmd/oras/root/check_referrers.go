@@ -185,7 +185,7 @@ type referrerNode struct {
 // checkReferrers lists referrers and checks each confirmed one. seen is the
 // set of digests the artifact walk already verified; referrer nodes are added
 // to it. A listing error is recorded per node and the walk continues.
-func (s *checkSession) checkReferrers(ctx context.Context, c *checker, root ocispec.Descriptor, seen map[digest.Digest]bool) (count int, failures, warnings []checkFinding, err error) {
+func (s *checkSession) checkReferrers(ctx context.Context, w *graphWalk, root ocispec.Descriptor, seen map[digest.Digest]bool) (count int, failures, warnings []checkFinding, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, nil, nil, err
 	}
@@ -252,7 +252,7 @@ func (s *checkSession) checkReferrers(ctx context.Context, c *checker, root ocis
 			}
 			considered++
 			visited[ref.Digest] = true
-			finding, ok := confirmReferrer(ctx, s.src, c, ref, job.desc)
+			finding, ok := confirmReferrer(ctx, s.src, s.isLayout, ref, job.desc)
 			if !ok {
 				if ctx.Err() != nil {
 					return len(found), failures, nil, ctx.Err()
@@ -269,10 +269,9 @@ func (s *checkSession) checkReferrers(ctx context.Context, c *checker, root ocis
 	}
 
 	for _, ref := range found {
-		c.mu.Lock()
-		c.byOther[ref.Digest] = true
-		c.mu.Unlock()
-		_, refFailures, refWarnings, refSeen, walkErr := s.walk(ctx, c, ref)
+		w.markRequired(ref.Digest)
+		walked, walkErr := s.walk(ctx, w, ref)
+		refFailures, refWarnings, refSeen := walked.failures, walked.warnings, walked.seen
 		if walkErr != nil {
 			return len(found), append(failures, refFailures...), append(warnings, refWarnings...), walkErr
 		}
@@ -280,11 +279,11 @@ func (s *checkSession) checkReferrers(ctx context.Context, c *checker, root ocis
 		warnings = append(warnings, refWarnings...)
 		for d := range refSeen {
 			seen[d] = true
-			c.skipSubjects[d] = true
+			w.skipSubjects[d] = true
 		}
 		for _, f := range refFailures {
 			if f.desc.Digest != "" {
-				c.skipSubjects[f.desc.Digest] = true
+				w.skipSubjects[f.desc.Digest] = true
 			}
 		}
 	}
@@ -414,7 +413,7 @@ func dropPhantomReferrers(referrers, children []ocispec.Descriptor) []ocispec.De
 
 // confirmReferrer reads a listed referrer and reports whether its subject names
 // the manifest it was listed for. The list from a registry is not trusted.
-func confirmReferrer(ctx context.Context, fetcher content.Fetcher, c *checker, referrer, listedFor ocispec.Descriptor) (checkFinding, bool) {
+func confirmReferrer(ctx context.Context, fetcher content.Fetcher, local bool, referrer, listedFor ocispec.Descriptor) (checkFinding, bool) {
 	if referrer.Size > maxCheckManifestSize {
 		return checkFinding{
 			desc:  referrer,
@@ -424,7 +423,7 @@ func confirmReferrer(ctx context.Context, fetcher content.Fetcher, c *checker, r
 	}
 	body, err := content.FetchAll(ctx, fetcher, referrer)
 	if err != nil {
-		return checkFinding{desc: referrer, class: c.classify(err), err: err}, false
+		return checkFinding{desc: referrer, class: classify(err, local), err: err}, false
 	}
 	subject, err := manifestSubject(body)
 	if err != nil {
@@ -492,7 +491,8 @@ func checkedSubjects(root digest.Digest, seen map[digest.Digest]bool, groups ...
 }
 
 // mergeFindings appends extra to base, keeping the first finding for a digest.
-// A digest that fails is taken out of seen, so it is not also counted as verified.
+// A digest that fails is taken out of seen (which may be nil), so it is not
+// also counted as verified.
 func mergeFindings(seen map[digest.Digest]bool, base, extra []checkFinding) []checkFinding {
 	have := make(map[digest.Digest]bool, len(base))
 	for _, finding := range base {
@@ -507,26 +507,6 @@ func mergeFindings(seen map[digest.Digest]bool, base, extra []checkFinding) []ch
 			}
 			have[finding.desc.Digest] = true
 			delete(seen, finding.desc.Digest)
-		}
-		base = append(base, finding)
-	}
-	return base
-}
-
-// mergeWarnings appends warnings, keeping the first one for each digest.
-func mergeWarnings(base, extra []checkFinding) []checkFinding {
-	have := make(map[digest.Digest]bool, len(base))
-	for _, finding := range base {
-		if finding.desc.Digest != "" {
-			have[finding.desc.Digest] = true
-		}
-	}
-	for _, finding := range extra {
-		if finding.desc.Digest != "" {
-			if have[finding.desc.Digest] {
-				continue
-			}
-			have[finding.desc.Digest] = true
 		}
 		base = append(base, finding)
 	}

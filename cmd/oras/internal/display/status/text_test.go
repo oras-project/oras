@@ -18,6 +18,7 @@ package status
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/testutils"
@@ -684,5 +686,44 @@ func TestTextPushHandler_reportProgress(t *testing.T) {
 	}
 	if got := out.String(); got != "untitled line\n" {
 		t.Errorf("verbose output = %q, want the untitled line", got)
+	}
+}
+
+func TestTextCheckHandler(t *testing.T) {
+	ctx := context.Background()
+	var buf bytes.Buffer
+	printer := output.NewPrinter(&buf, &buf)
+	printer.Verbose = true
+	h := NewTextCheckHandler(printer)
+	src := memory.New()
+	if got, _, err := h.TrackSource(src); err != nil || got != content.ReadOnlyStorage(src) {
+		t.Fatalf("TrackSource() = %v, %v, want the source as is", got, err)
+	}
+
+	ok, bad, skipped := checkTestDesc([]byte("ok")), checkTestDesc([]byte("bad")), checkTestDesc([]byte("skipped"))
+	for _, step := range []func() error{
+		func() error { return h.PreCheck(ctx, ok) },
+		func() error { return h.PostCheck(ctx, ok, nil) },
+		// A node that is checked again, as a blob shared by two tags, is not
+		// printed again, and neither is a failure after a pass.
+		func() error { return h.PostCheck(ctx, ok, nil) },
+		func() error { return h.PostCheck(ctx, ok, errors.New("late")) },
+		func() error { return h.PostCheck(ctx, bad, errors.New("bad")) },
+		func() error { return h.OnCheckSkipped(ctx, skipped) },
+		func() error { return h.OnCheckSkipped(ctx, skipped) },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	want := []string{"Verified", "Failed", "Verified"}
+	if len(lines) != len(want) {
+		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want), buf.String())
+	}
+	for i, prompt := range want {
+		if !strings.HasPrefix(lines[i], prompt) {
+			t.Errorf("line %d = %q, want prefix %q", i, lines[i], prompt)
+		}
 	}
 }

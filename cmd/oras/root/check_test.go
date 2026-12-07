@@ -46,6 +46,7 @@ import (
 	metajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
+	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
@@ -208,7 +209,7 @@ func runWholeLayoutCheck(t *testing.T, layoutPath string) (string, error) {
 
 // textCheckOutput prints node status lines and the text summary to printer.
 func textCheckOutput(printer *output.Printer) checkOutput {
-	return checkOutput{status: printer.PrintStatus, handler: text.NewCheckHandler(printer)}
+	return checkOutput{status: status.NewTextCheckHandler(printer), handler: text.NewCheckHandler(printer)}
 }
 
 // runCheckTTY runs fn with a terminal attached and returns the summary and the
@@ -236,7 +237,7 @@ func runCheckTTY(t *testing.T, fn func(out checkOutput) error) (outText, screen 
 	printer := output.NewPrinter(&buf, &buf)
 	printer.Verbose = true
 	checkOut := textCheckOutput(printer)
-	checkOut.tty = device
+	checkOut.status = status.NewTTYCheckHandler(device)
 	err = fn(checkOut)
 	_ = device.Close()
 	wg.Wait()
@@ -1039,8 +1040,7 @@ func Test_checker_classify(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &checker{isLayout: tt.isLayout}
-			if got := c.classify(tt.err); got != tt.want {
+			if got := classify(tt.err, tt.isLayout); got != tt.want {
 				t.Errorf("classify(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
@@ -1203,22 +1203,6 @@ func Test_check_oversizedManifest(t *testing.T) {
 	b.tag(idx, "v1")
 	out, err := runLayoutCheck(t, b.dir, "v1", nil)
 	wantFailure(t, out, err, "Unable to check")
-}
-
-func Test_isForeignLayer(t *testing.T) {
-	for mediaType, want := range map[string]bool{
-		"application/vnd.oci.image.layer.nondistributable.v1.tar":      true,
-		"application/vnd.oci.image.layer.nondistributable.v1.tar+gzip": true,
-		"application/vnd.oci.image.layer.nondistributable.v1.tar+zstd": true,
-		"application/vnd.docker.image.rootfs.foreign.diff.tar.gzip":    true,
-		"application/vnd.oci.image.layer.v1.tar+gzip":                  false,
-		"application/vnd.test.nondistributable.thing":                  false,
-		"application/vnd.docker.image.rootfs.diff.tar.gzip":            false,
-	} {
-		if got := isForeignLayer(mediaType); got != want {
-			t.Errorf("isForeignLayer(%q) = %v, want %v", mediaType, got, want)
-		}
-	}
 }
 
 func Test_newCheckLayout_errors(t *testing.T) {
@@ -1656,7 +1640,7 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 
 		var out bytes.Buffer
 		checkOut := textCheckOutput(output.NewPrinter(&out, &out))
-		checkOut.tty = device
+		checkOut.status = status.NewTTYCheckHandler(device)
 		if err := doCheckWholeLayout(context.Background(), b.dir, 1, checkOut); err != nil {
 			t.Fatalf("unexpected error: %v\noutput:\n%s", err, out.String())
 		}
@@ -1745,6 +1729,33 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 		}
 		if !strings.Contains(out, "Corrupt: "+layer.Digest.String()+":") {
 			t.Errorf("want Corrupt line for tampered blob, got:\n%s", out)
+		}
+	})
+
+	t.Run("unusable index.json on a terminal still checks blobs", func(t *testing.T) {
+		for name, index := range map[string][]byte{"unparsable": []byte("{not json"), "missing": nil} {
+			t.Run(name, func(t *testing.T) {
+				b := newLayoutBuilder(t)
+				b.blob(testLayerType, []byte("layer data"))
+				path := filepath.Join(b.dir, ocispec.ImageIndexFile)
+				if index == nil {
+					if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, index, 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				out, _, err := runCheckTTY(t, func(checkOut checkOutput) error {
+					return doCheckWholeLayout(context.Background(), b.dir, 1, checkOut)
+				})
+				if err == nil || strings.Contains(err.Error(), "tracking has not started") {
+					t.Fatalf("error = %v, want a failed check\noutput:\n%s", err, out)
+				}
+				if !strings.Contains(out, "Invalid: index.json:") {
+					t.Errorf("want Invalid: index.json line, got:\n%s", out)
+				}
+			})
 		}
 	})
 
@@ -2153,16 +2164,10 @@ func Test_checkWholeLayout_verifiedSetSkipsRereadingLayers(t *testing.T) {
 	verifiedSet.Add(ocispec.Descriptor{Digest: layer.Digest, Size: layer.Size})
 
 	var out bytes.Buffer
-	c := &checker{
-		isLayout:  true,
-		out:       textCheckOutput(output.NewPrinter(&out, &out)),
-		bySubject: make(map[digest.Digest]bool),
-		byOther:   make(map[digest.Digest]bool),
-		foreign:   make(map[digest.Digest]bool),
-	}
+	lc := &layoutChecker{concurrency: 2, status: status.NewTextCheckHandler(output.NewPrinter(&out, &out))}
 
 	// Walking m1 (matching size) must not re-read the layer at all.
-	res1, err := c.walkLayoutManifests(context.Background(), counted, []ocispec.Descriptor{m1}, verifiedSet, 2)
+	res1, _, err := lc.walk(context.Background(), counted, []ocispec.Descriptor{m1}, verifiedSet)
 	if err != nil || len(res1.failures) != 0 {
 		t.Fatalf("m1 walk failed: err=%v, failures=%v", err, res1.failures)
 	}
@@ -2171,7 +2176,7 @@ func Test_checkWholeLayout_verifiedSetSkipsRereadingLayers(t *testing.T) {
 	}
 
 	// Walking m2 (wrong descriptor size) must read the layer and flag Corrupt.
-	res2, err := c.walkLayoutManifests(context.Background(), counted, []ocispec.Descriptor{m2}, verifiedSet, 2)
+	res2, _, err := lc.walk(context.Background(), counted, []ocispec.Descriptor{m2}, verifiedSet)
 	if err != nil {
 		t.Fatalf("m2 walk returned unexpected error: %v", err)
 	}

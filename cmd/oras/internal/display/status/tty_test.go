@@ -16,14 +16,20 @@ limitations under the License.
 package status
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/testutils"
@@ -499,5 +505,163 @@ func TestTTYCopyHandler_PostCopy_usesFetcherAndTracksStates(t *testing.T) {
 	}
 	if !reflect.DeepEqual(tracked.states, wantStates) {
 		t.Errorf("reported states = %v, want %v", tracked.states, wantStates)
+	}
+}
+
+func checkTestDesc(blob []byte) ocispec.Descriptor {
+	return ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(blob),
+		Size:      int64(len(blob)),
+	}
+}
+
+// newTestTTYHandler returns a handler tracking src, and a function that reads
+// what it drew once it is stopped.
+func newTestCheckTTYHandler(t *testing.T, src content.ReadOnlyStorage) (CheckHandler, content.ReadOnlyStorage, StopTrackSourceFunc) {
+	t.Helper()
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, reader) }()
+	t.Cleanup(func() {
+		_ = device.Close()
+		_ = reader.Close()
+	})
+	h := NewTTYCheckHandler(device)
+	tracked, stop, err := h.TrackSource(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, tracked, stop
+}
+
+func TestTTYCheckHandler_unstartedTrackingReturnsError(t *testing.T) {
+	ctx := context.Background()
+	h := NewTTYCheckHandler(nil)
+	desc := checkTestDesc([]byte("a"))
+	if err := h.PreCheck(ctx, desc); !errors.Is(err, errTrackingNotStarted) {
+		t.Errorf("PreCheck() error = %v, want %v", err, errTrackingNotStarted)
+	}
+	if err := h.PostCheck(ctx, desc, nil); !errors.Is(err, errTrackingNotStarted) {
+		t.Errorf("PostCheck() error = %v, want %v", err, errTrackingNotStarted)
+	}
+}
+
+func TestTTYCheckHandler_PreCheckAndPostCheck(t *testing.T) {
+	ctx := context.Background()
+	blob := []byte("hello")
+	desc := checkTestDesc(blob)
+	src := memory.New()
+	if err := src.Push(ctx, desc, bytes.NewReader(blob)); err != nil {
+		t.Fatal(err)
+	}
+	h, tracked, stop := newTestCheckTTYHandler(t, src)
+	tty := h.(*TTYCheckHandler)
+
+	// A read that is not part of a check is not tracked.
+	rc, err := tracked.Fetch(ctx, desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rc.Close()
+	if len(tty.rows) != 0 {
+		t.Fatalf("a read outside a check opened %d rows", len(tty.rows))
+	}
+
+	if err := h.PreCheck(ctx, desc); err != nil {
+		t.Fatal(err)
+	}
+	// A second PreCheck of an open node, and a second read of it, do not add
+	// a row or count its bytes twice.
+	if err := h.PreCheck(ctx, desc); err != nil {
+		t.Fatal(err)
+	}
+	if len(tty.rows) != 1 {
+		t.Fatalf("got %d rows, want 1", len(tty.rows))
+	}
+	for i := range 2 {
+		rc, err := tracked.Fetch(ctx, desc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(rc)
+		if err != nil || !bytes.Equal(got, blob) {
+			t.Fatalf("read %d = %q, %v", i, got, err)
+		}
+		_ = rc.Close()
+	}
+	if err := h.PostCheck(ctx, desc, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(tty.rows) != 0 {
+		t.Fatalf("got %d rows after PostCheck, want 0", len(tty.rows))
+	}
+
+	// Checking the node again, as a later tag does, starts another row. A
+	// failure is shown even though the node passed before.
+	if err := h.PreCheck(ctx, desc); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.PostCheck(ctx, desc, errors.New("bad")); err != nil {
+		t.Fatal(err)
+	}
+	// A node that was shown is not shown again when it is skipped.
+	if err := h.OnCheckSkipped(ctx, desc); err != nil {
+		t.Fatal(err)
+	}
+	if len(tty.rows) != 0 {
+		t.Fatalf("got %d rows, want 0", len(tty.rows))
+	}
+	if err := stop(); err != nil {
+		t.Errorf("stop() error = %v", err)
+	}
+	if err := stop(); err != nil {
+		t.Errorf("second stop() error = %v", err)
+	}
+	if err := h.PreCheck(ctx, desc); !errors.Is(err, errCheckStopped) {
+		t.Errorf("PreCheck() after stop error = %v, want %v", err, errCheckStopped)
+	}
+}
+
+func TestTTYCheckHandler_skipped(t *testing.T) {
+	ctx := context.Background()
+	h, _, stop := newTestCheckTTYHandler(t, memory.New())
+	tty := h.(*TTYCheckHandler)
+	desc := checkTestDesc([]byte("a"))
+	if err := h.OnCheckSkipped(ctx, desc); err != nil {
+		t.Fatal(err)
+	}
+	if !tty.shown[desc.Digest] || len(tty.rows) != 0 {
+		t.Errorf("shown = %v, rows = %d, want a finished row", tty.shown[desc.Digest], len(tty.rows))
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A walk that stops leaves rows open. Closing the progress manager while a row
+// is open waits forever, so stop has to fail and close them first.
+func TestTTYCheckHandler_StopTracking_closesOpenRows(t *testing.T) {
+	ctx := context.Background()
+	h, _, stop := newTestCheckTTYHandler(t, memory.New())
+	for _, name := range []string{"a", "b", "c"} {
+		if err := h.PreCheck(ctx, checkTestDesc([]byte(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- stop() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("stop() error = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("stop() did not return with rows still open")
+	}
+	if got := len(h.(*TTYCheckHandler).rows); got != 0 {
+		t.Errorf("got %d rows after stop, want 0", got)
 	}
 }
