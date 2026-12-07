@@ -693,14 +693,34 @@ var _ = Describe("ORAS users:", func() {
 				Exec()
 		})
 
-		It("should fail to back up several repositories with their referrers", func() {
+		It("should back up several repositories with their own referrers", func() {
+			repoA := backupTestRepo("multi-ref-a")
+			repoB := backupTestRepo("multi-ref-b")
+			src := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			refA := RegistryRef(ZOTHost, repoA, foobar.Tag)
+			refB := RegistryRef(ZOTHost, repoB, foobar.Tag)
+			ORAS("cp", src, refA).Exec()
+			ORAS("cp", src, refB).Exec()
+			tempDir := PrepareTempFiles()
+			ORAS("attach", "--artifact-type", "application/vnd.example.sig", refA, fmt.Sprintf("%s:%s", foobar.AttachFileName, foobar.AttachFileMedia)).
+				WithWorkDir(tempDir).Exec()
+
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-referrers")
-			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)).
-				ExpectFailure().
-				MatchErrKeyWords("Error:", "--include-referrers is not yet supported when backing up multiple repositories", "Back up each repository to a separate output").
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
+				MatchKeyWords("Successfully backed up 2 tag(s)", refA+" with 1 referrer(s)", refB+" with 0 referrer(s)").
 				Exec()
-			_, err := os.Stat(outDir)
-			Expect(os.IsNotExist(err)).To(BeTrue(), "the output should not be created")
+
+			dstRepo := backupTestRepo("multi-ref-restore")
+			ORAS("restore", "--input", outDir, fmt.Sprintf("%s/%s", ZOTHost, dstRepo)).
+				MatchKeyWords("Successfully restored 2 tag(s)", refA+" to ", "with 1 referrer(s)", refB+" to ", "with 0 referrer(s)").
+				Exec()
+			restoredA := RegistryRef(ZOTHost, dstRepo+"/"+repoA, foobar.Tag)
+			restoredB := RegistryRef(ZOTHost, dstRepo+"/"+repoB, foobar.Tag)
+			discover := func(ref string) string {
+				return strings.TrimSpace(string(ORAS("discover", ref, "--format", "go-template={{len .referrers}}").Exec().Out.Contents()))
+			}
+			Expect(discover(restoredA)).To(Equal("1"))
+			Expect(discover(restoredB)).To(Equal("0"))
 		})
 
 		It("should fail to back up repositories from more than one registry", func() {

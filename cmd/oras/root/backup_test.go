@@ -1875,22 +1875,6 @@ func Test_doBackup_copyAndDisplayErrors(t *testing.T) {
 	})
 }
 
-func Test_backupCmd_referrersOfSeveralRepositories(t *testing.T) {
-	cmd := backupCmd()
-	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
-	output := filepath.Join(t.TempDir(), "backup")
-	cmd.SetArgs([]string{"--output", output, "--include-referrers", "localhost:5000/a:v1", "localhost:5000/b:v1"})
-	err := cmd.Execute()
-	if !errors.Is(err, errReferrersOfSeveralRepositories) {
-		t.Fatalf("Execute() error = %v, want %v", err, errReferrersOfSeveralRepositories)
-	}
-	// the arguments are rejected before the output is created
-	if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("output %q exists after the rejected backup (stat error = %v)", output, err)
-	}
-}
-
 func Test_backupCmd_referrersOfSeveralTagsOfOneRepository(t *testing.T) {
 	cmd := backupCmd()
 	cmd.SetOut(io.Discard)
@@ -1898,7 +1882,8 @@ func Test_backupCmd_referrersOfSeveralTagsOfOneRepository(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "backup")
 	// several tags of one repository are one repository; port 1 refuses the connection
 	cmd.SetArgs([]string{"--output", output, "--include-referrers", "--plain-http", "127.0.0.1:1/a:v1", "127.0.0.1:1/a:v2"})
-	if err := cmd.Execute(); errors.Is(err, errReferrersOfSeveralRepositories) {
+	err := cmd.Execute()
+	if err == nil || strings.Contains(err.Error(), "not yet supported") {
 		t.Fatalf("Execute() error = %v, want the tags of one repository accepted", err)
 	}
 }

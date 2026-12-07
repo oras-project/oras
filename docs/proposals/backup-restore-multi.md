@@ -49,20 +49,28 @@ Where each repository reference follows the format:
 - **All tags**: If no tags specified for a repository, all tags in that repository are backed up
 - **Selective tags**: Tags can be specified per repository using comma-separated list
 - **Deduplication**: Blobs are deduplicated across all repositories in the backup
-- **Referrers**: `--include-referrers` is not yet supported with more than one repository (see [Referrers of Several Repositories](#referrers-of-several-repositories))
+- **Referrers**: `--include-referrers` keeps each repository's referrers with that repository (see [Referrers of Several Repositories](#referrers-of-several-repositories))
 - **Registry-specific flags**: All registry-related flags (authentication, TLS, etc.) apply to the single target registry
 
 ### Referrers of Several Repositories
 
-In the backup layout, a referrer is linked only to the digest of its subject, not to a repository. When two backed-up repositories hold the same manifest, a referrer from one repository would be reported for both, and `oras restore` would push it into both (see [#2478](https://github.com/oras-project/oras/issues/2478)). Until each referrer records the repositories it came from, `oras backup` rejects `--include-referrers` when more than one repository is given. Several tags of one repository (`repo:v1,v2`) are still allowed.
+An OCI image layout links a referrer only to the digest of its subject, not to a repository. When two backed-up repositories hold the same manifest, that link cannot tell which repository each referrer came from, and `oras restore` would push it into both (see [#2478](https://github.com/oras-project/oras/issues/2478)).
+
+`oras backup --include-referrers` records each repository's referrer lists in the [OCI referrers tag schema](https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema): an image index of a subject's direct referrers, tagged `<registry>/<repository>:<algorithm>-<encoded digest>` in `index.json`. A list is written only when the subject has referrers. Referrers of referrers, and the manifests an image index lists, get their own lists. Two tags of one repository that point at the same manifest share one list. The reported referrer count is taken from these lists.
+
+`oras restore` treats those entries as referrer lists, not as tags. They are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags. For each tag, only the referrers reachable through that repository's lists are restored and counted. A subject with no list in a repository has no referrers there. `--exclude-referrers` ignores the lists.
+
+When the target registry supports the Referrers API, the referrers are pushed and the registry builds its own lists. Otherwise, ORAS maintains the `<algorithm>-<encoded digest>` tags in the target repository, as it does for any push of a referrer.
+
+A repository backed up without `--include-referrers` may already contain `<algorithm>-<encoded digest>` tags created by a client. Backup stores them like any other tag, and restore reads them as that repository's referrer lists.
+
+Backups made by earlier versions contain no referrer lists. Restoring one restores no referrers. When such a backup holds referrers of a tag, `oras restore` warns that they are skipped and recommends creating the backup again.
 
 ```console
-$ oras backup --output backup --include-referrers localhost:5000/alpine:3.19.0 localhost:5000/busybox:1.36.1
-Error: --include-referrers is not yet supported when backing up multiple repositories
-Back up each repository to a separate output
+$ oras backup --output backup --include-referrers localhost:5000/hello:v1 localhost:5000/other/app:1.0
+Pulled tag localhost:5000/hello:v1 with 1 referrer(s)
+Pulled tag localhost:5000/other/app:1.0 with 0 referrer(s)
 ```
-
-Back up each repository with its referrers to a separate output instead. Separate `oras backup` runs that write several repositories into the same output directory are not checked, and mix referrers in the same way, so give each repository its own output there too. Lifting this restriction later is not a breaking change.
 
 ### Examples
 

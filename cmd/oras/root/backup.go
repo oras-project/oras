@@ -94,7 +94,7 @@ func backupCmd() *cobra.Command {
 		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
---include-referrers backs up one repository at a time: it is rejected with more than one repository.
+--include-referrers backs up referrers of every repository. Each repository's referrers are recorded with the OCI referrers tag schema, so a referrer is restored only into the repository it came from.
 
 With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.`,
 		Example: `  # Back up a single artifact to a directory
@@ -146,10 +146,6 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 			if err != nil {
 				return err
 			}
-			if opts.includeReferrers && len(opts.sources) > 1 {
-				return referrersOfSeveralRepositoriesError()
-			}
-
 			// parse output format
 			if strings.EqualFold(filepath.Ext(opts.output), ".tar") {
 				opts.outputFormat = outputFormatTar
@@ -247,22 +243,6 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	return doBackup(ctx, opts, logger, newSource, dstOCI, dstRoot, startTime, statusHandler, metadataHandler)
 }
 
-// errReferrersOfSeveralRepositories rejects --include-referrers with more than
-// one repository. The OCI layout links a referrer only to its subject's
-// digest, not to a repository, so when two repositories hold the same
-// manifest, a referrer from one would be reported for and restored into the
-// other (#2478).
-var errReferrersOfSeveralRepositories = errors.New("--include-referrers is not yet supported when backing up multiple repositories")
-
-// referrersOfSeveralRepositoriesError returns errReferrersOfSeveralRepositories
-// with a recommendation.
-func referrersOfSeveralRepositoriesError() error {
-	return &oerrors.Error{
-		Err:            errReferrersOfSeveralRepositories,
-		Recommendation: "Back up each repository to a separate output",
-	}
-}
-
 // backupSet holds the resolved tags of a repository to back up.
 type backupSet struct {
 	repository string
@@ -323,9 +303,6 @@ func doBackup(
 	copyGraphOpts.OnCopySkipped = statusHandler.OnCopySkipped
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyGraphOpts,
-		FindPredecessors: func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-			return registry.Referrers(ctx, src, desc, "")
-		},
 	}
 
 	for i, tag := range tags {
@@ -336,10 +313,12 @@ func doBackup(
 		// reference passed to Tag into that annotation.
 		fullRef := repositories[i] + ":" + tag
 
-		referrerCount, err := func() (referrerCount int, retErr error) {
+		var referrerCount int
+		var seen *referrerSeen
+		if err := func() (retErr error) {
 			trackedDst, err := statusHandler.StartTracking(dstOCI)
 			if err != nil {
-				return 0, err
+				return err
 			}
 			defer func() {
 				stopErr := statusHandler.StopTracking()
@@ -349,12 +328,25 @@ func doBackup(
 			}()
 
 			if opts.includeReferrers {
-				return backupTagWithReferrers(ctx, srcRepo, trackedDst, fullRef, roots[i], extCopyGraphOpts)
+				// Record the referrers this copy finds. A later query could name
+				// a referrer pushed after the copy, which the backup would not hold.
+				seen = &referrerSeen{}
+				copyOpts := extCopyGraphOpts
+				copyOpts.FindPredecessors = seen.find
+				return recursiveCopy(ctx, srcRepo, trackedDst, fullRef, roots[i], copyOpts)
 			}
-			return 0, backupTag(ctx, srcRepo, trackedDst, fullRef, roots[i], copyGraphOpts)
-		}()
-		if err != nil {
+			return backupTag(ctx, srcRepo, trackedDst, fullRef, roots[i], copyGraphOpts)
+		}(); err != nil {
 			return fmt.Errorf("failed to back up tag %q from %q to %q: %w", tag, repositories[i], dstRoot, oerrors.UnwrapCopyError(err))
+		}
+		// Record lists after tracking stops so the list blobs are not reported
+		// as copied artifacts. The count comes from the referrers the copy found.
+		if seen != nil {
+			var err error
+			referrerCount, err = writeRecordedReferrerLists(ctx, dstOCI, repositories[i], roots[i], seen)
+			if err != nil {
+				return fmt.Errorf("failed to record referrers of tag %q from %q: %w", tag, repositories[i], err)
+			}
 		}
 		if err := untagLegacyRef(ctx, dstOCI, tag); err != nil {
 			return fmt.Errorf("failed to remove tag-only entry %q from %q: %w", tag, dstRoot, err)
@@ -380,6 +372,11 @@ func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.Fi
 	tags, roots, err := resolveTags(ctx, srcRepo, source.tags)
 	if err != nil {
 		return backupSet{}, err
+	}
+	// Listing every tag also returns referrers tags on a registry without the
+	// Referrers API. Those lists are written by the copy, so they are not tags.
+	if opts.includeReferrers && len(source.tags) == 0 {
+		tags, roots = skipReferrerListTags(logger, tags, roots)
 	}
 	skipped := 0
 	if len(opts.Platforms.Platforms) > 0 {
@@ -484,14 +481,6 @@ func backupTag(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Graph
 		return fmt.Errorf("failed to tag %q with %q: %w", root.Digest.String(), tag, err)
 	}
 	return nil
-}
-
-// backupTagWithReferrers copies the artifact identified by tag and its referrers from src to dst.
-func backupTagWithReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) (int, error) {
-	if err := recursiveCopy(ctx, src, dst, tag, root, extCopyGraphOpts); err != nil {
-		return 0, err
-	}
-	return countReferrers(ctx, dst, tag, root, extCopyGraphOpts)
 }
 
 // countReferrers counts the total number of referrers for the given artifact identified by tag, including the referrers
