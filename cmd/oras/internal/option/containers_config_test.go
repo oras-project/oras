@@ -686,10 +686,10 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 	if got, want := transport.Header["X-Test"], []string{"one", "two"}; !slices.Equal(got, want) {
 		t.Errorf("Header[X-Test] = %q, want %q", got, want)
 	}
-	if _, ok := transport.HeaderFlags["x-test"]; ok {
+	if _, ok := transport.HeaderFlags["x-test"]; ok { //nolint:staticcheck // SA1019: checks the deprecated field is cleared
 		t.Error("HeaderFlags contains x-test, want the entry replaced by the --header flag")
 	}
-	if got := transport.HeaderFlags["X-Other"]; got != "kept" {
+	if got := transport.HeaderFlags["X-Other"]; got != "kept" { //nolint:staticcheck // SA1019: checks the deprecated field is kept
 		t.Errorf("HeaderFlags[X-Other] = %q, want an unrelated entry kept", got)
 	}
 }
