@@ -668,7 +668,7 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 		CACerts:     []string{"certs.d/ca.crt"},
 		Cert:        "certs.d/client.cert",
 		Key:         "certs.d/client.key",
-		HeaderFlags: map[string]string{"x-test": "preset", "X-Other": "kept"},
+		HeaderFlags: map[string]string{"x-test": "preset", "X-Other": "kept"}, //nolint:staticcheck // SA1019: checks the deprecated field is cleared
 	}
 	opts.applyPrimaryTransportFlags(transport)
 	if transport.CACert != "ca.pem" {

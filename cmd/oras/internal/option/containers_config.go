@@ -289,9 +289,9 @@ func (remo *Remote) applyPrimaryTransportFlags(transport *properties.Transport) 
 		return
 	}
 	for name := range remo.headers {
-		for key := range transport.HeaderFlags {
+		for key := range transport.HeaderFlags { //nolint:staticcheck // SA1019: stale entries must be removed so the --header flag wins
 			if strings.EqualFold(key, name) {
-				delete(transport.HeaderFlags, key)
+				delete(transport.HeaderFlags, key) //nolint:staticcheck // SA1019: see above
 			}
 		}
 	}
