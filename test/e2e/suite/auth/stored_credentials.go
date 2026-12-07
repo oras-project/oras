@@ -117,7 +117,7 @@ var _ = Describe("Common registry user with stored credentials", func() {
 			config := writeRegistryConfig("other.e2e.test")
 			resolve(imageRef("docker.io"), config, dockerHubHost).
 				ExpectFailure().
-				MatchErrKeyWords("Error:").
+				MatchErrKeyWords("Error:", "basic credential not found").
 				Exec()
 		})
 	})
