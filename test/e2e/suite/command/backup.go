@@ -723,6 +723,74 @@ var _ = Describe("ORAS users:", func() {
 			Expect(discover(restoredB)).To(Equal("0"))
 		})
 
+		It("should restore a referrer shared by several repositories into each of them", func() {
+			repoA := backupTestRepo("multi-shared-ref-a")
+			repoB := backupTestRepo("multi-shared-ref-b")
+			refA := RegistryRef(ZOTHost, repoA, foobar.Tag)
+			refB := RegistryRef(ZOTHost, repoB, foobar.Tag)
+			ORAS("cp", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), refA).Exec()
+			tempDir := PrepareTempFiles()
+			ORAS("attach", "--artifact-type", "application/vnd.example.sig", refA, fmt.Sprintf("%s:%s", foobar.AttachFileName, foobar.AttachFileMedia)).
+				WithWorkDir(tempDir).Exec()
+			// copy the image with its referrer, so both repositories hold the same referrer
+			ORAS("cp", "-r", refA, refB).Exec()
+
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-shared-referrer")
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
+				MatchKeyWords(refA+" with 1 referrer(s)", refB+" with 1 referrer(s)").
+				Exec()
+
+			dstRepo := backupTestRepo("multi-shared-ref-restore")
+			ORAS("restore", "--input", outDir, fmt.Sprintf("%s/%s", ZOTHost, dstRepo)).
+				MatchKeyWords("Successfully restored 2 tag(s)").
+				Exec()
+			referrers := func(ref string) []string {
+				return strings.Fields(string(ORAS("discover", ref, "--format", "go-template={{range .referrers}}{{println .digest}}{{end}}").Exec().Out.Contents()))
+			}
+			wantReferrers := referrers(refA)
+			Expect(wantReferrers).To(HaveLen(1))
+			for _, repo := range []string{repoA, repoB} {
+				restored := dstRepo + "/" + repo
+				Expect(referrers(RegistryRef(ZOTHost, restored, foobar.Tag))).To(Equal(wantReferrers))
+				// the registry has the Referrers API, so the referrer lists are not pushed as tags
+				tags := ORAS("repo", "tags", fmt.Sprintf("%s/%s", ZOTHost, restored)).Exec().Out.Contents()
+				Expect(strings.Fields(string(tags))).To(Equal([]string{foobar.Tag}))
+			}
+		})
+
+		It("should keep a referrer of a referrer with its repository", func() {
+			repoA := backupTestRepo("multi-nested-ref-a")
+			repoB := backupTestRepo("multi-nested-ref-b")
+			src := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			refA := RegistryRef(ZOTHost, repoA, foobar.Tag)
+			refB := RegistryRef(ZOTHost, repoB, foobar.Tag)
+			ORAS("cp", src, refA).Exec()
+			ORAS("cp", src, refB).Exec()
+			// a signature on an SBOM of the image, in repository A only
+			tempDir := PrepareTempFiles()
+			sbomDigest := strings.TrimSpace(string(ORAS("attach", "--artifact-type", "application/vnd.example.sbom", refA, fmt.Sprintf("%s:%s", foobar.AttachFileName, foobar.AttachFileMedia), "--format", "go-template={{.digest}}").
+				WithWorkDir(tempDir).Exec().Out.Contents()))
+			ORAS("attach", "--artifact-type", "application/vnd.example.sig", RegistryRef(ZOTHost, repoA, sbomDigest), fmt.Sprintf("%s:%s", foobar.AttachFileName, foobar.AttachFileMedia)).
+				WithWorkDir(tempDir).Exec()
+
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-nested-referrers")
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
+				MatchKeyWords(refA+" with 2 referrer(s)", refB+" with 0 referrer(s)").
+				Exec()
+
+			dstRepo := backupTestRepo("multi-nested-ref-restore")
+			ORAS("restore", "--input", outDir, fmt.Sprintf("%s/%s", ZOTHost, dstRepo)).
+				MatchKeyWords("Successfully restored 2 tag(s)", "with 2 referrer(s)", "with 0 referrer(s)").
+				Exec()
+			discover := func(ref string) string {
+				return strings.TrimSpace(string(ORAS("discover", ref, "--format", "go-template={{len .referrers}}").Exec().Out.Contents()))
+			}
+			// both levels are restored into A only
+			Expect(discover(RegistryRef(ZOTHost, dstRepo+"/"+repoA, foobar.Tag))).To(Equal("1"))
+			Expect(discover(RegistryRef(ZOTHost, dstRepo+"/"+repoA, sbomDigest))).To(Equal("1"))
+			Expect(discover(RegistryRef(ZOTHost, dstRepo+"/"+repoB, foobar.Tag))).To(Equal("0"))
+		})
+
 		It("should fail to back up repositories from more than one registry", func() {
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-registry")
 			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,17 @@ func Test_backupRestore_sameReferrerInBothRepositories(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB})
 
+	// each repository gets its own list naming the shared referrer
+	listTag, err := referrersTag(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"localhost:5000/a", "localhost:5000/b"} {
+		listed := referrerListManifests(t, layout, repo+":"+listTag)
+		if len(listed) != 1 || listed[0].Digest != signature.Digest {
+			t.Fatalf("%s referrer list = %#v, want only the signature", repo, listed)
+		}
+	}
 	stores, _ := restoreTestLayout(t, layout, false)
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, signature.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/b"], manifest, signature.Digest)
@@ -142,10 +154,14 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 	sbom := packTestManifest(t, repoA, "application/spdx+json", &manifest)
 	signature := packTestManifest(t, repoA, "application/vnd.example.sig", &sbom)
 
-	layout := backupTestRepositories(t, true, []backupSource{
+	layout, pulled := backupTestRepositoriesWithCounts(t, true, []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB})
+	// the referrer count includes both levels
+	if want := map[string]int{"localhost:5000/a:v1": 2, "localhost:5000/b:v1": 0}; !reflect.DeepEqual(pulled, want) {
+		t.Fatalf("backup referrer counts = %v, want %v", pulled, want)
+	}
 	sbomTag, err := referrersTag(sbom)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +180,13 @@ func Test_backupRestore_referrerOfReferrer(t *testing.T) {
 	if len(listed) != 1 || listed[0].Digest != sbom.Digest {
 		t.Fatalf("manifest referrer list = %#v, want only the SBOM", listed)
 	}
-	stores, _ := restoreTestLayout(t, layout, false)
+	stores, _, pushed, err := restoreTestLayoutWithCounts(t, layout, "localhost:6000/ns", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"localhost:5000/a:v1": 2, "localhost:5000/b:v1": 0}; !reflect.DeepEqual(pushed, want) {
+		t.Fatalf("restore referrer counts = %v, want %v", pushed, want)
+	}
 	assertReferrers(t, stores["localhost:6000/ns/a"], manifest, sbom.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/a"], sbom, signature.Digest)
 	assertReferrers(t, stores["localhost:6000/ns/b"], manifest)
@@ -261,7 +283,7 @@ func Test_restore_referrerListsAreNotTags(t *testing.T) {
 	manifest := packTestManifest(t, base, "application/example", nil)
 	repo := memory.New()
 	copyTestDescriptor(t, base, repo, manifest, "v1")
-	packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
+	signature := packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
 	layout := backupTestRepositories(t, true, []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
@@ -285,6 +307,14 @@ func Test_restore_referrerListsAreNotTags(t *testing.T) {
 	_, err = restoreTestLayoutErr(t, layout, "localhost:6000/ns", false, []string{"localhost:5000/a:" + listTag})
 	if err == nil || !strings.Contains(err.Error(), "match nothing") {
 		t.Fatalf("include of a referrer list: error = %v, want a pattern that matches nothing", err)
+	}
+
+	// the referrers are restored, but the list is not pushed as a tag
+	stores, _ := restoreTestLayout(t, layout, false)
+	restored := stores["localhost:6000/ns/a"]
+	assertReferrers(t, restored, manifest, signature.Digest)
+	if _, err := restored.Resolve(context.Background(), listTag); err == nil {
+		t.Fatal("referrer list was pushed as a tag")
 	}
 }
 
@@ -754,6 +784,14 @@ func countCalls(recorder *displaytest.CallRecorder, name string) int {
 
 func backupTestRepositories(t *testing.T, includeReferrers bool, sources []backupSource, repos map[string]oras.GraphTarget) string {
 	t.Helper()
+	layout, _ := backupTestRepositoriesWithCounts(t, includeReferrers, sources, repos)
+	return layout
+}
+
+// backupTestRepositoriesWithCounts backs up repos and also returns the
+// referrer count reported for each backed up reference.
+func backupTestRepositoriesWithCounts(t *testing.T, includeReferrers bool, sources []backupSource, repos map[string]oras.GraphTarget) (string, map[string]int) {
+	t.Helper()
 	layout := t.TempDir()
 	dst, err := oci.New(layout)
 	if err != nil {
@@ -767,17 +805,42 @@ func backupTestRepositories(t *testing.T, includeReferrers bool, sources []backu
 	}
 	recorder := &displaytest.CallRecorder{}
 	logger, _ := logrustest.NewNullLogger()
+	metadataHandler := &countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string]int)}
 	err = doBackup(context.Background(), opts, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		src, ok := repos[repo]
 		if !ok {
 			t.Fatalf("unexpected repository %s", repo)
 		}
 		return src, nil
-	}, dst, layout, time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, &displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	}, dst, layout, time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, metadataHandler)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return layout
+	return layout, metadataHandler.counts
+}
+
+// countingBackupHandler records the referrer count reported for each pulled
+// reference.
+type countingBackupHandler struct {
+	displaytest.RecordingBackupMetadataHandler
+	counts map[string]int
+}
+
+func (h *countingBackupHandler) OnArtifactPulled(ref string, referrerCount int) error {
+	h.counts[ref] = referrerCount
+	return h.RecordingBackupMetadataHandler.OnArtifactPulled(ref, referrerCount)
+}
+
+// countingRestoreHandler records the referrer count reported for each pushed
+// source reference.
+type countingRestoreHandler struct {
+	displaytest.RecordingRestoreMetadataHandler
+	counts map[string]int
+}
+
+func (h *countingRestoreHandler) OnArtifactPushed(srcRef, dstRef string, referrerCount int) error {
+	h.counts[srcRef] = referrerCount
+	return h.RecordingRestoreMetadataHandler.OnArtifactPushed(srcRef, dstRef, referrerCount)
 }
 
 func restoreTestLayout(t *testing.T, layout string, exclude bool) (map[string]*memory.Store, *logrustest.Hook) {
@@ -797,19 +860,28 @@ func restoreTestLayoutErr(t *testing.T, layout, target string, exclude bool, inc
 
 func restoreTestLayoutResult(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook, error) {
 	t.Helper()
+	stores, hook, _, err := restoreTestLayoutWithCounts(t, layout, target, exclude, includes)
+	return stores, hook, err
+}
+
+// restoreTestLayoutWithCounts restores layout and also returns the referrer
+// count reported for each restored source reference.
+func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook, map[string]int, error) {
+	t.Helper()
 	opts := &restoreOptions{input: layout, target: target, excludeReferrers: exclude}
 	if len(includes) > 0 {
 		patterns, err := parseIncludePatterns(includes)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		opts.includePatterns = patterns
 	}
 	logger, hook := logrustest.NewNullLogger()
 	newTarget, stores := newRestoreTestTargets()
 	recorder := &displaytest.CallRecorder{}
-	err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
-	return stores, hook, err
+	metadataHandler := &countingRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}, counts: make(map[string]int)}
+	err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, metadataHandler)
+	return stores, hook, metadataHandler.counts, err
 }
 
 func packTestManifest(t *testing.T, store oras.Target, artifactType string, subject *ocispec.Descriptor) ocispec.Descriptor {
