@@ -87,6 +87,12 @@ func NewTarget(t oras.GraphTarget, prompts map[progress.State]string, tty *os.Fi
 	if err != nil {
 		return nil, err
 	}
+	return NewTargetWithManager(t, manager), nil
+}
+
+// NewTargetWithManager creates a new tracked Target that reports to manager.
+// Closing the target closes the manager.
+func NewTargetWithManager(t oras.GraphTarget, manager progress.Manager) GraphTarget {
 	gt := &graphTarget{
 		GraphTarget: t,
 		manager:     manager,
@@ -105,26 +111,26 @@ func NewTarget(t oras.GraphTarget, prompts map[progress.State]string, tty *os.Fi
 		if canMount {
 			rmgt := &referenceMounterGraphTarget{referenceGraphTarget: rgt, Mounter: mounter}
 			if up != nil {
-				return &referenceMounterUnsafePusherGraphTarget{referenceMounterGraphTarget: rmgt, unsafePusher: up}, nil
+				return &referenceMounterUnsafePusherGraphTarget{referenceMounterGraphTarget: rmgt, unsafePusher: up}
 			}
-			return rmgt, nil
+			return rmgt
 		}
 		if up != nil {
-			return &referenceUnsafePusherGraphTarget{referenceGraphTarget: rgt, unsafePusher: up}, nil
+			return &referenceUnsafePusherGraphTarget{referenceGraphTarget: rgt, unsafePusher: up}
 		}
-		return rgt, nil
+		return rgt
 	}
 	if canMount {
 		mgt := &mounterGraphTarget{graphTarget: gt, Mounter: mounter}
 		if up != nil {
-			return &mounterUnsafePusherGraphTarget{mounterGraphTarget: mgt, unsafePusher: up}, nil
+			return &mounterUnsafePusherGraphTarget{mounterGraphTarget: mgt, unsafePusher: up}
 		}
-		return mgt, nil
+		return mgt
 	}
 	if up != nil {
-		return &unsafePusherGraphTarget{graphTarget: gt, unsafePusher: up}, nil
+		return &unsafePusherGraphTarget{graphTarget: gt, unsafePusher: up}
 	}
-	return gt, nil
+	return gt
 }
 
 // Push pushes the content to the base oras.GraphTarget with tracking.

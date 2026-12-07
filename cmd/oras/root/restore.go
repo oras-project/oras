@@ -27,10 +27,8 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
-	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
-	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -78,42 +76,42 @@ All artifacts in the backup are restored unless --include is used. Each --includ
 [<registry>/]<repository>[:<tag>] selects the artifacts whose source reference matches it, where '*' matches
 any sequence of characters within the repository or the tag.
 
-Example - Restore all tagged artifacts from a tar archive:
+Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.`,
+		Example: `  # Restore all tagged artifacts from a tar archive
   oras restore --input hello.tar localhost:5000
 
-Example - Restore all tagged artifacts from a directory under a namespace:
+  # Restore all tagged artifacts from a directory under a namespace
   oras restore --input hello localhost:5000/backup
 
-Example - Perform a dry run without actually uploading artifacts:
+  # Perform a dry run without actually uploading artifacts
   oras restore --input hello --dry-run localhost:5000
 
-Example - Restore only some repositories and tags:
+  # Restore only some repositories and tags
   oras restore --input hello --include library/alpine --include library/busybox:1.36.1 localhost:5000
 
-Example - Restore every repository from one source registry:
+  # Restore every repository from one source registry
   oras restore --input hello --include "registry.lan:5000/*" localhost:5000
 
-Example - Keep the source registry in the target repository path, e.g. restore localhost:5001/app to localhost:5000/localhost_5001/app:
+  # Keep the source registry in the target repository path, e.g. restore localhost:5001/app to localhost:5000/localhost_5001/app
   oras restore --input hello --preserve-source-registry localhost:5000
 
-Example - Exclude referrers when restoring artifacts:
+  # Exclude referrers when restoring artifacts
   oras restore --input hello --exclude-referrers localhost:5000
 
-Example - Use Referrers API for discovering referrers:
+  # Use Referrers API for discovering referrers
   oras restore --input hello --distribution-spec v1.1-referrers-api localhost:5000
 
-Example - Use Referrers Tag Schema for discovering referrers:
+  # Use Referrers Tag Schema for discovering referrers
   oras restore --input hello --distribution-spec v1.1-referrers-tag localhost:5000
 
-Example - Restore to an insecure registry:
+  # Restore to an insecure registry
   oras restore --input hello --insecure localhost:5000
 
-Example - Restore to a plain HTTP registry (no TLS):
+  # Restore to a plain HTTP registry (no TLS)
   oras restore --input hello --plain-http localhost:5000
 
-Example - Set custom concurrency level:
-  oras restore --input hello --concurrency 6 localhost:5000
-`,
+  # Set custom concurrency level
+  oras restore --input hello --concurrency 6 localhost:5000`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the targets to restore to"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := option.Parse(cmd, &opts); err != nil {
@@ -214,8 +212,8 @@ func doRestore(
 		return fmt.Errorf("input path %q must be a directory or a tar archive", opts.input)
 	}
 
-	// resolve tags to restore
-	srcRefs, tags, roots, err := resolveRestoreRefs(ctx, srcOCI)
+	// resolve tags to restore. Referrer lists are not tags.
+	srcRefs, tags, roots, lists, err := resolveRestoreRefs(ctx, srcOCI)
 	if err != nil {
 		return err
 	}
@@ -267,20 +265,17 @@ func doRestore(
 	copyOpts.OnCopySkipped = statusHandler.OnCopySkipped
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyOpts.CopyGraphOptions,
-		FindPredecessors: func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-			return registry.Referrers(ctx, src, desc, "")
-		},
 	}
 	targets := make(map[string]oras.GraphTarget)
 	for i, tag := range tags {
 		dstRef := dstRepos[i] + ":" + tag
-		var referrerCount int
-		if !opts.excludeReferrers {
-			// count referrers from source
-			referrerCount, err = countReferrers(ctx, srcOCI, tag, roots[i], extCopyGraphOpts)
-			if err != nil {
-				return fmt.Errorf("failed to count referrers for tag %q: %w", tag, err)
-			}
+		repository, err := repositoryFromBackupRef(srcRefs[i])
+		if err != nil {
+			return err
+		}
+		referrerCount, copyReferrers, err := restoreReferrerPlan(ctx, logger, opts, srcOCI, lists, repository, srcRefs[i], roots[i])
+		if err != nil {
+			return err
 		}
 		dstRepo, ok := targets[dstRepos[i]]
 		if !ok {
@@ -310,11 +305,16 @@ func doRestore(
 				}
 			}()
 
-			if opts.excludeReferrers {
+			if !copyReferrers {
 				_, err := oras.Copy(ctx, srcOCI, srcRefs[i], trackedDst, tag, copyOpts)
 				return err
 			}
-			return recursiveCopy(ctx, srcOCI, trackedDst, tag, roots[i], extCopyGraphOpts)
+			// Copy only the referrers named by this repository's lists. The
+			// shared layout also holds referrers of the same digest from other
+			// repositories.
+			tagOpts := extCopyGraphOpts
+			tagOpts.FindPredecessors = lists.findPredecessors(repository)
+			return recursiveCopy(ctx, srcOCI, trackedDst, tag, roots[i], tagOpts)
 		}(); err != nil {
 			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRepos[i], oerrors.UnwrapCopyError(err))
 		}
@@ -345,25 +345,50 @@ func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag stri
 	}
 }
 
+// restoreReferrerPlan decides how many referrers of root to restore for
+// repository, and whether to copy them. Referrer lists are ignored when
+// referrers are excluded. When this repository has no list for root and the
+// layout still holds referrers of root that no list names, those referrers
+// are skipped and a warning recommends creating the backup again.
+func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, opts *restoreOptions, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
+	if opts.excludeReferrers {
+		return 0, false, nil
+	}
+	count, err = lists.count(ctx, src, repository, root)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to count referrers for %q: %w", srcRef, err)
+	}
+	unnamed, err := lists.hasUnnamedReferrers(ctx, src, repository, root)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to count referrers for %q: %w", srcRef, err)
+	}
+	if unnamed {
+		logger.Warnf("skipping referrers of %s: %s", srcRef, skippedReferrersWarning)
+	}
+	if count > 0 {
+		return count, true, nil
+	}
+	return 0, false, nil
+}
+
 // resolveRestoreRefs resolves the artifacts to restore from the backup in src.
 // For each artifact it returns the reference stored in the backup, the tag to
-// restore it as, and its descriptor.
+// restore it as, and its descriptor. Referrer lists are returned separately
+// and are not tags.
 //
 // Backups store the full reference (<registry>/<repository>:<tag>) in
 // org.opencontainers.image.ref.name. Backups created by earlier versions store
 // only the tag.
-func resolveRestoreRefs(ctx context.Context, src oras.ReadOnlyTarget) (srcRefs, tags []string, roots []ocispec.Descriptor, err error) {
+func resolveRestoreRefs(ctx context.Context, src oras.ReadOnlyGraphTarget) (srcRefs, tags []string, roots []ocispec.Descriptor, lists referrerListSet, err error) {
 	srcRefs, roots, err = resolveTags(ctx, src, nil)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, referrerListSet{}, err
 	}
-	tags = make([]string, len(srcRefs))
-	for i, ref := range srcRefs {
-		if tags[i], err = tagFromRefName(ref); err != nil {
-			return nil, nil, nil, err
-		}
+	srcRefs, tags, roots, lists, err = partitionReferrerLists(ctx, src, srcRefs, roots)
+	if err != nil {
+		return nil, nil, nil, referrerListSet{}, err
 	}
-	return srcRefs, tags, roots, nil
+	return srcRefs, tags, roots, lists, nil
 }
 
 // restoreTargets returns the repository to restore each stored reference to.

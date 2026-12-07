@@ -60,35 +60,33 @@ func pushCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push [flags] <name>[@digest] <file>",
 		Short: "Push a blob to a registry or an OCI image layout",
-		Long: `Push a blob to a registry or an OCI image layout
-
-Example - Push blob 'hi.txt' to a registry:
+		Long:  `Push a blob to a registry or an OCI image layout`,
+		Example: `  # Push blob 'hi.txt' to a registry
   oras blob push localhost:5000/hello hi.txt
 
-Example - Push blob 'hi.txt' with the specific digest:
+  # Push blob 'hi.txt' with the specific digest
   oras blob push localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5 hi.txt
 
-Example - Push blob from stdin with blob size and digest:
+  # Push blob from stdin with blob size and digest
   oras blob push --size 12 localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5 -
 
-Example - Push blob from stdin without knowing its size or digest (computed while uploading):
+  # Push blob from stdin without knowing its size or digest (computed while uploading)
   tar -cz dir | oras blob push localhost:5000/hello -
 
-Example - Push blob 'hi.txt' and output the descriptor:
+  # Push blob 'hi.txt' and output the descriptor
   oras blob push --descriptor localhost:5000/hello hi.txt
 
-Example - Push blob 'hi.txt' with the specific returned media type in the descriptor:
+  # Push blob 'hi.txt' with the specific returned media type in the descriptor
   oras blob push --media-type application/vnd.oci.image.config.v1+json --descriptor localhost:5000/hello hi.txt
 
-Example - Push blob 'hi.txt' and output the prettified descriptor:
+  # Push blob 'hi.txt' and output the prettified descriptor
   oras blob push --descriptor --pretty localhost:5000/hello hi.txt
 
-Example - Push blob without TLS:
+  # Push blob without TLS
   oras blob push --insecure localhost:5000/hello hi.txt
 
-Example - Push blob 'hi.txt' into an OCI image layout folder 'layout-dir':
-  oras blob push --oci-layout layout-dir hi.txt
-`,
+  # Push blob 'hi.txt' into an OCI image layout folder 'layout-dir'
+  oras blob push --oci-layout layout-dir hi.txt`,
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the destination to push to and the file to read blob content from"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]

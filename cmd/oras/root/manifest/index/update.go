@@ -54,35 +54,33 @@ func updateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update <index>{:<tag>|@<digest>} [{--add|--merge|--remove} <manifest>{<tag>|<digest>}] [...]",
 		Short: "[Experimental] Update and push an image index",
-		Long: `[Experimental] Update and push an image index. All manifests should be in the same repository
-
-Example - Remove a manifest and add two manifests from an index tagged 'v1'. The tag will point to the updated index:
+		Long:  `[Experimental] Update and push an image index. All manifests should be in the same repository`,
+		Example: `  # Remove a manifest and add two manifests from an index tagged 'v1'. The tag will point to the updated index
   oras manifest index update localhost:5000/hello:v1 --add linux-amd64 --add linux-arm64 --remove sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9
 
-Example - Create a new index by updating an existing index specified by its digest:
+  # Create a new index by updating an existing index specified by its digest
   oras manifest index update localhost:5000/hello@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-amd64 --remove sha256:fd6ed2f36b5465244d5dc86cb4e7df0ab8a9d24adc57825099f522fe009a22bb
 
-Example - Merge manifests from the index 'v2-windows' to the index 'v2':
+  # Merge manifests from the index 'v2-windows' to the index 'v2'
   oras manifest index update localhost:5000/hello:v2 --merge v2-windows
 
-Example - Update an index and tag the updated index as 'v2.1.0' and 'v2':
+  # Update an index and tag the updated index as 'v2.1.0' and 'v2'
   oras manifest index update localhost:5000/hello@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-amd64 --tag "v2.1.0" --tag "v2"
 
-Example - Update an index and push to an OCI image layout folder 'layout-dir' and tag with 'v2':
+  # Update an index and push to an OCI image layout folder 'layout-dir' and tag with 'v2'
   oras manifest index update layout-dir@99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-arm64 --tag "v2" --oci-layout
 
-Example - Update an index and save it locally to index.json, auto push will be disabled:
+  # Update an index and save it locally to index.json, auto push will be disabled
   oras manifest index update localhost:5000/hello:v2 --add v2-linux-amd64 --output index.json
 
-Example - Update an index and output the index to stdout, auto push will be disabled:
+  # Update an index and output the index to stdout, auto push will be disabled
   oras manifest index update localhost:5000/hello:v2 --remove sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --output - --pretty
 
-Example - Update an index to use a different artifact type:
+  # Update an index to use a different artifact type
   oras manifest index update localhost:5000/hello:v1 --artifact-type="application/vnd.example+type"
 
-Example - Update an index to remove any existing artifact type:
-  oras manifest index update localhost:5000/hello:v1 --artifact-type=""
-  `,
+  # Update an index to remove any existing artifact type
+  oras manifest index update localhost:5000/hello:v1 --artifact-type=""`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target index to update"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "tag", "output"); err != nil {

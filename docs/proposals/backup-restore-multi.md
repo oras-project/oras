@@ -49,8 +49,28 @@ Where each repository reference follows the format:
 - **All tags**: If no tags specified for a repository, all tags in that repository are backed up
 - **Selective tags**: Tags can be specified per repository using comma-separated list
 - **Deduplication**: Blobs are deduplicated across all repositories in the backup
-- **Referrers**: When `--include-referrers` is used, referrers for all specified artifacts are included
+- **Referrers**: `--include-referrers` keeps each repository's referrers with that repository (see [Referrers of Several Repositories](#referrers-of-several-repositories))
 - **Registry-specific flags**: All registry-related flags (authentication, TLS, etc.) apply to the single target registry
+
+### Referrers of Several Repositories
+
+An OCI image layout links a referrer only to the digest of its subject, not to a repository. When two backed-up repositories hold the same manifest, that link cannot tell which repository each referrer came from, and `oras restore` would push it into both (see [#2478](https://github.com/oras-project/oras/issues/2478)).
+
+`oras backup --include-referrers` records each repository's referrer lists in the [OCI referrers tag schema](https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema): an image index of a subject's direct referrers, tagged `<registry>/<repository>:<algorithm>-<encoded digest>` in `index.json`. A list is written only when the subject has referrers. Referrers of referrers, and the manifests an image index lists, get their own lists. Two tags of one repository that point at the same manifest share one list. The reported referrer count is taken from these lists.
+
+`oras restore` treats those entries as referrer lists, not as tags. They are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags. For each tag, only the referrers reachable through that repository's lists are restored and counted. A subject with no list in a repository has no referrers there. `--exclude-referrers` ignores the lists.
+
+When the target registry supports the Referrers API, the referrers are pushed and the registry builds its own lists. Otherwise, ORAS maintains the `<algorithm>-<encoded digest>` tags in the target repository, as it does for any push of a referrer.
+
+A repository backed up without `--include-referrers` may already contain `<algorithm>-<encoded digest>` tags created by a client. Backup stores them like any other tag, and restore reads them as that repository's referrer lists.
+
+Backups made by earlier versions contain no referrer lists. Restoring one restores no referrers. When such a backup holds referrers of a tag, `oras restore` warns that they are skipped and recommends creating the backup again.
+
+```console
+$ oras backup --output backup --include-referrers localhost:5000/hello:v1 localhost:5000/other/app:1.0
+Pulled tag localhost:5000/hello:v1 with 1 referrer(s)
+Pulled tag localhost:5000/other/app:1.0 with 0 referrer(s)
+```
 
 ### Examples
 
@@ -60,7 +80,6 @@ Backup multiple utility images from Docker Hub:
 
 ```bash
 oras backup --output base-images.tar \
-  --include-referrers \
   docker.io/library/busybox:1.36.1 \
   docker.io/library/alpine:3.19.0 \
   docker.io/library/nginx:1.25-alpine
@@ -105,7 +124,6 @@ Backup specific version tags from different base images:
 
 ```bash
 oras backup --output versioned-bases.tar \
-  --include-referrers \
   docker.io/library/alpine:3.18.0,3.19.0 \
   docker.io/library/busybox:1.35.0,1.36.1 \
   docker.io/library/redis:7.2-alpine
@@ -672,7 +690,6 @@ Migrate specific repositories between registries:
 ```bash
 # Step 1: Backup from Docker Hub
 oras backup --output migration.tar \
-  --include-referrers \
   docker.io/library/busybox:1.36.1 \
   docker.io/library/alpine:3.19.0
 
@@ -688,7 +705,6 @@ Promote tested artifacts from staging to production:
 ```bash
 # Backup specific versions from staging
 oras backup --output staging-promotion.tar \
-  --include-referrers \
   staging.mycompany.com/apps/frontend:v2.0 \
   staging.mycompany.com/apps/backend:v2.0 \
   staging.mycompany.com/apps/cache:v2.0
@@ -734,7 +750,6 @@ Create comprehensive backups with scheduled automation:
 # Daily backup script for critical repositories
 DATE=$(date +%Y%m%d)
 oras backup --output /backups/critical-apps-$DATE.tar \
-  --include-referrers \
   registry.mycompany.com/production/frontend \
   registry.mycompany.com/production/backend \
   registry.mycompany.com/production/database
@@ -799,7 +814,6 @@ Transfer application stack to air-gapped environment:
 ```bash
 # On connected system: Backup from company registry
 oras backup --output application-stack.tar \
-  --include-referrers \
   registry.mycompany.com/apps/frontend:v2.0 \
   registry.mycompany.com/apps/backend:v2.0 \
   registry.mycompany.com/apps/database:v2.0

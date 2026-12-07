@@ -1874,3 +1874,16 @@ func Test_doBackup_copyAndDisplayErrors(t *testing.T) {
 		}
 	})
 }
+
+func Test_backupCmd_referrersOfSeveralTagsOfOneRepository(t *testing.T) {
+	cmd := backupCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	output := filepath.Join(t.TempDir(), "backup")
+	// several tags of one repository are one repository; port 1 refuses the connection
+	cmd.SetArgs([]string{"--output", output, "--include-referrers", "--plain-http", "127.0.0.1:1/a:v1", "127.0.0.1:1/a:v2"})
+	err := cmd.Execute()
+	if err == nil || strings.Contains(err.Error(), "not yet supported") {
+		t.Fatalf("Execute() error = %v, want the tags of one repository accepted", err)
+	}
+}

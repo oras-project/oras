@@ -54,46 +54,110 @@ type stateMachine struct {
 	end   state
 }
 
-func newStateMachine(cmd string) *stateMachine {
+// commandStatePaths maps a full ORAS command name (including subcommands) to
+// its valid status transition paths.
+var commandStatePaths = map[string][][]string{
+	"push": {
+		{"Uploading", "Uploaded"},
+		{"Exists"},
+		{"Skipped"},
+	},
+	"attach": {
+		{"Uploading", "Uploaded"},
+		{"Exists"},
+		{"Skipped"},
+	},
+	"pull": {
+		{"Downloading", "Downloaded"},
+		{"Downloading", "Processing", "Downloaded"},
+		{"Skipped"},
+		{"Restored"},
+	},
+	"copy": {
+		{"Copying", "Copied"},
+		{"Skipped"},
+		{"Exists"},
+		{"Mounted"},
+	},
+	"cp": {
+		{"Copying", "Copied"},
+		{"Skipped"},
+		{"Exists"},
+		{"Mounted"},
+	},
+	"backup": {
+		{"Pulling", "Pulled"},
+		{"Skipped"},
+		{"Exists"},
+	},
+	"restore": {
+		{"Pushing", "Pushed"},
+		{"Skipped"},
+		{"Exists"},
+	},
+	"manifest push": {
+		{"Uploading", "Uploaded"},
+		{"Exists"},
+	},
+	"blob push": {
+		{"Uploading", "Uploaded"},
+		{"Exists"},
+	},
+}
+
+var maxCommandDepth = computeMaxCommandDepth(commandStatePaths)
+
+func computeMaxCommandDepth(cmds map[string][][]string) int {
+	maxDepth := 0
+	for cmd := range cmds {
+		if depth := len(strings.Fields(cmd)); depth > maxDepth {
+			maxDepth = depth
+		}
+	}
+	return maxDepth
+}
+
+// leadingCommandArgs extracts leading non-empty, non-flag tokens up to limit.
+func leadingCommandArgs(args []string, limit int) []string {
+	var tokens []string
+	for _, arg := range args {
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			break
+		}
+		tokens = append(tokens, arg)
+		if len(tokens) == limit {
+			break
+		}
+	}
+	return tokens
+}
+
+func resolveCommandPaths(args []string) ([][]string, bool) {
+	tokens := leadingCommandArgs(args, maxCommandDepth)
+	for n := len(tokens); n > 0; n-- {
+		if paths, ok := commandStatePaths[strings.Join(tokens[:n], " ")]; ok {
+			return paths, true
+		}
+	}
+	return nil, false
+}
+
+func newStateMachine(args []string) (*stateMachine, error) {
+	paths, ok := resolveCommandPaths(args)
+	if !ok {
+		tokens := leadingCommandArgs(args, maxCommandDepth)
+		return nil, fmt.Errorf("unrecognized cmd name %q", strings.Join(tokens, " "))
+	}
+
 	sm := &stateMachine{
 		start: newState(),
 		end:   newState(),
 		edges: make(map[string][]edge),
 	}
-
-	// prepare edges
-	switch cmd {
-	case "push", "attach":
-		sm.addPath("Uploading", "Uploaded")
-		sm.addPath("Exists")
-		sm.addPath("Skipped")
-	case "pull":
-		sm.addPath("Downloading", "Downloaded")
-		sm.addPath("Downloading", "Processing", "Downloaded")
-		sm.addPath("Skipped")
-		sm.addPath("Restored")
-	case "copy", "cp":
-		sm.addPath("Copying", "Copied")
-		sm.addPath("Skipped")
-		sm.addPath("Exists")
-		sm.addPath("Mounted")
-	case "backup":
-		sm.addPath("Pulling", "Pulled")
-		sm.addPath("Skipped")
-		sm.addPath("Exists")
-	case "restore":
-		sm.addPath("Pushing", "Pushed")
-		sm.addPath("Skipped")
-		sm.addPath("Exists")
-	case "manifest", "blob": // for `manifest push` and `blob push`
-		// TODO: refactor the matcher to match full command like `manifest push`, `manifest delete`, etc.
-		// Tracking issue: https://github.com/oras-project/oras/issues/1571
-		sm.addPath("Uploading", "Uploaded")
-		sm.addPath("Exists")
-	default:
-		ginkgo.Fail("Unrecognized cmd name " + cmd)
+	for _, p := range paths {
+		sm.addPath(p...)
 	}
-	return sm
+	return sm, nil
 }
 
 func findState(from state, edges []edge) *edge {
@@ -132,12 +196,16 @@ type statusMatcher struct {
 	*stateMachine
 }
 
-// NewStatusMatcher generates a instance for matchable status logs.
-func NewStatusMatcher(keys []StateKey, cmd string, verbose bool, expectSuccessCount int) *statusMatcher {
+// NewStatusMatcher generates an instance for matchable status logs.
+func NewStatusMatcher(keys []StateKey, args []string, verbose bool, expectSuccessCount int) *statusMatcher {
+	sm, err := newStateMachine(args)
+	if err != nil {
+		ginkgo.Fail(err.Error())
+	}
 	s := statusMatcher{
 		states:       make(map[StateKey]state),
 		endResult:    make(map[string][]StateKey),
-		stateMachine: newStateMachine(cmd),
+		stateMachine: sm,
 		successCount: expectSuccessCount,
 		verbose:      verbose,
 	}

@@ -70,42 +70,40 @@ func copyCmd() *cobra.Command {
 		Use:     "cp [flags] <from>{:<tag>|@<digest>} <to>[:<tag>[,<tag>][...]]",
 		Aliases: []string{"copy"},
 		Short:   "Copy artifacts from one target to another",
-		Long: `Copy artifacts from one target to another. When copying an image index, all of its manifests will be copied
-
-Example - Copy an artifact between registries:
+		Long:    `Copy artifacts from one target to another. When copying an image index, all of its manifests will be copied`,
+		Example: `  # Copy an artifact between registries
   oras cp localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
-Example - Download an artifact into an OCI image layout folder:
+  # Download an artifact into an OCI image layout folder
   oras cp --to-oci-layout localhost:5000/net-monitor:v1 ./downloaded:v1
 
-Example - Upload an artifact from an OCI image layout folder:
+  # Upload an artifact from an OCI image layout folder
   oras cp --from-oci-layout ./to-upload:v1 localhost:5000/net-monitor:v1
 
-Example - Upload an artifact from an OCI layout tar archive:
+  # Upload an artifact from an OCI layout tar archive
   oras cp --from-oci-layout ./to-upload.tar:v1 localhost:5000/net-monitor:v1
 
-Example - Copy an artifact and its referrers:
+  # Copy an artifact and its referrers
   oras cp --include-referrers localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
-Example - Copy an artifact and referrers using specific methods for the Referrers API:
+  # Copy an artifact and referrers using specific methods for the Referrers API
   oras cp --include-referrers --from-distribution-spec v1.1-referrers-api --to-distribution-spec v1.1-referrers-tag \
     localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
-Example - Copy certain platform of an artifact:
+  # Copy certain platform of an artifact
   oras cp --platform linux/arm/v5 localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
-Example - Copy certain platforms of an artifact:
+  # Copy certain platforms of an artifact
   oras cp --platform linux/amd64,linux/arm64,linux/arm/v7 localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
 
-Example - Copy an artifact with multiple tags:
+  # Copy an artifact with multiple tags
   oras cp localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:tag1,tag2,tag3
 
-Example - Copy an artifact with multiple tags with concurrency tuned:
+  # Copy an artifact with multiple tags with concurrency tuned
   oras cp --concurrency 10 localhost:5000/net-monitor:v1 localhost:5000/net-monitor-copy:tag1,tag2,tag3
 
-Example - Copy a multi-arch image to a destination that may be partially populated (e.g. a registry cache):
-  oras cp --force localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
-`,
+  # Copy a multi-arch image to a destination that may be partially populated (e.g. a registry cache)
+  oras cp --force localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1`,
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the source and destination for copying"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.From.RawReference = args[0]
@@ -114,6 +112,9 @@ Example - Copy a multi-arch image to a destination that may be partially populat
 			opts.extraRefs = refs[1:]
 			err := option.Parse(cmd, &opts)
 			if err != nil {
+				return err
+			}
+			if err := opts.To.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
 			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {

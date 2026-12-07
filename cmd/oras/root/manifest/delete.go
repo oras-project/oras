@@ -48,20 +48,18 @@ func deleteCmd() *cobra.Command {
 		Use:     "delete [flags] <name>{:<tag>|@<digest>}",
 		Aliases: []string{"remove", "rm"},
 		Short:   "Delete a manifest from remote registry",
-		Long: `Delete a manifest from remote registry
-
-Example - Delete a manifest tagged with 'v1' from repository 'localhost:5000/hello':
+		Long:    `Delete a manifest from remote registry`,
+		Example: `  # Delete a manifest tagged with 'v1' from repository 'localhost:5000/hello'
   oras manifest delete localhost:5000/hello:v1
 
-Example - Delete a manifest without prompting confirmation:
+  # Delete a manifest without prompting confirmation
   oras manifest delete --force localhost:5000/hello:v1
 
-Example - Delete a manifest and print its descriptor:
+  # Delete a manifest and print its descriptor
   oras manifest delete --descriptor localhost:5000/hello:v1
 
-Example - Delete a manifest by digest 'sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9' from repository 'localhost:5000/hello':
-  oras manifest delete localhost:5000/hello@sha:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9
-`,
+  # Delete a manifest by digest 'sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9' from repository 'localhost:5000/hello'
+  oras manifest delete localhost:5000/hello@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the manifest to delete"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]

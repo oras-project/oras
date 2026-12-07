@@ -18,6 +18,7 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -536,6 +537,73 @@ var _ = Describe("OCI image layout users:", func() {
 				MatchKeyWords(tags...).
 				MatchErrKeyWords(feature.Experimental.Mark, foobar.Digest).Exec().Out
 			Expect(viaDigest).ShouldNot(gbytes.Say(multi_arch.Tag))
+		})
+	})
+
+	When("running `repo ls` with --oci-layout-path", func() {
+		// backupLayout backs up two repositories on the registry into a
+		// layout, which stores its tags as <registry>/<repository>:<tag>.
+		backupLayout := func() string {
+			out := filepath.Join(GinkgoT().TempDir(), "backup")
+			ORAS("backup", "--output", out, RegistryRef(ZOTHost, ImageRepo, foobar.Tag)).
+				WithDescription("prepare layout: " + ImageRepo).Exec()
+			ORAS("backup", "--output", out, RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)).
+				WithDescription("prepare layout: " + ArtifactRepo).Exec()
+			return out
+		}
+
+		It("should show the flag as experimental in help", func() {
+			out := ORAS("repo", "ls", "--help").Exec().Out
+			Expect(out).Should(gbytes.Say("--oci-layout-path path\\s+%s", regexp.QuoteMeta(feature.Experimental.Mark)))
+		})
+		It("should list repositories of a backup layout", func() {
+			root := backupLayout()
+			ORAS("repo", "ls", "--oci-layout-path", root).
+				MatchKeyWords(RegistryRef(ZOTHost, ImageRepo, ""), RegistryRef(ZOTHost, ArtifactRepo, "")).Exec()
+		})
+		It("should list repositories of a registry relative to it", func() {
+			root := backupLayout()
+			session := ORAS("repo", "ls", "--oci-layout-path", root, ZOTHost).
+				MatchKeyWords(ImageRepo, ArtifactRepo).Exec()
+			Expect(session.Out).ShouldNot(gbytes.Say(regexp.QuoteMeta(ZOTHost)))
+		})
+		It("should list no repositories of another registry", func() {
+			root := backupLayout()
+			out := ORAS("repo", "ls", "--oci-layout-path", root, "other.example.com").Exec().Out.Contents()
+			Expect(strings.TrimSpace(string(out))).To(BeEmpty())
+		})
+		It("should list repositories under a namespace", func() {
+			root := backupLayout()
+			session := ORAS("repo", "ls", "--oci-layout-path", root, RegistryRef(ZOTHost, Namespace, "")).
+				MatchKeyWords(ImageRepo[len(Namespace)+1:], ArtifactRepo[len(Namespace)+1:]).Exec()
+			Expect(session.Out).ShouldNot(gbytes.Say(regexp.QuoteMeta(Namespace + "/")))
+		})
+		It("should list repositories after `last`", func() {
+			root := backupLayout()
+			session := ORAS("repo", "ls", "--oci-layout-path", root, ZOTHost, "--last", ArtifactRepo).
+				MatchKeyWords(ImageRepo).Exec()
+			Expect(session.Out).ShouldNot(gbytes.Say(regexp.QuoteMeta(ArtifactRepo)))
+		})
+		It("should list repositories in JSON format", func() {
+			root := backupLayout()
+			bytes := ORAS("repo", "ls", "--oci-layout-path", root, ZOTHost, "--format", "json").Exec().Out.Contents()
+			var result struct {
+				Registry     string   `json:"registry"`
+				Repositories []string `json:"repositories"`
+			}
+			Expect(json.Unmarshal(bytes, &result)).ShouldNot(HaveOccurred())
+			Expect(result.Registry).To(Equal(ZOTHost))
+			Expect(result.Repositories).Should(ConsistOf(ImageRepo, ArtifactRepo))
+		})
+		It("should fail if the layout path does not exist", func() {
+			missing := filepath.Join(GinkgoT().TempDir(), "missing")
+			ORAS("repo", "ls", "--oci-layout-path", missing).ExpectFailure().
+				MatchErrKeyWords("Error:", "failed to find path").Exec()
+		})
+		It("should fail if more than one registry is provided", func() {
+			root := backupLayout()
+			ORAS("repo", "ls", "--oci-layout-path", root, ZOTHost, "other.example.com").
+				ExpectFailure().MatchErrKeyWords("Error:").Exec()
 		})
 	})
 

@@ -462,7 +462,7 @@ func Test_doRestore_collision(t *testing.T) {
 
 func Test_resolveRestoreRefs(t *testing.T) {
 	ctx := context.Background()
-	newLayout := func(t *testing.T, refs ...string) oras.ReadOnlyTarget {
+	newLayout := func(t *testing.T, refs ...string) oras.ReadOnlyGraphTarget {
 		t.Helper()
 		layout, err := oci.NewFromTar(ctx, newRestoreTestTarWithRefs(t, refs...))
 		if err != nil {
@@ -472,7 +472,7 @@ func Test_resolveRestoreRefs(t *testing.T) {
 	}
 
 	t.Run("maps stored references to tags", func(t *testing.T) {
-		srcRefs, tags, roots, err := resolveRestoreRefs(ctx, newLayout(t, "localhost:5000/example:v1"))
+		srcRefs, tags, roots, _, err := resolveRestoreRefs(ctx, newLayout(t, "localhost:5000/example:v1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,7 +488,7 @@ func Test_resolveRestoreRefs(t *testing.T) {
 	})
 
 	t.Run("same tag in two repositories", func(t *testing.T) {
-		srcRefs, tags, roots, err := resolveRestoreRefs(ctx, newLayout(t, "localhost:5000/a:v1", "localhost:5000/b:v1"))
+		srcRefs, tags, roots, _, err := resolveRestoreRefs(ctx, newLayout(t, "localhost:5000/a:v1", "localhost:5000/b:v1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -505,7 +505,7 @@ func Test_resolveRestoreRefs(t *testing.T) {
 	})
 
 	t.Run("invalid entry fails restoring all tags", func(t *testing.T) {
-		_, _, _, err := resolveRestoreRefs(ctx, newLayout(t, "localhost:5000/example:v1", "localhost:5000/example"))
+		_, _, _, _, err := resolveRestoreRefs(ctx, newLayout(t, "localhost:5000/example:v1", "localhost:5000/example"))
 		if err == nil {
 			t.Error("expected an error for an entry without a tag")
 		}

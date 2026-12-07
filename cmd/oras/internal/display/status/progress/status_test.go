@@ -137,6 +137,28 @@ func Test_status_Render(t *testing.T) {
 			},
 		},
 		{
+			name: "long multi-byte name in progress",
+			status: func() *status {
+				cyrillicDesc := desc
+				cyrillicDesc.Annotations = map[string]string{
+					"org.opencontainers.image.title": "привет.bin",
+				}
+				return &status{
+					text:       "Longer test",
+					startTime:  time.Now().Add(-time.Second * 100),
+					descriptor: cyrillicDesc,
+					offset:     123456789,
+					total:      humanize.ToBytes(cyrillicDesc.Size),
+					speed:      newSpeedWindow(10),
+				}
+			},
+			width: 80,
+			want: [2]string{
+				"⠋ [  ..................](   0  B/s) Longer test при. 0.12/1.15 GB  10.00%  1m40s",
+				"  └─ sha256:c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646    ",
+			},
+		},
+		{
 			name: "object with no name in progress",
 			status: func() *status {
 				plainDesc := desc

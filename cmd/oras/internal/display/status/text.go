@@ -18,6 +18,7 @@ package status
 import (
 	"context"
 	"sync"
+	"time"
 
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
@@ -27,8 +28,14 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
+	sprogress "oras.land/oras/cmd/oras/internal/display/status/progress"
+	"oras.land/oras/cmd/oras/internal/display/status/track"
 	"oras.land/oras/cmd/oras/internal/output"
 )
+
+// pushProgressInterval is how often a blob that is still uploading is
+// reported when no TTY is attached to show a progress bar.
+var pushProgressInterval = 30 * time.Second
 
 // TextPushHandler handles text status output for push events.
 type TextPushHandler struct {
@@ -57,9 +64,21 @@ func (ph *TextPushHandler) OnEmptyArtifact() error {
 	return ph.printer.Println("Uploading empty artifact")
 }
 
-// TrackTarget returns a tracked target.
+// TrackTarget returns a target that periodically reports the blobs that are
+// still uploading, so that a slow upload is not mistaken for a hung process.
 func (ph *TextPushHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
-	return gt, discardStopTrack, nil
+	manager := sprogress.NewPeriodicManager(pushProgressInterval, PushPromptUploading, ph.reportProgress)
+	tracked := track.NewTargetWithManager(gt, manager)
+	return tracked, tracked.Close, nil
+}
+
+// reportProgress prints the progress of a blob that is still uploading. Like
+// the upload status, blobs without a title are only printed in verbose mode.
+func (ph *TextPushHandler) reportProgress(desc ocispec.Descriptor, line string) error {
+	if _, isTitle := descriptor.GetTitleOrMediaType(desc); !isTitle {
+		return ph.printer.PrintVerbose(line)
+	}
+	return ph.printer.Println(line)
 }
 
 // OnCopySkipped is called when an object already exists.

@@ -48,17 +48,15 @@ func deleteCmd() *cobra.Command {
 		Use:     "delete [flags] <name>@<digest>",
 		Aliases: []string{"remove", "rm"},
 		Short:   "Delete a blob from a remote registry",
-		Long: `Delete a blob from a remote registry
-
-Example - Delete a blob:
+		Long:    `Delete a blob from a remote registry`,
+		Example: `  # Delete a blob
   oras blob delete localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Delete a blob without prompting confirmation:
+  # Delete a blob without prompting confirmation
   oras blob delete --force localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
-Example - Delete a blob and print its descriptor:
-  oras blob delete --descriptor --force localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
-  `,
+  # Delete a blob and print its descriptor
+  oras blob delete --descriptor --force localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target blob to delete"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]

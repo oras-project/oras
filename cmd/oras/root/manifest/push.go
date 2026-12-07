@@ -60,39 +60,37 @@ func pushCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push [flags] <name>[:<tag>[,<tag>][...]|@<digest>] <file>",
 		Short: "Push a manifest to a registry or an OCI image layout",
-		Long: `Push a manifest to a registry or an OCI image layout
-
-Example - Push a manifest to repository 'localhost:5000/hello' and tag with 'v1':
+		Long:  `Push a manifest to a registry or an OCI image layout`,
+		Example: `  # Push a manifest to repository 'localhost:5000/hello' and tag with 'v1'
   oras manifest push localhost:5000/hello:v1 manifest.json
 
-Example - Push a manifest using a specific method for the Referrers API:
+  # Push a manifest using a specific method for the Referrers API
   oras manifest push --distribution-spec v1.1-referrers-api localhost:5000/hello:v1 manifest.json
   oras manifest push --distribution-spec v1.1-referrers-tag localhost:5000/hello:v1 manifest.json
 
-Example - Push a manifest with content read from stdin:
+  # Push a manifest with content read from stdin
   oras manifest push localhost:5000/hello:v1 -
 
-Example - Push a manifest and output its descriptor:
+  # Push a manifest and output its descriptor
   oras manifest push --descriptor localhost:5000/hello:v1 manifest.json
 
-Example - Push a manifest to repository 'localhost:5000/hello' and output the prettified descriptor:
+  # Push a manifest to repository 'localhost:5000/hello' and output the prettified descriptor
   oras manifest push --descriptor --pretty localhost:5000/hello manifest.json
 
-Example - Push a manifest with specified media type to repository 'localhost:5000/hello' and tag with 'v1':
+  # Push a manifest with specified media type to repository 'localhost:5000/hello' and tag with 'v1'
   oras manifest push --media-type application/vnd.cncf.oras.artifact.manifest.v1+json localhost:5000/hello:v1 oras_manifest.json
 
-Example - Push a manifest to repository 'localhost:5000/hello' and tag with 'tag1', 'tag2', 'tag3':
+  # Push a manifest to repository 'localhost:5000/hello' and tag with 'tag1', 'tag2', 'tag3'
   oras manifest push localhost:5000/hello:tag1,tag2,tag3 manifest.json
 
-Example - Push a manifest to repository 'localhost:5000/hello' and tag with 'tag1', 'tag2', 'tag3' and concurrency level tuned:
+  # Push a manifest to repository 'localhost:5000/hello' and tag with 'tag1', 'tag2', 'tag3' and concurrency level tuned
   oras manifest push --concurrency 6 localhost:5000/hello:tag1,tag2,tag3 manifest.json
 
-Example - Push a manifest to an OCI image layout folder 'layout-dir' and tag with 'v1':
+  # Push a manifest to an OCI image layout folder 'layout-dir' and tag with 'v1'
   oras manifest push --oci-layout layout-dir:v1 manifest.json
 
-Example - Push a manifest to an OCI image layout folder 'layout-dir' and tag with 'example.com:v1':
-  oras manifest push example.com:v1 manifest.json --oci-layout-path layout-dir
-`,
+  # Push a manifest to an OCI image layout folder 'layout-dir' and tag with 'example.com:v1'
+  oras manifest push example.com:v1 manifest.json --oci-layout-path layout-dir`,
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the destination to push to and the file to read manifest content from"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.fileRef = args[1]
@@ -106,6 +104,9 @@ Example - Push a manifest to an OCI image layout folder 'layout-dir' and tag wit
 			opts.extraRefs = refs[1:]
 
 			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
 			return option.ValidateExtraTags(opts.extraRefs)

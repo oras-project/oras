@@ -37,14 +37,12 @@ func logoutCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logout [flags] <registry>",
 		Short: "Log out from a remote registry",
-		Long: `Log out from a remote registry
-
-Example - Log out from a registry:
+		Long:  `Log out from a remote registry`,
+		Example: `  # Log out from a registry
   oras logout localhost:5000
 
-Example - Log out from a registry with a custom auth config path:
-  oras logout --registry-config ~/.config/oras/auth.json localhost:5000
-`,
+  # Log out from a registry with a custom auth config path
+  oras logout --registry-config ~/.config/oras/auth.json localhost:5000`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the registry you want to log out"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.hostname = args[0]

@@ -65,45 +65,43 @@ func pullCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pull [flags] <name>{:<tag>|@<digest>}",
 		Short: "Pull files from a registry or an OCI image layout",
-		Long: `Pull files from a registry or an OCI image layout
-
-Example - Pull artifact files from a registry:
+		Long:  `Pull files from a registry or an OCI image layout`,
+		Example: `  # Pull artifact files from a registry
   oras pull localhost:5000/hello:v1
 
-Example - Recursively pulling all files from a registry, including subjects of hello:v1:
+  # Recursively pull all files from a registry, including subjects of hello:v1
   oras pull --include-subject localhost:5000/hello:v1
 
-Example - Pull files from an insecure registry:
+  # Pull files from an insecure registry
   oras pull --insecure localhost:5000/hello:v1
 
-Example - Pull files from the HTTP registry:
+  # Pull files from the HTTP registry
   oras pull --plain-http localhost:5000/hello:v1
 
-Example - Pull files from a registry with local cache:
+  # Pull files from a registry with local cache
   export ORAS_CACHE=~/.oras/cache
   oras pull localhost:5000/hello:v1
 
-Example - Pull files from a registry with certain platform:
+  # Pull files from a registry with certain platform
   oras pull --platform linux/arm/v5 localhost:5000/hello:v1
 
-Example - Pull all files with concurrency level tuned:
+  # Pull all files with concurrency level tuned
   oras pull --concurrency 6 localhost:5000/hello:v1
 
-Example - [Experimental] Pull files and format output in JSON:
+  # [Experimental] Pull files and format output in JSON
   oras pull localhost:5000/hello:v1 --format json
 
-Example - [Experimental] Pull files and format output with Go template:
+  # [Experimental] Pull files and format output with Go template
   oras pull localhost:5000/hello:v1 --format go-template="{{.reference}}"
 
-Example - Pull artifact files from an OCI image layout folder 'layout-dir':
+  # Pull artifact files from an OCI image layout folder 'layout-dir'
   oras pull --oci-layout layout-dir:v1
 
-Example - Pull artifact files from an OCI layout archive 'layout.tar':
+  # Pull artifact files from an OCI layout archive 'layout.tar'
   oras pull --oci-layout layout.tar:v1
 
-Example - Pull artifact files tagged 'example.com:v1' from an OCI image layout folder 'layout-dir':
-  oras pull example.com:v1 --oci-layout-path layout-dir
-`,
+  # Pull artifact files tagged 'example.com:v1' from an OCI image layout folder 'layout-dir'
+  oras pull example.com:v1 --oci-layout-path layout-dir`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the artifact reference you want to pull"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
