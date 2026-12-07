@@ -13,11 +13,12 @@
 
 codecov:
   notify:
-    # One unit-test upload and one KinD e2e upload per commit.
-    after_n_builds: 2
+    # One unit-test upload and two KinD e2e uploads (default and ClientBuilder
+    # client) per commit.
+    after_n_builds: 3
 
 comment:
-  after_n_builds: 2
+  after_n_builds: 3
 
 coverage:
   status:

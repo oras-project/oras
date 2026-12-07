@@ -69,6 +69,10 @@ spec:
         # Enable plain HTTP for in-cluster communication
         - name: ORAS_E2E_PLAIN_HTTP
           value: "true"
+        # Select the registry client under test. run-tests.sh replaces the
+        # placeholder with ORAS_EXPERIMENTAL_CLIENT_BUILDER, default "false".
+        - name: ORAS_EXPERIMENTAL_CLIENT_BUILDER
+          value: "@ORAS_EXPERIMENTAL_CLIENT_BUILDER@"
         # Set test timeout
         - name: ORAS_E2E_TIMEOUT
           value: "10m"
@@ -85,6 +89,7 @@ spec:
           echo "  ORAS_REGISTRY_FALLBACK_HOST: ${ORAS_REGISTRY_FALLBACK_HOST}"
           echo "  ZOT_REGISTRY_HOST:           ${ZOT_REGISTRY_HOST}"
           echo "  Plain HTTP:                  ${ORAS_E2E_PLAIN_HTTP}"
+          echo "  Client builder:              ${ORAS_EXPERIMENTAL_CLIENT_BUILDER}"
           echo ""
 
           # Wait for registries to be ready
