@@ -264,6 +264,9 @@ func runCheckSession(ctx context.Context, src oras.ReadOnlyTarget, repository st
 		referrers:   referrers,
 		requested:   make(map[digest.Digest]bool),
 	}
+
+	defer session.stopProgress()
+
 	items, err := session.resolve(ctx, references)
 	if err != nil {
 		return err
@@ -276,7 +279,6 @@ func runCheckSession(ctx context.Context, src oras.ReadOnlyTarget, repository st
 		known:       oras.NewVerifiedSet(),
 		remembered:  session.lookup,
 	}
-	defer session.stopProgress()
 
 	for _, item := range items {
 		if item.err == nil && item.desc.Digest != "" {
@@ -590,13 +592,7 @@ func isCheckImageManifest(mediaType string) bool {
 // so when it is absent the shape of the body decides: an index has manifests,
 // an image manifest has a config or blobs.
 func checkManifestShape(mediaType string, body []byte) error {
-	var fields struct {
-		MediaType string          `json:"mediaType"`
-		Manifests json.RawMessage `json:"manifests"`
-		Config    json.RawMessage `json:"config"`
-		Layers    json.RawMessage `json:"layers"`
-		Blobs     json.RawMessage `json:"blobs"`
-	}
+	var fields manifestFields
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return err
 	}
@@ -1171,16 +1167,23 @@ func (lc *layoutChecker) stopProgress() {
 	}
 }
 
+// track starts the progress display for reads from src. It runs before
+// anything reports a node, including when index.json is unusable and nothing
+// is walked.
+func (lc *layoutChecker) track(src content.ReadOnlyStorage) (content.ReadOnlyStorage, error) {
+	tracked, stop, err := lc.status.TrackSource(src)
+	if err != nil {
+		return nil, err
+	}
+	lc.stop = stop
+	return tracked, nil
+}
+
 // walk checks every manifest listed in index.json, sharing known across them so
 // that a blob shared by several manifests is read once. A walk that stops early
 // returns what it checked so far with the error.
 func (lc *layoutChecker) walk(ctx context.Context, src content.ReadOnlyStorage, manifests []ocispec.Descriptor, known *oras.VerifiedSet) (checkOutcome, int, error) {
-	tracked, stop, err := lc.status.TrackSource(src)
-	if err != nil {
-		return checkOutcome{}, 0, err
-	}
-	lc.stop = stop
-	v := &verifier{src: tracked, status: lc.status, concurrency: lc.concurrency, known: known}
+	v := &verifier{src: src, status: lc.status, concurrency: lc.concurrency, known: known}
 	w := newGraphWalk("")
 	// Every entry listed directly in index.json is required even if another
 	// manifest also points to it as a subject.
@@ -1209,7 +1212,11 @@ func (lc *layoutChecker) checkTar(ctx context.Context) (layoutOutcome, error) {
 	if err != nil {
 		return layoutOutcome{}, err
 	}
-	walked, foreign, err := lc.walk(ctx, layout, layout.manifests, oras.NewVerifiedSet())
+	tracked, err := lc.track(layout)
+	if err != nil {
+		return layoutOutcome{stopped: err}, nil
+	}
+	walked, foreign, err := lc.walk(ctx, tracked, layout.manifests, oras.NewVerifiedSet())
 	outcome := layoutOutcome{
 		verified: len(walked.seen),
 		foreign:  foreign,
@@ -1263,13 +1270,20 @@ func (lc *layoutChecker) checkDir(ctx context.Context) (layoutOutcome, error) {
 		invalidIndexDigest bool
 	)
 
+	// Track before index.json is read, so that the blobs oci.Verify hashed are
+	// still shown when there is no usable index.json to walk.
+	tracked, err := lc.track(oci.NewStorageFromFS(fsys))
+	if err != nil {
+		return layoutOutcome{stopped: err}, nil
+	}
+
 	if manifests, ok := readLayoutIndex(lc.path); ok {
 		for _, desc := range manifests {
 			if desc.Digest.Validate() != nil {
 				invalidIndexDigest = true
 			}
 		}
-		checked, foreign, err = lc.walk(ctx, oci.NewStorageFromFS(fsys), manifests, known)
+		checked, foreign, err = lc.walk(ctx, tracked, manifests, known)
 		if err != nil {
 			return layoutOutcome{
 				verified: len(checked.seen),

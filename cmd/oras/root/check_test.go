@@ -1732,6 +1732,33 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 		}
 	})
 
+	t.Run("unusable index.json on a terminal still checks blobs", func(t *testing.T) {
+		for name, index := range map[string][]byte{"unparsable": []byte("{not json"), "missing": nil} {
+			t.Run(name, func(t *testing.T) {
+				b := newLayoutBuilder(t)
+				b.blob(testLayerType, []byte("layer data"))
+				path := filepath.Join(b.dir, ocispec.ImageIndexFile)
+				if index == nil {
+					if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, index, 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				out, _, err := runCheckTTY(t, func(checkOut checkOutput) error {
+					return doCheckWholeLayout(context.Background(), b.dir, 1, checkOut)
+				})
+				if err == nil || strings.Contains(err.Error(), "tracking has not started") {
+					t.Fatalf("error = %v, want a failed check\noutput:\n%s", err, out)
+				}
+				if !strings.Contains(out, "Invalid: index.json:") {
+					t.Errorf("want Invalid: index.json line, got:\n%s", out)
+				}
+			})
+		}
+	})
+
 	t.Run("missing index.json and corrupt oci-layout", func(t *testing.T) {
 		b := newLayoutBuilder(t)
 		b.blob(testLayerType, []byte("blob"))
