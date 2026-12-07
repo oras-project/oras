@@ -54,19 +54,22 @@ func writeRegistryConfig(keys ...string) string {
 	return path
 }
 
-// resolveRule maps host on port 80 to the registry under test.
+// resolveRule maps host on port 80 to the registry under test. The test fails
+// if the registry host cannot be resolved to an IPv4 address, because
+// --resolve only accepts an IP address, and IPv6 cannot be written in its
+// colon-separated format.
 func resolveRule(host string) string {
 	regHost, port, _ := strings.Cut(Host, ":")
-	ip := regHost
-	if addrs, err := net.LookupIP(regHost); err == nil {
-		// --resolve cannot take an IPv6 address, so pick an IPv4 one.
-		for _, addr := range addrs {
-			if v4 := addr.To4(); v4 != nil {
-				ip = v4.String()
-				break
-			}
+	addrs, err := net.LookupIP(regHost)
+	Expect(err).ShouldNot(HaveOccurred(), "failed to look up registry host %q", regHost)
+	var ip string
+	for _, addr := range addrs {
+		if v4 := addr.To4(); v4 != nil {
+			ip = v4.String()
+			break
 		}
 	}
+	Expect(ip).ShouldNot(BeEmpty(), "registry host %q has no IPv4 address", regHost)
 	return fmt.Sprintf("%s:80:%s:%s", host, ip, port)
 }
 
