@@ -335,6 +335,8 @@ variables (see `k8s/e2e-test-job.yaml`):
 - `ORAS_REGISTRY_HOST` - Docker Registry endpoint (docker-registry.oras-e2e-tests.svc.cluster.local:5000)
 - `ORAS_REGISTRY_FALLBACK_HOST` - Fallback Registry endpoint (fallback-registry.oras-e2e-tests.svc.cluster.local:5000)
 - `ZOT_REGISTRY_HOST` - Zot Registry endpoint (zot-registry.oras-e2e-tests.svc.cluster.local:5000)
+- `TLS_REGISTRY_HOST` - TLS registry endpoint (tls-registry.oras-e2e-tests.svc.cluster.local:5000)
+- `MTLS_REGISTRY_HOST` - mTLS registry endpoint (mtls-registry.oras-e2e-tests.svc.cluster.local:5000)
 - `ORAS_PATH` - Path to the `oras` binary under test
 - `GOCOVERDIR` - Per-Pod coverage directory; causes suite setup to rebuild ORAS with instrumentation instead of using `ORAS_PATH`
 - `ORAS_E2E_PLAIN_HTTP` - Set to "true" for plain HTTP communication
@@ -346,6 +348,10 @@ The host variables, `ORAS_PATH`, and `ORAS_E2E_PLAIN_HTTP` are the keys read by
 passes it to `ginkgo --timeout`. When a host variable is unset, the suites fall
 back to `localhost:5000`, `localhost:6000`, and `localhost:7000` respectively,
 and build `oras` from source into a temporary binary if `ORAS_PATH` is not set.
+`TLS_REGISTRY_HOST` and `MTLS_REGISTRY_HOST` are read by `suite/auth`. When either
+is unset, the TLS specs are skipped. The Job also mounts the test CA at
+`/etc/oras-e2e/certs/ca.crt` and the client certificate and key at
+`/etc/oras-e2e/certs/client.crt` and `/etc/oras-e2e/certs/client.key`.
 
 > Note: the Job manifest also sets `DOCKER_REGISTRY_HOST` and
 > `FALLBACK_REGISTRY_HOST`, which are used by the Job's registry-readiness wait
@@ -360,7 +366,7 @@ under `suite/` owns a `RunSpecs` entry point and lives in the separate
 
 | Suite | Entry point | Covers |
 | --- | --- | --- |
-| `suite/auth/` | `auth_test.go` | `oras login`, credential handling |
+| `suite/auth/` | `auth_test.go` | `oras login`, credential handling, TLS and mTLS |
 | `suite/command/` | `command_suite_test.go` | individual CLI commands |
 | `suite/scenario/` | `scenario_test.go` | multi-command scenarios |
 

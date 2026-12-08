@@ -31,6 +31,8 @@ if ! kubectl wait --for=condition=available --timeout=10s \
     deployment/docker-registry \
     deployment/fallback-registry \
     deployment/zot-registry \
+    deployment/tls-registry \
+    deployment/mtls-registry \
     -n oras-e2e-tests &> /dev/null; then
     echo "Warning: Some registries may not be ready."
     echo "Check status with: ./test/e2e/scripts/status.sh"
@@ -70,6 +72,10 @@ spec:
       value: "fallback-registry.oras-e2e-tests.svc.cluster.local:5000"
     - name: ZOT_REGISTRY_HOST
       value: "zot-registry.oras-e2e-tests.svc.cluster.local:5000"
+    - name: TLS_REGISTRY_HOST
+      value: "tls-registry.oras-e2e-tests.svc.cluster.local:5000"
+    - name: MTLS_REGISTRY_HOST
+      value: "mtls-registry.oras-e2e-tests.svc.cluster.local:5000"
     - name: ORAS_REGISTRY_HOST
       value: "docker-registry.oras-e2e-tests.svc.cluster.local:5000"
     - name: ORAS_REGISTRY_FALLBACK_HOST
@@ -85,11 +91,32 @@ spec:
     volumeMounts:
     - name: zot-data
       mountPath: /zot-data
+    - name: e2e-ca
+      mountPath: /etc/oras-e2e/certs/ca.crt
+      subPath: ca.crt
+      readOnly: true
+    - name: e2e-client-cert
+      mountPath: /etc/oras-e2e/certs/client.crt
+      subPath: tls.crt
+      readOnly: true
+    - name: e2e-client-key
+      mountPath: /etc/oras-e2e/certs/client.key
+      subPath: tls.key
+      readOnly: true
   volumes:
   - name: zot-data
     hostPath:
       path: /tmp/oras-e2e-zot-data
       type: Directory
+  - name: e2e-ca
+    secret:
+      secretName: oras-e2e-ca
+  - name: e2e-client-cert
+    secret:
+      secretName: oras-e2e-client
+  - name: e2e-client-key
+    secret:
+      secretName: oras-e2e-client
 EOF
 
 # Wait for pod to be ready
@@ -105,6 +132,8 @@ echo "  CGO_ENABLED=1"
 echo "  ORAS_REGISTRY_HOST=docker-registry.oras-e2e-tests.svc.cluster.local:5000"
 echo "  ORAS_REGISTRY_FALLBACK_HOST=fallback-registry.oras-e2e-tests.svc.cluster.local:5000"
 echo "  ZOT_REGISTRY_HOST=zot-registry.oras-e2e-tests.svc.cluster.local:5000"
+echo "  TLS_REGISTRY_HOST=tls-registry.oras-e2e-tests.svc.cluster.local:5000"
+echo "  MTLS_REGISTRY_HOST=mtls-registry.oras-e2e-tests.svc.cluster.local:5000"
 echo "  ORAS_E2E_PLAIN_HTTP=true"
 echo ""
 echo "Volume mounts:"

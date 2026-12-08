@@ -1,0 +1,108 @@
+# Copyright The ORAS Authors.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mtls-registry-config
+  namespace: oras-e2e-tests
+data:
+  config.yml: |
+    version: 0.1
+    log:
+      fields:
+        service: registry
+    storage:
+      filesystem:
+        rootdirectory: /var/lib/registry
+    http:
+      addr: :5000
+      tls:
+        certificate: /certs/tls.crt
+        key: /certs/tls.key
+        clientcas:
+          - /client-ca/ca.crt
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mtls-registry
+  namespace: oras-e2e-tests
+  labels:
+    app: mtls-registry
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mtls-registry
+  template:
+    metadata:
+      labels:
+        app: mtls-registry
+    spec:
+      containers:
+      - name: registry
+        image: registry:2.8.1
+        ports:
+        - containerPort: 5000
+          name: https
+          protocol: TCP
+        volumeMounts:
+        - name: registry-config
+          mountPath: /etc/docker/registry/config.yml
+          subPath: config.yml
+        - name: tls
+          mountPath: /certs
+          readOnly: true
+        - name: client-ca
+          mountPath: /client-ca
+          readOnly: true
+        livenessProbe:
+          tcpSocket:
+            port: 5000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        readinessProbe:
+          tcpSocket:
+            port: 5000
+          initialDelaySeconds: 3
+          periodSeconds: 5
+      volumes:
+      - name: registry-config
+        configMap:
+          name: mtls-registry-config
+      - name: tls
+        secret:
+          secretName: oras-e2e-server
+          defaultMode: 0400
+      - name: client-ca
+        secret:
+          secretName: oras-e2e-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mtls-registry
+  namespace: oras-e2e-tests
+  labels:
+    app: mtls-registry
+spec:
+  type: ClusterIP
+  ports:
+  - port: 5000
+    targetPort: 5000
+    protocol: TCP
+    name: https
+  selector:
+    app: mtls-registry

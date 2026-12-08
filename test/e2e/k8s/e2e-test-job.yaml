@@ -56,6 +56,10 @@ spec:
           value: "fallback-registry.oras-e2e-tests.svc.cluster.local:5000"
         - name: ZOT_REGISTRY_HOST
           value: "zot-registry.oras-e2e-tests.svc.cluster.local:5000"
+        - name: TLS_REGISTRY_HOST
+          value: "tls-registry.oras-e2e-tests.svc.cluster.local:5000"
+        - name: MTLS_REGISTRY_HOST
+          value: "mtls-registry.oras-e2e-tests.svc.cluster.local:5000"
         # Required by e2e tests (matching test/e2e/internal/utils/init.go)
         - name: ORAS_REGISTRY_HOST
           value: "docker-registry.oras-e2e-tests.svc.cluster.local:5000"
@@ -88,6 +92,8 @@ spec:
           echo "  ORAS_REGISTRY_HOST:          ${ORAS_REGISTRY_HOST}"
           echo "  ORAS_REGISTRY_FALLBACK_HOST: ${ORAS_REGISTRY_FALLBACK_HOST}"
           echo "  ZOT_REGISTRY_HOST:           ${ZOT_REGISTRY_HOST}"
+          echo "  TLS_REGISTRY_HOST:           ${TLS_REGISTRY_HOST}"
+          echo "  MTLS_REGISTRY_HOST:          ${MTLS_REGISTRY_HOST}"
           echo "  Plain HTTP:                  ${ORAS_E2E_PLAIN_HTTP}"
           echo "  Client builder:              ${ORAS_EXPERIMENTAL_CLIENT_BUILDER}"
           echo ""
@@ -97,7 +103,12 @@ spec:
           for i in $(seq 1 30); do
             if wget -q -O- "http://${DOCKER_REGISTRY_HOST}/v2/" > /dev/null 2>&1 && \
                wget -q -O- "http://${FALLBACK_REGISTRY_HOST}/v2/" > /dev/null 2>&1 && \
-               wget -q -O- "http://${ZOT_REGISTRY_HOST}/v2/" > /dev/null 2>&1; then
+               wget -q -O- "http://${ZOT_REGISTRY_HOST}/v2/" > /dev/null 2>&1 && \
+               curl -fsS --cacert /etc/oras-e2e/certs/ca.crt "https://${TLS_REGISTRY_HOST}/v2/" > /dev/null && \
+               curl -fsS --cacert /etc/oras-e2e/certs/ca.crt \
+                 --cert /etc/oras-e2e/certs/client.crt \
+                 --key /etc/oras-e2e/certs/client.key \
+                 "https://${MTLS_REGISTRY_HOST}/v2/" > /dev/null; then
               echo "✓ All registries are ready"
               break
             fi
@@ -135,6 +146,18 @@ spec:
           mountPath: /coverage
         - name: zot-data
           mountPath: /zot-data
+        - name: e2e-ca
+          mountPath: /etc/oras-e2e/certs/ca.crt
+          subPath: ca.crt
+          readOnly: true
+        - name: e2e-client-cert
+          mountPath: /etc/oras-e2e/certs/client.crt
+          subPath: tls.crt
+          readOnly: true
+        - name: e2e-client-key
+          mountPath: /etc/oras-e2e/certs/client.key
+          subPath: tls.key
+          readOnly: true
       volumes:
       - name: coverage
         hostPath:
@@ -144,3 +167,14 @@ spec:
         hostPath:
           path: /tmp/oras-e2e-zot-data
           type: DirectoryOrCreate
+      - name: e2e-ca
+        secret:
+          secretName: oras-e2e-ca
+      - name: e2e-client-cert
+        secret:
+          secretName: oras-e2e-client
+          defaultMode: 0400
+      - name: e2e-client-key
+        secret:
+          secretName: oras-e2e-client
+          defaultMode: 0400
