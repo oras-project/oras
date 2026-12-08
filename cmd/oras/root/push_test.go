@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	oras "github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
@@ -2141,5 +2143,166 @@ func Test_doPushCommand_stdin_force_tty_unsupportedTarget(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "temporary file") {
 		t.Fatalf("got error %v, want temporary file recommendation", err)
+	}
+}
+
+func Test_runPush_configTitle(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		annotations string
+		layers      []string
+		wantTitle   string
+		wantConfig  string
+		wantLayers  []string
+		wantErr     string
+	}{
+		{
+			name:        "config file with a title",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "config file with a different title",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"settings.json"}}`,
+			wantTitle:   "settings.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "config file without a title",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"com.example.key":"value"}}`,
+			wantTitle:   "",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "platform config with a title",
+			args:        []string{"--artifact-platform", "linux/amd64"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantTitle:   "config.json",
+			wantConfig:  `{"architecture":"amd64","os":"linux"}`,
+		},
+		{
+			name:        "config file also pushed as a layer",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"config.json", "hi.txt"},
+		},
+		{
+			name:        "config file also pushed as a layer by another path",
+			args:        []string{"--config", "./config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"config.json", "hi.txt"},
+		},
+		{
+			name:        "different file with the config title",
+			args:        []string{"--config", "other/config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "config title same as a layer name",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name:        "platform config title same as a layer name",
+			args:        []string{"--artifact-platform", "linux/amd64"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+			if err := os.Mkdir("other", 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string]string{
+				"hi.txt":            "hello world",
+				"config.json":       `{"foo":"bar"}`,
+				"other/config.json": `{"other":true}`,
+				"annotations.json":  tt.annotations,
+			} {
+				if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			layers := tt.layers
+			if layers == nil {
+				layers = []string{"hi.txt"}
+			}
+			wantLayers := tt.wantLayers
+			if wantLayers == nil {
+				wantLayers = layers
+			}
+
+			layoutDir := filepath.Join(tmpDir, "layout")
+			cmd := pushCmd()
+			args := append([]string{"--oci-layout", "--annotation-file", "annotations.json"}, tt.args...)
+			args = append(args, layoutDir+":v1")
+			cmd.SetArgs(append(args, layers...))
+			cmd.SetContext(ctx)
+			err := cmd.Execute()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Execute() error = %v, want error containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, manifestBytes, err := oras.FetchBytes(ctx, store, "v1", oras.DefaultFetchBytesOptions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest ocispec.Manifest
+			if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if got := manifest.Config.Annotations[ocispec.AnnotationTitle]; got != tt.wantTitle {
+				t.Errorf("config title = %q, want %q", got, tt.wantTitle)
+			}
+			configBytes, err := content.FetchAll(ctx, store, manifest.Config)
+			if err != nil {
+				t.Fatalf("failed to fetch config: %v", err)
+			}
+			if got := string(configBytes); got != tt.wantConfig {
+				t.Errorf("config = %s, want %s", got, tt.wantConfig)
+			}
+
+			var gotLayers []string
+			for _, layer := range manifest.Layers {
+				gotLayers = append(gotLayers, layer.Annotations[ocispec.AnnotationTitle])
+				if layer.MediaType != ocispec.MediaTypeImageLayer {
+					t.Errorf("layer %q media type = %q, want %q", layer.Annotations[ocispec.AnnotationTitle], layer.MediaType, ocispec.MediaTypeImageLayer)
+				}
+				if _, err := content.FetchAll(ctx, store, layer); err != nil {
+					t.Errorf("failed to fetch layer %q: %v", layer.Annotations[ocispec.AnnotationTitle], err)
+				}
+			}
+			if !slices.Equal(gotLayers, wantLayers) {
+				t.Errorf("layers = %v, want %v", gotLayers, wantLayers)
+			}
+		})
 	}
 }

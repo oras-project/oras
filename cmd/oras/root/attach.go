@@ -202,7 +202,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 		store.TarModTime = &t
 	}
 
-	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler)
+	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler, nil)
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}

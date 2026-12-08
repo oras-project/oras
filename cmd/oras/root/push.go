@@ -71,6 +71,8 @@ type pushOptions struct {
 	stdinMediaType    string
 	hasStdin          bool
 	stdin             io.Reader
+	// titledConfig is set by runPush when the config has a title annotation.
+	titledConfig *titledConfig
 	// Deprecated: verbose is deprecated and will be removed in the future.
 	verbose bool
 }
@@ -364,17 +366,27 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	// make manifest reproducible
 	opts.ApplyReproducible(&packOpts)
 
+	memoryStore := memory.New()
 	if opts.manifestConfigRef != "" {
 		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
 		if err != nil {
 			return err
 		}
-		desc, err := addFile(ctx, store, option.AnnotationConfig, cfgMediaType, path)
+		// Add the config under its title, if one is set, so that the file
+		// store can find it by the name in the config descriptor.
+		name := option.AnnotationConfig
+		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+			name = title
+		}
+		desc, err := addFile(ctx, store, name, cfgMediaType, path)
 		if err != nil {
 			return err
 		}
 		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
+		if name != option.AnnotationConfig {
+			opts.titledConfig = &titledConfig{title: name, path: path, desc: desc}
+		}
 	} else if opts.Platform.Platform != nil {
 		blob, err := json.Marshal(opts.Platform.Platform)
 		if err != nil {
@@ -387,14 +399,18 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 			}
 		}
 		desc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageConfig, blob)
-		err = store.Push(ctx, desc, bytes.NewReader(blob))
+		// Push to the memory store, which finds content by digest only, so
+		// that a title annotation added below does not hide the config.
+		err = memoryStore.Push(ctx, desc, bytes.NewReader(blob))
 		if err != nil {
 			return err
 		}
 		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
+		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+			opts.titledConfig = &titledConfig{title: title, desc: desc}
+		}
 	}
-	memoryStore := memory.New()
 	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
 	statusHandler, metadataHandler, err := display.NewPushHandler(opts.Printer, opts.Format, opts.TTY, union)
 	if err != nil {
@@ -511,7 +527,7 @@ func doPushCommand(
 	var descs []ocispec.Descriptor
 	if len(regularRefs) > 0 || !hasStdin {
 		var err error
-		descs, err = loadFiles(ctx, store, opts.Annotations, regularRefs, statusHandler)
+		descs, err = loadFiles(ctx, store, opts.Annotations, regularRefs, statusHandler, opts.titledConfig)
 		if err != nil {
 			return err
 		}
