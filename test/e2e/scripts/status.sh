@@ -67,3 +67,5 @@ check_pod_health() {
 check_pod_health "docker-registry" "Docker Registry v2:   "
 check_pod_health "fallback-registry" "Fallback Registry:    "
 check_pod_health "zot-registry" "Zot Registry:         "
+check_pod_health "tls-registry" "TLS Registry:         "
+check_pod_health "mtls-registry" "mTLS Registry:        "

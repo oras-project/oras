@@ -113,6 +113,10 @@ jobs:
           kubectl logs -n oras-e2e-tests deployment/fallback-registry --tail=100 || true
           echo "=== Zot Registry Logs ==="
           kubectl logs -n oras-e2e-tests deployment/zot-registry --tail=100 || true
+          echo "=== TLS Registry Logs ==="
+          kubectl logs -n oras-e2e-tests deployment/tls-registry --tail=100 || true
+          echo "=== mTLS Registry Logs ==="
+          kubectl logs -n oras-e2e-tests deployment/mtls-registry --tail=100 || true
           echo "=== Test Job Logs ==="
           kubectl logs -n oras-e2e-tests job/oras-e2e-tests --tail=200 || true
 
