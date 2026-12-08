@@ -120,7 +120,7 @@ func TestRemote_clientBuilderIgnoresContainersFiles(t *testing.T) {
 	var log requestLog
 	server := newBlobServer(t, true, "", &log)
 	host := serverHost(t, server)
-	hostDir := filepath.Join(configDir, "certs.d", host)
+	hostDir := filepath.Join(configDir, "certs.d", certsDirName(host))
 	if err := os.MkdirAll(hostDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

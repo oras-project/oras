@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -308,6 +309,16 @@ func TestRemote_tlsConfig_transportProperties(t *testing.T) {
 	}
 }
 
+// certsDirName returns the certs.d subdirectory name for host. On Windows, where a
+// directory name cannot contain a colon, oras-go looks up host:port as
+// hostport, the name Docker and containerd use.
+func certsDirName(host string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ReplaceAll(host, ":", "")
+	}
+	return host
+}
+
 // useFullContainersConfig enables the containers configuration with every
 // file present: registries.conf, auth.json, policy.json, registries.d and
 // certs.d for host.
@@ -335,9 +346,9 @@ func useFullContainersConfig(t *testing.T, host, registriesConf string) {
 		RegistriesDPath:      filepath.Dir(write("registries.d/default.yaml", []byte("default-docker:\n  lookaside: file:///tmp/sigstore\n"))),
 		CertsDirPaths:        []string{filepath.Join(dir, "certs.d")},
 	}
-	write(filepath.Join("certs.d", host, "ca.crt"), localhostServerCert)
-	write(filepath.Join("certs.d", host, "client.cert"), localhostClientCert)
-	write(filepath.Join("certs.d", host, "client.key"), testingKey(localhostClientKey))
+	write(filepath.Join("certs.d", certsDirName(host), "ca.crt"), localhostServerCert)
+	write(filepath.Join("certs.d", certsDirName(host), "client.cert"), localhostClientCert)
+	write(filepath.Join("certs.d", certsDirName(host), "client.key"), testingKey(localhostClientKey))
 	configs, err := remoteconfig.LoadConfigsWithOptions(opts)
 	if err != nil {
 		t.Fatal(err)

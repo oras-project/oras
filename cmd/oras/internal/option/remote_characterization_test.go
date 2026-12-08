@@ -521,7 +521,7 @@ func useContainersConfigWithCertsDir(t *testing.T, registriesConf, host string, 
 	t.Helper()
 	t.Setenv(ContainersConfigEnv, "true")
 	dir := t.TempDir()
-	hostDir := filepath.Join(dir, "certs.d", host)
+	hostDir := filepath.Join(dir, "certs.d", certsDirName(host))
 	if err := os.MkdirAll(hostDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

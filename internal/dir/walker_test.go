@@ -18,6 +18,7 @@ package dir
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -377,6 +378,9 @@ func TestWalk_FollowSymlinks_CycleDetected(t *testing.T) {
 }
 
 func TestWalk_UnreadableSubdir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not make a directory unreadable on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("permission checks do not apply to root")
 	}
