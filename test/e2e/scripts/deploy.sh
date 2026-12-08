@@ -86,6 +86,12 @@ echo "Deploying TLS Registry..."
 kubectl apply -f "${K8S_DIR}/tls-registry.yaml"
 echo "Deploying mTLS Registry..."
 kubectl apply -f "${K8S_DIR}/mtls-registry.yaml"
+# A secret update does not roll the pods, so a re-deploy would keep the old certs
+# while the Job mounts the new CA.
+echo "Restarting TLS registries so they load the new certificates..."
+kubectl -n oras-e2e-tests rollout restart deployment/tls-registry deployment/mtls-registry
+kubectl -n oras-e2e-tests rollout status --timeout=300s deployment/tls-registry
+kubectl -n oras-e2e-tests rollout status --timeout=300s deployment/mtls-registry
 
 # Wait for deployments to be ready
 echo "Waiting for deployments to be ready..."

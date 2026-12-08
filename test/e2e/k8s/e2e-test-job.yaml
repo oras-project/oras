@@ -98,23 +98,31 @@ spec:
           echo "  Client builder:              ${ORAS_EXPERIMENTAL_CLIENT_BUILDER}"
           echo ""
 
-          # Wait for registries to be ready
+          # Wait for registries to be ready. The HTTP registries require
+          # basic auth, so an unauthenticated probe never succeeds and would
+          # skip the TLS checks below.
           echo "Waiting for registries to be ready..."
+          ready=0
           for i in $(seq 1 30); do
-            if wget -q -O- "http://${DOCKER_REGISTRY_HOST}/v2/" > /dev/null 2>&1 && \
-               wget -q -O- "http://${FALLBACK_REGISTRY_HOST}/v2/" > /dev/null 2>&1 && \
-               wget -q -O- "http://${ZOT_REGISTRY_HOST}/v2/" > /dev/null 2>&1 && \
+            if curl -fsS -u hello:oras-test "http://${DOCKER_REGISTRY_HOST}/v2/" > /dev/null && \
+               curl -fsS -u hello:oras-test "http://${FALLBACK_REGISTRY_HOST}/v2/" > /dev/null && \
+               curl -fsS -u hello:oras-test "http://${ZOT_REGISTRY_HOST}/v2/" > /dev/null && \
                curl -fsS --cacert /etc/oras-e2e/certs/ca.crt "https://${TLS_REGISTRY_HOST}/v2/" > /dev/null && \
                curl -fsS --cacert /etc/oras-e2e/certs/ca.crt \
                  --cert /etc/oras-e2e/certs/client.crt \
                  --key /etc/oras-e2e/certs/client.key \
                  "https://${MTLS_REGISTRY_HOST}/v2/" > /dev/null; then
               echo "✓ All registries are ready"
+              ready=1
               break
             fi
             echo "  Waiting... (attempt $i/30)"
             sleep 2
           done
+          if [ "$ready" -ne 1 ]; then
+            echo "✗ Registries were not ready in time"
+            exit 1
+          fi
 
           echo ""
           echo "Running e2e tests with ginkgo..."
