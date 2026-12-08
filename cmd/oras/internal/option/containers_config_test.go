@@ -335,9 +335,9 @@ func useFullContainersConfig(t *testing.T, host, registriesConf string) {
 		RegistriesDPath:      filepath.Dir(write("registries.d/default.yaml", []byte("default-docker:\n  lookaside: file:///tmp/sigstore\n"))),
 		CertsDirPaths:        []string{filepath.Join(dir, "certs.d")},
 	}
-	write(filepath.Join("certs.d", host, "ca.crt"), localhostServerCert)
-	write(filepath.Join("certs.d", host, "client.cert"), localhostClientCert)
-	write(filepath.Join("certs.d", host, "client.key"), testingKey(localhostClientKey))
+	write(filepath.Join("certs.d", certsDirName(host), "ca.crt"), localhostServerCert)
+	write(filepath.Join("certs.d", certsDirName(host), "client.cert"), localhostClientCert)
+	write(filepath.Join("certs.d", certsDirName(host), "client.key"), testingKey(localhostClientKey))
 	configs, err := remoteconfig.LoadConfigsWithOptions(opts)
 	if err != nil {
 		t.Fatal(err)
