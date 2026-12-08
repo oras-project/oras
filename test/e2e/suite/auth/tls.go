@@ -65,7 +65,7 @@ var _ = Describe("TLS registry connection", func() {
 	It("should fail against mTLS without a client certificate", func() {
 		ORASWithoutPlainHTTP("repo", "ls", mtlsHost, "--ca-file", e2eCAFile).
 			ExpectFailure().
-			MatchErrKeyWords("certificate required").
+			MatchErrKeyWords("tls: bad certificate").
 			Exec()
 	})
 })
