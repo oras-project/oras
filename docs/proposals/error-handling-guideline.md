@@ -10,7 +10,7 @@ First and foremost, make the error messages descriptive and informative. Error m
 
 - HTTP status code: optional, when the logs are generated from the server side, it's recommended to print the HTTP status code in the error description
 - Error description: describe what the error is
-- Suggestion: for those errors that have potential solution, print out the recommended solution. Versioned troubleshooting document link is nice to have
+- Suggestion: for those errors that have potential solution, print out the recommended solution. The suggestion should be self-contained so that users can resolve the problem without leaving the CLI output
 
 Second, when necessary, it is highly suggested for ORAS CLI contributors to provide recommendations for users how to resolve the problems based on the error messages they encountered. Showing descriptive words and straightforward prompt with executable commands as a potential solution is a good practice for error messages.
 
@@ -30,7 +30,7 @@ Last, error logs can also be useful for post-mortem debugging and can also be wr
 - Use the capital letter ahead of each line of any error message
 - Print human readable error message. If the error message is mainly from the server and varies by different servers, tell users that the error response is from server. This implies that users may need to contact server side for troubleshooting
 - Provide specific and actionable prompt message with argument suggestion or show the example usage for reference. (e.g, Instead of showing flag or argument options is missing, please provide available argument options and guide users to "--help" to view more examples)
-- If the actionable prompt message is too long to show in the CLI output, consider guide users to ORAS user manual or troubleshooting guide with the versioned permanent link
+- Keep the `Recommendation` self-contained. Instead of linking to external documents, describe the expected input inline (e.g., show a short example of the required format) or point users to "--help" for more examples
 - If the error message is not enough for troubleshooting, guide users to use "--verbose" to print much more detailed logs
 - If server returns an error without any [message or detail](https://github.com/opencontainers/distribution-spec/blob/v1.1.0-rc.3/spec.md#error-codes), such as the example 13 below, consider providing customized and trimmed error logs to make it clearer. The original server logs can be displayed in debug mode
 
@@ -181,7 +181,7 @@ Suggested error message:
 ```console
 $ oras push --annotation-file annotation.json ghcr.io/library/alpine:3.9
 Error: invalid annotation json file: failed to load annotations from annotation.json.
-Annotation file doesn't match the required format. Please refer to the document at https://oras.land/docs/how_to_guides/manifest_annotations
+Annotation file doesn't match the required format. The expected format is a JSON object mapping "$manifest", "$config" or a file name to its annotations, e.g. {"$manifest": {"key": "value"}, "<file>": {"key": "value"}}
 ```
 
 #### Example 8: When pushing files, if the annotation value doesn't match the required syntax

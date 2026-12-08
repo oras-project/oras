@@ -28,6 +28,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	oras "github.com/oras-project/oras-go/v3"
 	"github.com/spf13/pflag"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 const testContent = `{"$config":{"hello":"world"},"$manifest":{"foo":"bar"},"cake.txt":{"fun":"more cream"}}`
@@ -66,6 +67,24 @@ func TestPacker_parseAnnotations_err(t *testing.T) {
 	}
 	if err := opts.parseAnnotations(nil); err == nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+
+	invalidFile := filepath.Join(t.TempDir(), "invalidAnnotationFile")
+	if err := os.WriteFile(invalidFile, []byte(`{"$manifest":"invalid"}`), fs.ModePerm); err != nil {
+		t.Fatalf("Error writing %s: %v", invalidFile, err)
+	}
+	opts = Packer{
+		AnnotationFilePath: invalidFile,
+	}
+	var oErr *oerrors.Error
+	if err := opts.parseAnnotations(nil); !errors.As(err, &oErr) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := `{"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`; !strings.Contains(oErr.Recommendation, want) {
+		t.Fatalf("expected recommendation to contain %q, got %q", want, oErr.Recommendation)
+	}
+	if strings.Contains(oErr.Recommendation, "https://") {
+		t.Fatalf("expected recommendation to be self-contained, got %q", oErr.Recommendation)
 	}
 
 	opts = Packer{
