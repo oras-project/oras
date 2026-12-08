@@ -168,7 +168,7 @@ func (opts *ExecOption) MatchContent(content string) *ExecOption {
 	return opts
 }
 
-// MatchTrimedContent adds trimmed content matching to the execution.
+// MatchTrimmedContent adds trimmed content matching to the execution.
 func (opts *ExecOption) MatchTrimmedContent(content string) *ExecOption {
 	if opts.exitCode == 0 {
 		opts.stdout = append(opts.stdout, match.NewContentMatcher(content, true))
