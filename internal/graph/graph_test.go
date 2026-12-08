@@ -234,7 +234,7 @@ func TestRecursiveFindReferrers(t *testing.T) {
 		t.Fatalf("failed to create nested index referrer: %v", err)
 	}
 
-	t.Run("find referers for empty manifest list", func(t *testing.T) {
+	t.Run("find referrers for empty manifest list", func(t *testing.T) {
 		gotReferrers, err := RecursiveFindReferrers(ctx, target, []ocispec.Descriptor{}, oras.DefaultExtendedCopyGraphOptions)
 		if err != nil {
 			t.Fatalf("RecursiveFindReferrers unexpected error: %v", err)

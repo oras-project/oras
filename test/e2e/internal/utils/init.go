@@ -81,7 +81,7 @@ func init() {
 	// to simplify debugging via `go test`, TestDataRoot cannot be passed via ginkgo argument or env var
 	TestDataRoot = filepath.Join(pwd, "..", "..", "testdata")
 	if fi, err := os.Stat(TestDataRoot); err != nil || !fi.IsDir() {
-		panic(fmt.Errorf("filed to find test data in %q", TestDataRoot))
+		panic(fmt.Errorf("failed to find test data in %q", TestDataRoot))
 	}
 	BeforeSuite(func() {
 		ORASPath = os.Getenv("ORAS_PATH")
@@ -99,13 +99,13 @@ func init() {
 		}
 
 		if filepath.IsAbs(ORASPath) {
-			fmt.Printf("Testing based on pre-built binary locates in %q\n", ORASPath)
+			fmt.Printf("Testing based on pre-built binary located in %q\n", ORASPath)
 		} else if workspacePath := os.Getenv("GITHUB_WORKSPACE"); ORASPath != "" && workspacePath != "" {
 			// add workspacePath as prefix, both path env should not be empty
 			ORASPath = filepath.Join(workspacePath, ORASPath)
 			ORASPath, err = filepath.Abs(ORASPath)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			fmt.Printf("Testing based on pre-built binary locates in %q\n", ORASPath)
+			fmt.Printf("Testing based on pre-built binary located in %q\n", ORASPath)
 		} else {
 			// fallback to native build to facilitate local debugging
 			buildArgs := []string{}
@@ -116,7 +116,7 @@ func init() {
 			ORASPath, err = gexec.Build("oras.land/oras/cmd/oras", buildArgs...)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			DeferCleanup(gexec.CleanupBuildArtifacts)
-			fmt.Printf("Testing based on temp binary locates in %q\n", ORASPath)
+			fmt.Printf("Testing based on temp binary located in %q\n", ORASPath)
 		}
 
 		// Login

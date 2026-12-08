@@ -90,7 +90,7 @@ Alice is an infrastructure engineer at a multi-cloud SaaS company. She manages c
 
 Recently, a misconfigured cleanup job accidentally deleted an entire production repository. Although image builds could be recreated, many old tags still in use by customers were lost, along with their associated attestations. Old tags are particularly important for her team. For example, base images like `ubuntu` has multiple old tags `18.04`, `20.04`, etc, many enterprise customers still run old versions and those tags must remain accessible for hotfix builds, compliance audits, or rollback. The team spent hours manually recovering what they could using `docker` and `oras`, and scattered scripts, but couldn’t fully restore the original state.
 
-To prevent future incidents and meet compliance audit requirements, Alice needs a unifed, portable solution to back up an entire repository including all tags and referrers into a single archive or directory. She also wants to restore it quickly and completely if something goes wrong.
+To prevent future incidents and meet compliance audit requirements, Alice needs a unified, portable solution to back up an entire repository including all tags and referrers into a single archive or directory. She also wants to restore it quickly and completely if something goes wrong.
 
 With a holistic backup and restore solution in `oras`, Alice can capture all artifacts of a repository and recover it with confidence, improving operational resilience and audit readiness while eliminating complex manual work.
 
