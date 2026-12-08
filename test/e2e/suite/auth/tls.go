@@ -63,9 +63,11 @@ var _ = Describe("TLS registry connection", func() {
 	})
 
 	It("should fail against mTLS without a client certificate", func() {
+		// TLS 1.3 can reject the missing client certificate after the handshake,
+		// so the transport error is "bad certificate" or "broken pipe".
 		ORASWithoutPlainHTTP("repo", "ls", mtlsHost, "--ca-file", e2eCAFile).
 			ExpectFailure().
-			MatchErrKeyWords("tls: bad certificate").
+			MatchErrKeyWords("could not list repositories", mtlsHost).
 			Exec()
 	})
 })
