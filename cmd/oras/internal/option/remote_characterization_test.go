@@ -38,6 +38,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -189,6 +190,17 @@ func localhostAddress(t *testing.T, server *httptest.Server) string {
 		t.Fatal(err)
 	}
 	return "localhost:" + u.Port()
+}
+
+// certsDirName returns the certs.d subdirectory name for host. On Windows,
+// where a directory name cannot contain a colon, oras-go looks up host:port
+// as hostport, the name Docker and containerd use. See LoadCertsDirFromPaths
+// in oras-go's registry/remote/config/certsd.go (oras-project/oras-go#1810).
+func certsDirName(host string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ReplaceAll(host, ":", "")
+	}
+	return host
 }
 
 func writeTestFile(t *testing.T, dir, name string, content []byte) string {

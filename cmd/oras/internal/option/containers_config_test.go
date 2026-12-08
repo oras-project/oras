@@ -26,7 +26,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -307,16 +306,6 @@ func TestRemote_tlsConfig_transportProperties(t *testing.T) {
 	if config.InsecureSkipVerify {
 		t.Error("InsecureSkipVerify = true, want false without properties")
 	}
-}
-
-// certsDirName returns the certs.d subdirectory name for host. On Windows, where a
-// directory name cannot contain a colon, oras-go looks up host:port as
-// hostport, the name Docker and containerd use.
-func certsDirName(host string) string {
-	if runtime.GOOS == "windows" {
-		return strings.ReplaceAll(host, ":", "")
-	}
-	return host
 }
 
 // useFullContainersConfig enables the containers configuration with every
