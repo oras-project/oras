@@ -17,17 +17,20 @@ package root
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/spf13/cobra"
@@ -304,5 +307,168 @@ func Test_doAttach_reproducible_preservesUserCreated(t *testing.T) {
 	}
 	if got := root.Annotations[ocispec.AnnotationCreated]; got != "2020-01-01T00:00:00Z" {
 		t.Fatalf("user-created annotation should be preserved: got %q", got)
+	}
+}
+
+func Test_attachCmd_configTitle(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      string
+		annotations string
+		layers      []string
+		wantTitle   string
+		wantConfig  string
+		wantLayers  []string
+		wantErr     string
+	}{
+		{
+			name:        "config file with a title",
+			config:      "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "config file with a different title",
+			config:      "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"settings.json"}}`,
+			wantTitle:   "settings.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "config file without a title",
+			config:      "config.json",
+			annotations: `{"$config":{"com.example.key":"value"}}`,
+			wantTitle:   "",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "config file also attached as a layer",
+			config:      "./config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "config.json",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"config.json", "hi.txt"},
+		},
+		{
+			name:        "different file with the config title",
+			config:      "other/config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "config title same as a layer name",
+			config:      "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+			if err := os.Mkdir("other", 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string]string{
+				"hi.txt":            "hello world",
+				"config.json":       `{"foo":"bar"}`,
+				"other/config.json": `{"other":true}`,
+				"annotations.json":  tt.annotations,
+			} {
+				if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			layers := tt.layers
+			if layers == nil {
+				layers = []string{"hi.txt"}
+			}
+			wantLayers := tt.wantLayers
+			if wantLayers == nil {
+				wantLayers = layers
+			}
+
+			// prepare the subject in an OCI image layout
+			layoutDir := filepath.Join(tmpDir, "layout")
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Tag(ctx, subject, "v1"); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := attachCmd()
+			args := []string{
+				"--oci-layout",
+				"--artifact-type", "doc/example",
+				"--annotation-file", "annotations.json",
+				"--config", tt.config,
+				"--export-manifest", "manifest.json",
+				layoutDir + ":v1",
+			}
+			cmd.SetArgs(append(args, layers...))
+			cmd.SetContext(ctx)
+			err = cmd.Execute()
+			// attaching must not write the config into the working directory
+			if got, readErr := os.ReadFile("config.json"); readErr != nil || string(got) != `{"foo":"bar"}` {
+				t.Errorf("config.json = %q, %v, want it unchanged", got, readErr)
+			}
+			if _, statErr := os.Stat("settings.json"); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("settings.json was written to the working directory: %v", statErr)
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Execute() error = %v, want error containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			manifestBytes, err := os.ReadFile("manifest.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest ocispec.Manifest
+			if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if got := manifest.Config.Annotations[ocispec.AnnotationTitle]; got != tt.wantTitle {
+				t.Errorf("config title = %q, want %q", got, tt.wantTitle)
+			}
+			// reopen the layout to read the content written by the command
+			store, err = oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configBytes, err := content.FetchAll(ctx, store, manifest.Config)
+			if err != nil {
+				t.Fatalf("failed to fetch config: %v", err)
+			}
+			if got := string(configBytes); got != tt.wantConfig {
+				t.Errorf("config = %s, want %s", got, tt.wantConfig)
+			}
+
+			var gotLayers []string
+			for _, layer := range manifest.Layers {
+				gotLayers = append(gotLayers, layer.Annotations[ocispec.AnnotationTitle])
+				if _, err := content.FetchAll(ctx, store, layer); err != nil {
+					t.Errorf("failed to fetch layer %q: %v", layer.Annotations[ocispec.AnnotationTitle], err)
+				}
+			}
+			if !slices.Equal(gotLayers, wantLayers) {
+				t.Errorf("layers = %v, want %v", gotLayers, wantLayers)
+			}
+		})
 	}
 }
