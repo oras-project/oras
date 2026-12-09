@@ -16,13 +16,19 @@ limitations under the License.
 package root
 
 import (
+	"os"
+	"strconv"
+	"strings"
+
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/credential"
+	"oras.land/oras/internal/repository"
 )
 
 type logoutOptions struct {
@@ -61,11 +67,35 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		logrus.SetLevel(logrus.DebugLevel)
 	}
 
-	store, err := credential.NewStore(opts.configs...)
+	// Reject URL schemes, as login does.
+	if err := repository.RejectScheme(opts.hostname); err != nil {
+		return err
+	}
+
+	// A trailing slash is not a valid registry reference, as login rejects it.
+	if strings.HasSuffix(opts.hostname, "/") {
+		if _, err := remote.NewRegistry(opts.hostname); err != nil {
+			return err
+		}
+	}
+
+	resource, err := properties.ParseResource(opts.hostname)
 	if err != nil {
 		return err
 	}
-	resource, err := properties.ParseResource(opts.hostname)
+
+	// Path-scoped logout is only available when the containers configuration
+	// feature flag is enabled.
+	if resource.Path != "" {
+		enabled, _ := strconv.ParseBool(os.Getenv(option.ContainersConfigEnv))
+		if !enabled {
+			if _, err := remote.NewRegistry(opts.hostname); err != nil {
+				return err
+			}
+		}
+	}
+
+	store, err := credential.NewStore(opts.configs...)
 	if err != nil {
 		return err
 	}
