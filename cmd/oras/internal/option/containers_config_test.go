@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -664,9 +665,10 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 		},
 	}
 	transport := &properties.Transport{
-		CACerts: []string{"certs.d/ca.crt"},
-		Cert:    "certs.d/client.cert",
-		Key:     "certs.d/client.key",
+		CACerts:     []string{"certs.d/ca.crt"},
+		Cert:        "certs.d/client.cert",
+		Key:         "certs.d/client.key",
+		HeaderFlags: map[string]string{"x-test": "preset", "X-Other": "kept"}, //nolint:staticcheck // SA1019: checks the deprecated field is cleared
 	}
 	opts.applyPrimaryTransportFlags(transport)
 	if transport.CACert != "ca.pem" {
@@ -681,10 +683,16 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 	if !transport.Insecure {
 		t.Error("Insecure = false, want true")
 	}
-	if got, want := transport.HeaderFlags["X-Test"], "two"; got != want {
-		t.Errorf("HeaderFlags[X-Test] = %q, want %q", got, want)
+	if got, want := transport.Header["X-Test"], []string{"one", "two"}; !slices.Equal(got, want) {
+		t.Errorf("Header[X-Test] = %q, want %q", got, want)
 	}
-	if _, ok := transport.HeaderFlags["X-Empty"]; ok {
-		t.Error("HeaderFlags contains X-Empty, want the empty value skipped")
+	if _, ok := transport.HeaderFlags["x-test"]; ok { //nolint:staticcheck // SA1019: checks the deprecated field is cleared
+		t.Error("HeaderFlags contains x-test, want the entry replaced by the --header flag")
+	}
+	if got := transport.HeaderFlags["X-Other"]; got != "kept" { //nolint:staticcheck // SA1019: checks the deprecated field is kept
+		t.Errorf("HeaderFlags[X-Other] = %q, want an unrelated entry kept", got)
+	}
+	if got := transport.Header.Values("X-Empty"); len(got) != 0 {
+		t.Errorf("Header[X-Empty] = %q, want no values", got)
 	}
 }

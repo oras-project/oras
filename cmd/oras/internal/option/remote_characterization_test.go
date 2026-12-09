@@ -413,15 +413,11 @@ func TestCharacterization_copySharesAuthCacheForSameCredential(t *testing.T) {
 	}
 }
 
-// HeaderFlags is map[string]string and buildHeader uses Header.Set, so a
-// repeated --header name keeps one value on every ClientBuilder path. The
-// value kept is the last one parsed. oras-go is unchanged. The default client
-// still sends every value, because its header map is []string.
-func TestCharacterization_repeatedHeaderKeepsOneValue(t *testing.T) {
+// A repeated --header name sends every value, in order, on every client mode:
+// the ClientBuilder paths pass the values through Transport.Header, as the
+// default client does with its http.Header.
+func TestCharacterization_repeatedHeaderSendsEveryValue(t *testing.T) {
 	for _, mode := range registryClientModes {
-		if mode.name == "default" {
-			continue
-		}
 		t.Run(mode.name, func(t *testing.T) {
 			mode.setup(t)
 			var log requestLog
@@ -444,8 +440,8 @@ func TestCharacterization_repeatedHeaderKeepsOneValue(t *testing.T) {
 			}
 			for _, r := range requests {
 				values := r.header.Values(characterizationHeader)
-				if len(values) != 1 || strings.TrimSpace(values[0]) != "two" {
-					t.Errorf("%s = %q, want one value %q: HeaderFlags keeps a single value per name", characterizationHeader, values, "two")
+				if len(values) != 2 || strings.TrimSpace(values[0]) != "one" || strings.TrimSpace(values[1]) != "two" {
+					t.Errorf("%s = %q, want both values %q and %q", characterizationHeader, values, "one", "two")
 				}
 			}
 		})
