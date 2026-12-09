@@ -132,11 +132,11 @@ scripts/release.sh --dry-run tag VERSION COMMIT_SHA
 
 ## Post-release tasks
 
-- Review and merge the [oras-www](https://github.com/oras-project/oras-www) pull requests that its [`sync-oras-releases`](https://github.com/oras-project/oras-www/blob/main/.github/workflows/sync-oras-releases.yml) workflow opens as the `oras-project-release-bot` GitHub App. The workflow runs daily; to get the pull request sooner, start it with `workflow_dispatch` and set `release` to `VERSION`. Replace `X.Y` with the release series:
-  - For a new minor release (`X.Y.0`), `automation/docs-X.Y` adds the `X.Y` docs version, or promotes `X.Y-preview`, bumps the pinned versions and the homepage installation snippet, and regenerates the command reference.
-  - For a patch release, `automation/docs-X.Y-patch` updates `versions-map`, the pinned versions and the command reference of `X.Y`.
+- Review and merge the [oras-www](https://github.com/oras-project/oras-www) pull requests that its [`sync-oras-releases`](https://github.com/oras-project/oras-www/blob/main/.github/workflows/sync-oras-releases.yml) workflow opens as the `oras-project-release-bot` GitHub App. The workflow runs daily; to get the pull request sooner, start it with `workflow_dispatch`, set `release` to `VERSION`, and set `dry_run` to false. Replace `X.Y` with the release series:
+  - For a new minor release (`X.Y.0`), `automation/docs-X.Y` adds the `X.Y` docs version, or promotes `X.Y-preview`, bumps the pinned versions and the homepage installation snippet, and regenerates the command reference. If `X.Y.0` was not published and the first release is `X.Y.1`, add the docs version by hand.
+  - For a patch release, `automation/docs-X.Y-patch` updates `versions-map`, the pinned versions, the homepage installation snippet if needed, and the command reference of `X.Y`.
   - After a new minor version is merged, `automation/retire-docs` removes the oldest docs version so that three minor versions remain.
-  - Each pull request lists what the workflow cannot fill in, such as the sample `oras version` output, the "Go X or later" line, and the signature time and attestation digest in `verifying_binaries.mdx`. Fix those on the pull request before merging it.
+  - Each pull request lists what the workflow cannot fill in, such as the sample `oras version` output, the "Go X or later" line, the signature time and attestation digest in `verifying_binaries.mdx`, and whether WinGet and setup-oras already offer the release. Fix those on the pull request before merging it.
   - Link the pull requests from the release-vote or announcement thread.
   - The release is not finished until these pull requests are open and reviewed. If the workflow does not open one within a day of the release, start it by hand or open the pull request yourself.
 - For a pre-release, the workflow opens no pull request. To publish preview docs, add an `X.Y-preview` version by hand in oras-www, following [`tools/genclidoc/README.md`](https://github.com/oras-project/oras-www/blob/main/tools/genclidoc/README.md).
