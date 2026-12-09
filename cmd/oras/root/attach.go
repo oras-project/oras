@@ -202,7 +202,32 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 		store.TarModTime = &t
 	}
 
-	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler, nil)
+	var configDesc *ocispec.Descriptor
+	var config *titledConfig
+	if opts.manifestConfigRef != "" {
+		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
+		if err != nil {
+			return ocispec.Descriptor{}, err
+		}
+		// Add the config under its title, if one is set, so that the file
+		// store can find it by the name in the config descriptor.
+		configAnnotations := opts.Annotations[option.AnnotationConfig]
+		name := option.AnnotationConfig
+		if title := configAnnotations[ocispec.AnnotationTitle]; title != "" {
+			name = title
+		}
+		desc, err := addFile(ctx, store, name, cfgMediaType, path)
+		if err != nil {
+			return ocispec.Descriptor{}, err
+		}
+		desc.Annotations = configAnnotations
+		configDesc = &desc
+		if name != option.AnnotationConfig {
+			config = &titledConfig{title: name, path: path, desc: desc}
+		}
+	}
+
+	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler, config)
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
@@ -219,21 +244,10 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	graphCopyOptions.PostCopy = statusHandler.PostCopy
 
 	packOpts := buildAttachPackOpts(opts, subject, descs)
+	packOpts.ConfigDescriptor = configDesc
 	// make manifest reproducible
 	opts.ApplyReproducible(&packOpts)
 
-	if opts.manifestConfigRef != "" {
-		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
-		if err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		desc, err := addFile(ctx, store, option.AnnotationConfig, cfgMediaType, path)
-		if err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		desc.Annotations = opts.Annotations[option.AnnotationConfig]
-		packOpts.ConfigDescriptor = &desc
-	}
 	pack := func() (ocispec.Descriptor, error) {
 		return oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, opts.artifactType, packOpts)
 	}
