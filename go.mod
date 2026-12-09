@@ -7,7 +7,7 @@ require (
 	github.com/morikuni/aec v1.1.0
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
-	github.com/oras-project/oras-go/v3 v3.1.1-0.20261203163403-01d4c46ab6ba
+	github.com/oras-project/oras-go/v3 v3.1.1-0.20261209101034-f1076c84b4f7
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
