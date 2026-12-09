@@ -96,6 +96,7 @@ type Remote struct {
 	CertFilePath    string
 	KeyFilePath     string
 	Insecure        bool
+	KeyExchanges    []string
 	Configs         []string
 	Username        string
 	secretFromStdin bool
@@ -157,6 +158,7 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 	fs.StringVar(&remo.CACertFilePath, remo.flagPrefix+caFileFlag, "", "server certificate authority file for the remote "+description+"registry")
 	fs.StringVarP(&remo.CertFilePath, remo.flagPrefix+certFileFlag, "", "", "client certificate file for the remote "+description+"registry")
 	fs.StringVarP(&remo.KeyFilePath, remo.flagPrefix+keyFileFlag, "", "", "client private key file for the remote "+description+"registry")
+	fs.StringSliceVar(&remo.KeyExchanges, remo.flagPrefix+tlsKeyExchangeFlag, nil, "TLS key exchanges to offer to the "+description+"registry, e.g. `mlkem1024,secp384r1mlkem1024`; default: Go's defaults, which prefer hybrid post-quantum key exchanges")
 	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`")
 	fs.StringArrayVar(&remo.Configs, remo.flagPrefix+"registry-config", nil, "`path` of the authentication file for "+description+"registry")
 	fs.StringArrayVarP(&remo.headerFlags, remo.flagPrefix+"header", shortHeader, nil, "add custom headers to "+description+"requests")
@@ -196,6 +198,9 @@ func (remo *Remote) Parse(cmd *cobra.Command) error {
 		return err
 	}
 	if err := oerrors.CheckRequiredTogetherFlags(cmd.Flags(), certFileAndKeyFileFlags...); err != nil {
+		return err
+	}
+	if _, err := parseTLSKeyExchanges(remo.KeyExchanges); err != nil {
 		return err
 	}
 	return remo.readSecret(cmd)
@@ -281,6 +286,14 @@ func (remo *Remote) tlsConfig(transport *properties.Transport) (*tls.Config, err
 	config := &tls.Config{
 		InsecureSkipVerify: remo.Insecure,
 	}
+	curves, err := parseTLSKeyExchanges(remo.KeyExchanges)
+	if err != nil {
+		return nil, err
+	}
+	if len(curves) == 0 && transport != nil {
+		curves = slices.Clone(transport.CurvePreferences)
+	}
+	config.CurvePreferences = curves
 	var caFiles []string
 	certFile, keyFile := remo.CertFilePath, remo.KeyFilePath
 	if transport != nil {
@@ -297,7 +310,6 @@ func (remo *Remote) tlsConfig(transport *properties.Transport) (*tls.Config, err
 		caFiles = append(caFiles, remo.CACertFilePath)
 	}
 	if len(caFiles) != 0 {
-		var err error
 		config.RootCAs, err = crypto.LoadCertPool(caFiles...)
 		if err != nil {
 			return nil, err
