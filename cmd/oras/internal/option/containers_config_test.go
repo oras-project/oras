@@ -692,4 +692,7 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 	if got := transport.HeaderFlags["X-Other"]; got != "kept" { //nolint:staticcheck // SA1019: checks the deprecated field is kept
 		t.Errorf("HeaderFlags[X-Other] = %q, want an unrelated entry kept", got)
 	}
+	if got := transport.Header.Values("X-Empty"); len(got) != 0 {
+		t.Errorf("Header[X-Empty] = %q, want no values", got)
+	}
 }
