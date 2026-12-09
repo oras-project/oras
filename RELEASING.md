@@ -132,15 +132,15 @@ scripts/release.sh --dry-run tag VERSION COMMIT_SHA
 
 ## Post-release tasks
 
-- Open a pull request in [oras-www](https://github.com/oras-project/oras-www) and complete the following checklist, replacing `X.Y` with the release series and `VERSION` with the full release version:
-  - For a new minor or preview release, add the version to `versions.json`, `versions-map`, `versioned_docs/`, and `versioned_sidebars/`, following the preview-to-GA steps in `tools/refresh-commands.sh`.
-  - In `versions-map`, set the `X.Y` line to `X.Y VERSION`, run `npm run refresh-commands`, and commit the regenerated `versioned_docs/version-X.Y/commands/` files.
-  - In `versioned_docs/version-X.Y/installation.mdx`, update every pinned version, including download snippets, direct links, `go install`, the `ghcr.io/oras-project/oras` image, and the `doras` alias, then refresh the sample `oras version` output from the released binary.
-  - In `versioned_docs/version-X.Y/how_to_guides/verifying_binaries.mdx`, update the example version and asset file names.
-  - In `src/components/ORAS_CLI/index.jsx`, update the homepage installation snippet.
-  - Publish a blog post for a minor release; a blog post is optional for a patch release.
-  - Link the pull request from the release-vote or announcement thread.
-  - The release is not finished until this pull request is open.
+- Review and merge the [oras-www](https://github.com/oras-project/oras-www) pull requests that its [`sync-oras-releases`](https://github.com/oras-project/oras-www/blob/main/.github/workflows/sync-oras-releases.yml) workflow opens as the `oras-project-release-bot` GitHub App. The workflow runs daily; to get the pull request sooner, start it with `workflow_dispatch` and set `release` to `VERSION`. Replace `X.Y` with the release series:
+  - For a new minor release (`X.Y.0`), `automation/docs-X.Y` adds the `X.Y` docs version, or promotes `X.Y-preview`, bumps the pinned versions and the homepage installation snippet, and regenerates the command reference.
+  - For a patch release, `automation/docs-X.Y-patch` updates `versions-map`, the pinned versions and the command reference of `X.Y`.
+  - After a new minor version is merged, `automation/retire-docs` removes the oldest docs version so that three minor versions remain.
+  - Each pull request lists what the workflow cannot fill in, such as the sample `oras version` output, the "Go X or later" line, and the signature time and attestation digest in `verifying_binaries.mdx`. Fix those on the pull request before merging it.
+  - Link the pull requests from the release-vote or announcement thread.
+  - The release is not finished until these pull requests are open and reviewed. If the workflow does not open one within a day of the release, start it by hand or open the pull request yourself.
+- For a pre-release, the workflow opens no pull request. To publish preview docs, add an `X.Y-preview` version by hand in oras-www, following [`tools/genclidoc/README.md`](https://github.com/oras-project/oras-www/blob/main/tools/genclidoc/README.md).
+- In oras-www, publish a blog post for a minor release; a blog post is optional for a patch release. Update or add pages for new features and for features that are no longer experimental.
 - Announce the release in Slack `#oras`.
 - Publish applicable security advisories after the release has shipped.
 
