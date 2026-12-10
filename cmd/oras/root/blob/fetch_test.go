@@ -24,9 +24,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/iotest"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"oras.land/oras/internal/testutils"
@@ -79,7 +81,25 @@ func (s *corruptedStore) Fetch(_ context.Context, target ocispec.Descriptor) (io
 	return io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("x"), int(target.Size)))), nil
 }
 
-func Test_fetchBlobOptions_doFetch_mismatchedDigest(t *testing.T) {
+var errInterrupted = errors.New("connection reset by peer")
+
+// interruptedStore serves the first half of each blob and then fails.
+type interruptedStore struct {
+	*memory.Store
+}
+
+func (s *interruptedStore) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
+	rc, err := s.Store.Fetch(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(io.LimitReader(rc, target.Size/2), iotest.ErrReader(errInterrupted)), rc}, nil
+}
+
+func Test_fetchBlobOptions_doFetch_failedFetch(t *testing.T) {
 	ctx := context.Background()
 	src := memory.New()
 	blob := []byte("test")
@@ -95,36 +115,53 @@ func Test_fetchBlobOptions_doFetch_mismatchedDigest(t *testing.T) {
 	if err := src.Tag(ctx, desc, tag); err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	existing := filepath.Join(dir, "existing")
+
+	tests := []struct {
+		name    string
+		src     oras.ReadOnlyTarget
+		wantErr error
+	}{
+		{name: "mismatched digest", src: &corruptedStore{Store: src}, wantErr: content.ErrMismatchedDigest},
+		{name: "interrupted download", src: &interruptedStore{Store: src}, wantErr: errInterrupted},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			existing := filepath.Join(dir, "existing")
+			if err := os.WriteFile(existing, []byte("original"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			missing := filepath.Join(dir, "missing")
+
+			for _, path := range []string{existing, missing} {
+				var opts fetchBlobOptions
+				opts.Reference = tag
+				opts.outputPath = path
+				if _, err := opts.doFetch(ctx, tt.src); !errors.Is(err, tt.wantErr) {
+					t.Fatalf("doFetch() to %s error = %v, want %v", filepath.Base(path), err, tt.wantErr)
+				}
+			}
+			if got, err := os.ReadFile(existing); err != nil || string(got) != "original" {
+				t.Fatalf("existing file = %q, %v, want it unchanged", got, err)
+			}
+			if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("stat missing file error = %v, want %v", err, fs.ErrNotExist)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("output directory has %d entries, want 1", len(entries))
+			}
+		})
+	}
+
+	// a successful fetch replaces an existing file
+	existing := filepath.Join(t.TempDir(), "existing")
 	if err := os.WriteFile(existing, []byte("original"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	missing := filepath.Join(dir, "missing")
-
-	for _, path := range []string{existing, missing} {
-		var opts fetchBlobOptions
-		opts.Reference = tag
-		opts.outputPath = path
-		if _, err := opts.doFetch(ctx, &corruptedStore{Store: src}); !errors.Is(err, content.ErrMismatchedDigest) {
-			t.Fatalf("doFetch() to %s error = %v, want %v", filepath.Base(path), err, content.ErrMismatchedDigest)
-		}
-	}
-	if got, err := os.ReadFile(existing); err != nil || string(got) != "original" {
-		t.Fatalf("existing file = %q, %v, want it unchanged", got, err)
-	}
-	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("stat missing file error = %v, want %v", err, fs.ErrNotExist)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("output directory has %d entries, want 1", len(entries))
-	}
-
-	// a successful fetch replaces the existing file
 	var opts fetchBlobOptions
 	opts.Reference = tag
 	opts.outputPath = existing
