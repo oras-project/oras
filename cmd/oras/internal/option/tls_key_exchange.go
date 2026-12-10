@@ -58,3 +58,14 @@ func parseTLSKeyExchanges(names []string) ([]tls.CurveID, error) {
 	}
 	return curves, nil
 }
+
+// parseKeyExchanges parses the --tls-key-exchange flag once and keeps the
+// result for tlsConfig and applyPrimaryTransportFlags.
+func (remo *Remote) parseKeyExchanges() error {
+	curves, err := parseTLSKeyExchanges(remo.KeyExchanges)
+	if err != nil {
+		return err
+	}
+	remo.keyExchanges = curves
+	return nil
+}

@@ -16,13 +16,16 @@ limitations under the License.
 package option
 
 import (
+	"context"
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	"github.com/sirupsen/logrus"
 )
 
 // negotiate runs a TLS handshake from the remote's TLS config against a test
@@ -35,6 +38,9 @@ func negotiate(t *testing.T, remo *Remote, serverCurves []tls.CurveID) (tls.Curv
 	ts.StartTLS()
 	defer ts.Close()
 
+	if err := remo.parseKeyExchanges(); err != nil {
+		t.Fatalf("parseKeyExchanges() error = %v", err)
+	}
 	config, err := remo.tlsConfig(nil)
 	if err != nil {
 		t.Fatalf("tlsConfig() error = %v", err)
@@ -114,11 +120,95 @@ func TestRemote_tlsConfig_transportKeyExchanges(t *testing.T) {
 	}
 
 	remo := &Remote{KeyExchanges: []string{"secp384r1mlkem1024"}}
+	if err := remo.parseKeyExchanges(); err != nil {
+		t.Fatalf("parseKeyExchanges() error = %v", err)
+	}
 	config, err = remo.tlsConfig(transport)
 	if err != nil {
 		t.Fatalf("tlsConfig() error = %v", err)
 	}
 	if !slices.Equal(config.CurvePreferences, []tls.CurveID{tls.SecP384r1MLKEM1024}) {
 		t.Errorf("CurvePreferences = %v, want the flag's [SecP384r1MLKEM1024]", config.CurvePreferences)
+	}
+}
+
+// newKeyExchangeServer serves characterizationBlob over TLS and accepts only
+// the given key exchanges.
+func newKeyExchangeServer(t *testing.T, curves []tls.CurveID) *httptest.Server {
+	t.Helper()
+	blobPath := "/v2/repo/blobs/" + digest.FromBytes(characterizationBlob).String()
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == blobPath {
+			_, _ = w.Write(characterizationBlob)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	server.TLS = loadTestingTLSConfig()
+	server.TLS.CurvePreferences = curves
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server
+}
+
+func fetchBlobError(opts *Remote, reference string) error {
+	repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+	if err != nil {
+		return err
+	}
+	rc, err := repo.Fetch(context.Background(), characterizationBlobDescriptor())
+	if err != nil {
+		return err
+	}
+	return rc.Close()
+}
+
+func TestRemote_tlsKeyExchange_experimentalClients(t *testing.T) {
+	for _, mode := range []struct {
+		name  string
+		setup func(t *testing.T)
+	}{
+		{"containers configuration", func(t *testing.T) { useContainersConfig(t, "") }},
+		{"client builder", useClientBuilder},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			mode.setup(t)
+			host := serverHost(t, newKeyExchangeServer(t, []tls.CurveID{tls.MLKEM1024}))
+
+			// Go's defaults do not offer pure ML-KEM-1024, so the
+			// handshake fails without the flag.
+			opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified}
+			if err := fetchBlobError(&opts, host+"/repo"); err == nil {
+				t.Fatal("Fetch() succeeded without --tls-key-exchange, want a handshake failure")
+			}
+
+			// The flag reaches the client's transport.
+			opts = Remote{Insecure: true, KeyExchanges: []string{"mlkem1024"}, plainHTTP: plainHTTPNotSpecified}
+			if err := opts.parseKeyExchanges(); err != nil {
+				t.Fatalf("parseKeyExchanges() error = %v", err)
+			}
+			fetchCharacterizationBlob(t, &opts, host+"/repo")
+		})
+	}
+}
+
+func TestApplyPrimaryTransportFlags_keyExchanges(t *testing.T) {
+	// No --header flag, so applyPrimaryTransportFlags returns early after
+	// the TLS settings.
+	opts := Remote{KeyExchanges: []string{"secp384r1mlkem1024"}}
+	if err := opts.parseKeyExchanges(); err != nil {
+		t.Fatalf("parseKeyExchanges() error = %v", err)
+	}
+	transport := &properties.Transport{CurvePreferences: []tls.CurveID{tls.X25519}}
+	opts.applyPrimaryTransportFlags(transport)
+	if want := []tls.CurveID{tls.SecP384r1MLKEM1024}; !slices.Equal(transport.CurvePreferences, want) {
+		t.Errorf("CurvePreferences = %v, want the flag's %v", transport.CurvePreferences, want)
+	}
+
+	// Without the flag, the registry configuration's value is kept.
+	transport = &properties.Transport{CurvePreferences: []tls.CurveID{tls.MLKEM1024}}
+	(&Remote{}).applyPrimaryTransportFlags(transport)
+	if want := []tls.CurveID{tls.MLKEM1024}; !slices.Equal(transport.CurvePreferences, want) {
+		t.Errorf("CurvePreferences = %v, want %v kept", transport.CurvePreferences, want)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,7 +271,8 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 // applyPrimaryTransportFlags merges CLI transport flags into the primary
 // registry transport. --ca-file sets CACert, which replaces the system roots,
 // and leaves the certs.d CAs in CACerts. --cert-file and --key-file replace
-// the certs.d client certificate. --insecure sets Insecure. --header values go
+// the certs.d client certificate. --insecure sets Insecure.
+// --tls-key-exchange replaces CurvePreferences. --header values go
 // to Transport.Header, so a repeated name sends every value, as the default
 // client does. A HeaderFlags entry with the same name, compared
 // case-insensitively, is removed so that the --header flag wins.
@@ -284,6 +286,9 @@ func (remo *Remote) applyPrimaryTransportFlags(transport *properties.Transport) 
 	}
 	if remo.Insecure {
 		transport.Insecure = true
+	}
+	if len(remo.keyExchanges) > 0 {
+		transport.CurvePreferences = slices.Clone(remo.keyExchanges)
 	}
 	if len(remo.headers) == 0 {
 		return
