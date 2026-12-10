@@ -197,32 +197,49 @@ func Test_periodicManager_usesFinalDescriptor(t *testing.T) {
 	}
 }
 
-func Test_periodicManager_unknownDigestAndSize(t *testing.T) {
-	f := newPeriodicFixture(t)
-	// a blob streamed from stdin has no digest or size while it is uploading
-	desc := ocispec.Descriptor{
-		MediaType:   ocispec.MediaTypeImageLayer,
-		Size:        -1,
-		Annotations: map[string]string{ocispec.AnnotationTitle: "data.bin"},
+func Test_periodicManager_unknownDigestOrSize(t *testing.T) {
+	// A blob streamed from stdin has no digest or size while it is uploading.
+	// Each is left out on its own when it is unknown.
+	known := digest.FromString("data.bin")
+	tests := []struct {
+		name   string
+		digest digest.Digest
+		size   int64
+		want   string
+	}{
+		{"unknown digest and size", "", -1, "Uploading data.bin  2 KB  "},
+		{"known digest, unknown size", known, -1, "Uploading " + known.Encoded()[:12] + " data.bin  2 KB  "},
+		{"unknown digest, known size", "", 4096, "Uploading data.bin  2 KB / 4 KB  "},
 	}
-	tracker, err := f.manager.Track(desc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tracker.Update(progress.Status{State: progress.StateTransmitting, Offset: 2048}); err != nil {
-		t.Fatal(err)
-	}
-	f.advance(time.Minute)
-	f.fire()
-	got := f.reported()
-	if len(got) != 1 {
-		t.Fatalf("reported %d lines, want 1: %q", len(got), got)
-	}
-	if want := "Uploading data.bin  2 KB  "; !strings.HasPrefix(got[0], want) {
-		t.Errorf("line %q does not start with %q", got[0], want)
-	}
-	if strings.Contains(got[0], "/ -1 B") {
-		t.Errorf("line %q shows the unknown size", got[0])
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPeriodicFixture(t)
+			desc := ocispec.Descriptor{
+				MediaType:   ocispec.MediaTypeImageLayer,
+				Digest:      tt.digest,
+				Size:        tt.size,
+				Annotations: map[string]string{ocispec.AnnotationTitle: "data.bin"},
+			}
+			tracker, err := f.manager.Track(desc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tracker.Update(progress.Status{State: progress.StateTransmitting, Offset: 2048}); err != nil {
+				t.Fatal(err)
+			}
+			f.advance(time.Minute)
+			f.fire()
+			got := f.reported()
+			if len(got) != 1 {
+				t.Fatalf("reported %d lines, want 1: %q", len(got), got)
+			}
+			if !strings.HasPrefix(got[0], tt.want) {
+				t.Errorf("line %q does not start with %q", got[0], tt.want)
+			}
+			if strings.Contains(got[0], "-1 B") {
+				t.Errorf("line %q shows the unknown size", got[0])
+			}
+		})
 	}
 }
 
