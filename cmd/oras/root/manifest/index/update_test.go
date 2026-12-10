@@ -38,6 +38,7 @@ type testUpdateDisplayStatus struct {
 	onManifestRemovedError bool
 	onManifestAddedError   bool
 	onIndexMergedError     bool
+	removed                []digest.Digest
 }
 
 func (tds *testUpdateDisplayStatus) OnFetching(_ string) error {
@@ -68,10 +69,11 @@ func (tds *testUpdateDisplayStatus) OnIndexPushed(_ string) error {
 	return nil
 }
 
-func (tds *testUpdateDisplayStatus) OnManifestRemoved(_ digest.Digest) error {
+func (tds *testUpdateDisplayStatus) OnManifestRemoved(d digest.Digest) error {
 	if tds.onManifestRemovedError {
 		return fmt.Errorf("OnManifestRemoved error")
 	}
+	tds.removed = append(tds.removed, d)
 	return nil
 }
 
@@ -111,7 +113,7 @@ func Test_doRemoveManifests(t *testing.T) {
 	tests := []struct {
 		name          string
 		manifests     []ocispec.Descriptor
-		digestSet     map[digest.Digest]bool
+		digests       []digest.Digest
 		displayStatus status.ManifestIndexUpdateHandler
 		indexRef      string
 		want          []ocispec.Descriptor
@@ -120,7 +122,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "remove one matched item",
 			manifests:     []ocispec.Descriptor{A, B, C},
-			digestSet:     map[digest.Digest]bool{B.Digest: false},
+			digests:       []digest.Digest{B.Digest},
 			displayStatus: &testUpdateDisplayStatus{},
 			indexRef:      "test01",
 			want:          []ocispec.Descriptor{A, C},
@@ -129,7 +131,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "remove all matched items",
 			manifests:     []ocispec.Descriptor{A, B, A, C, A, A, A},
-			digestSet:     map[digest.Digest]bool{A.Digest: false},
+			digests:       []digest.Digest{A.Digest},
 			displayStatus: &testUpdateDisplayStatus{},
 			indexRef:      "test02",
 			want:          []ocispec.Descriptor{B, C},
@@ -138,7 +140,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "remove correctly when there is only one item",
 			manifests:     []ocispec.Descriptor{A},
-			digestSet:     map[digest.Digest]bool{A.Digest: false},
+			digests:       []digest.Digest{A.Digest},
 			displayStatus: &testUpdateDisplayStatus{},
 			indexRef:      "test03",
 			want:          []ocispec.Descriptor{},
@@ -147,7 +149,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "remove multiple distinct manifests",
 			manifests:     []ocispec.Descriptor{A, B, C},
-			digestSet:     map[digest.Digest]bool{A.Digest: false, C.Digest: false},
+			digests:       []digest.Digest{A.Digest, C.Digest},
 			displayStatus: &testUpdateDisplayStatus{},
 			indexRef:      "test04",
 			want:          []ocispec.Descriptor{B},
@@ -156,7 +158,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "remove multiple duplicate manifests",
 			manifests:     []ocispec.Descriptor{A, B, C, C, B, A, B},
-			digestSet:     map[digest.Digest]bool{A.Digest: false, C.Digest: false},
+			digests:       []digest.Digest{A.Digest, C.Digest},
 			displayStatus: &testUpdateDisplayStatus{},
 			indexRef:      "test05",
 			want:          []ocispec.Descriptor{B, B, B},
@@ -165,7 +167,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "return error when deleting a nonexistent item",
 			manifests:     []ocispec.Descriptor{A, C},
-			digestSet:     map[digest.Digest]bool{B.Digest: false},
+			digests:       []digest.Digest{B.Digest},
 			displayStatus: &testUpdateDisplayStatus{},
 			indexRef:      "test06",
 			want:          nil,
@@ -174,7 +176,7 @@ func Test_doRemoveManifests(t *testing.T) {
 		{
 			name:          "handler error",
 			manifests:     []ocispec.Descriptor{A, B, C},
-			digestSet:     map[digest.Digest]bool{B.Digest: false},
+			digests:       []digest.Digest{B.Digest},
 			displayStatus: &testUpdateDisplayStatus{onManifestRemovedError: true},
 			indexRef:      "test07",
 			want:          nil,
@@ -183,13 +185,70 @@ func Test_doRemoveManifests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := doRemoveManifests(tt.manifests, tt.digestSet, tt.displayStatus, tt.indexRef)
+			got, err := doRemoveManifests(tt.manifests, tt.digests, tt.displayStatus, tt.indexRef)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("removeManifestsFromIndex() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("removeManifestsFromIndex() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_removeManifests_reportedRemovals(t *testing.T) {
+	missing := digest.FromString("not in the index")
+	tests := []struct {
+		name        string
+		manifests   []ocispec.Descriptor
+		remove      []digest.Digest
+		want        []ocispec.Descriptor
+		wantRemoved []digest.Digest
+		wantErr     string
+	}{
+		{
+			name:        "report removals in the order given",
+			manifests:   []ocispec.Descriptor{A, B, C},
+			remove:      []digest.Digest{C.Digest, A.Digest, B.Digest},
+			want:        []ocispec.Descriptor{},
+			wantRemoved: []digest.Digest{C.Digest, A.Digest, B.Digest},
+		},
+		{
+			name:        "report a repeated digest once",
+			manifests:   []ocispec.Descriptor{A, B, C},
+			remove:      []digest.Digest{C.Digest, A.Digest, C.Digest},
+			want:        []ocispec.Descriptor{B},
+			wantRemoved: []digest.Digest{C.Digest, A.Digest},
+		},
+		{
+			name:      "report nothing when a digest does not exist in the index",
+			manifests: []ocispec.Descriptor{A, B, C},
+			remove:    []digest.Digest{A.Digest, B.Digest, C.Digest, missing},
+			wantErr:   missing.String() + " does not exist in the index test",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts updateOptions
+			opts.Reference = "test"
+			for _, d := range tt.remove {
+				opts.removeArguments = append(opts.removeArguments, d.String())
+			}
+			handler := &testUpdateDisplayStatus{}
+			got, err := removeManifests(handler, tt.manifests, nil, opts)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("removeManifests() error = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("removeManifests() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("removeManifests() = %v, want %v", got, tt.want)
+			}
+			if !reflect.DeepEqual(handler.removed, tt.wantRemoved) {
+				t.Errorf("reported removals = %v, want %v", handler.removed, tt.wantRemoved)
 			}
 		})
 	}

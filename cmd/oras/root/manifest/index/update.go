@@ -253,28 +253,42 @@ func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 }
 
 func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, _ oras.ReadOnlyTarget, opts updateOptions) ([]ocispec.Descriptor, error) {
-	// create a set of digests to speed up the remove
-	digestToRemove := make(map[digest.Digest]bool)
+	digestsToRemove := make([]digest.Digest, 0, len(opts.removeArguments))
 	for _, manifestRef := range opts.removeArguments {
-		digestToRemove[digest.Digest(manifestRef)] = false
+		digestsToRemove = append(digestsToRemove, digest.Digest(manifestRef))
 	}
-	return doRemoveManifests(manifests, digestToRemove, handler, opts.Reference)
+	return doRemoveManifests(manifests, digestsToRemove, handler, opts.Reference)
 }
 
-func doRemoveManifests(originalManifests []ocispec.Descriptor, digestToRemove map[digest.Digest]bool, handler status.ManifestIndexUpdateHandler, indexRef string) ([]ocispec.Descriptor, error) {
+// doRemoveManifests removes the manifests with the given digests. It fails
+// before reporting any removal if a digest is not in the index, and reports
+// each removed digest once, in the order given.
+func doRemoveManifests(originalManifests []ocispec.Descriptor, digestsToRemove []digest.Digest, handler status.ManifestIndexUpdateHandler, indexRef string) ([]ocispec.Descriptor, error) {
+	// create a set of digests to speed up the remove
+	found := make(map[digest.Digest]bool, len(digestsToRemove))
+	for _, d := range digestsToRemove {
+		found[d] = false
+	}
 	manifests := []ocispec.Descriptor{}
 	for _, m := range originalManifests {
-		if _, exists := digestToRemove[m.Digest]; exists {
-			digestToRemove[m.Digest] = true
+		if _, exists := found[m.Digest]; exists {
+			found[m.Digest] = true
 		} else {
 			manifests = append(manifests, m)
 		}
 	}
-	for digest, removed := range digestToRemove {
-		if !removed {
-			return nil, fmt.Errorf("%s does not exist in the index %s", digest, indexRef)
+	for _, d := range digestsToRemove {
+		if !found[d] {
+			return nil, fmt.Errorf("%s does not exist in the index %s", d, indexRef)
 		}
-		if err := handler.OnManifestRemoved(digest); err != nil {
+	}
+	for _, d := range digestsToRemove {
+		if _, ok := found[d]; !ok {
+			// a repeated digest is reported once
+			continue
+		}
+		delete(found, d)
+		if err := handler.OnManifestRemoved(d); err != nil {
 			return nil, err
 		}
 	}
