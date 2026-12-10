@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package manifest
+package output
 
 import (
 	"errors"
@@ -52,10 +52,10 @@ func assertNoTempFiles(t *testing.T, dir string, want int) {
 	}
 }
 
-func Test_writeOutputFile_newFile(t *testing.T) {
+func TestWriteFile_newFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.json")
-	if err := writeOutputFile(path, writeString("hello")); err != nil {
+	if err := WriteFile(path, writeString("hello")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "hello" {
@@ -64,7 +64,7 @@ func Test_writeOutputFile_newFile(t *testing.T) {
 	assertNoTempFiles(t, dir, 1)
 }
 
-func Test_writeOutputFile_overwriteRegularFile(t *testing.T) {
+func TestWriteFile_overwriteRegularFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.json")
 	if err := os.WriteFile(path, []byte("old content that is longer"), 0600); err != nil {
@@ -73,7 +73,7 @@ func Test_writeOutputFile_overwriteRegularFile(t *testing.T) {
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeOutputFile(path, writeString("new")); err != nil {
+	if err := WriteFile(path, writeString("new")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "new" {
@@ -91,14 +91,14 @@ func Test_writeOutputFile_overwriteRegularFile(t *testing.T) {
 	assertNoTempFiles(t, dir, 1)
 }
 
-func Test_writeOutputFile_failureKeepsOriginal(t *testing.T) {
+func TestWriteFile_failureKeepsOriginal(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.json")
 	if err := os.WriteFile(path, []byte("original"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	wantErr := errors.New("boom")
-	err := writeOutputFile(path, func(w io.Writer) error {
+	err := WriteFile(path, func(w io.Writer) error {
 		_, _ = io.WriteString(w, "partial")
 		return wantErr
 	})
@@ -111,10 +111,10 @@ func Test_writeOutputFile_failureKeepsOriginal(t *testing.T) {
 	assertNoTempFiles(t, dir, 1)
 }
 
-func Test_writeOutputFile_longBasename(t *testing.T) {
+func TestWriteFile_longBasename(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, strings.Repeat("a", 250))
-	if err := writeOutputFile(path, writeString("long")); err != nil {
+	if err := WriteFile(path, writeString("long")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "long" {

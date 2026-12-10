@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package manifest
+package output
 
 import (
 	"crypto/rand"
@@ -25,7 +25,7 @@ import (
 	"path/filepath"
 )
 
-// writeOutputFile writes the content produced by write to the file at path.
+// WriteFile writes the content produced by write to the file at path.
 //
 //   - A symbolic link is resolved and the content is written to its target,
 //     so the link itself is kept.
@@ -38,7 +38,7 @@ import (
 //     permission bits of an existing file are preserved; a new file gets
 //     0666 filtered by the process umask. If no temporary file can be created
 //     (e.g. the directory is not writable), the content is written in place.
-func writeOutputFile(path string, write func(io.Writer) error) error {
+func WriteFile(path string, write func(io.Writer) error) error {
 	target := path
 	info, err := os.Lstat(path)
 	switch {

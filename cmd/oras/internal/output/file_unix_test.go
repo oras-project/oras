@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package manifest
+package output
 
 import (
 	"errors"
@@ -26,14 +26,14 @@ import (
 	"testing"
 )
 
-func Test_writeOutputFile_newFileHonorsUmask(t *testing.T) {
+func TestWriteFile_newFileHonorsUmask(t *testing.T) {
 	// not parallel: umask is process wide
 	old := syscall.Umask(0077)
 	defer syscall.Umask(old)
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.json")
-	if err := writeOutputFile(path, writeString("x")); err != nil {
+	if err := WriteFile(path, writeString("x")); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -45,7 +45,7 @@ func Test_writeOutputFile_newFileHonorsUmask(t *testing.T) {
 	}
 }
 
-func Test_writeOutputFile_symlinkIsKept(t *testing.T) {
+func TestWriteFile_symlinkIsKept(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.json")
 	link := filepath.Join(dir, "link.json")
@@ -58,7 +58,7 @@ func Test_writeOutputFile_symlinkIsKept(t *testing.T) {
 	if err := os.Symlink("target.json", link); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeOutputFile(link, writeString("new")); err != nil {
+	if err := WriteFile(link, writeString("new")); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Lstat(link)
@@ -81,7 +81,7 @@ func Test_writeOutputFile_symlinkIsKept(t *testing.T) {
 	assertNoTempFiles(t, dir, 2)
 }
 
-func Test_writeOutputFile_fifo(t *testing.T) {
+func TestWriteFile_fifo(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")
 	if err := syscall.Mkfifo(fifo, 0600); err != nil {
@@ -101,7 +101,7 @@ func Test_writeOutputFile_fifo(t *testing.T) {
 		got <- string(b)
 	}()
 
-	if err := writeOutputFile(fifo, writeString("through fifo")); err != nil {
+	if err := WriteFile(fifo, writeString("through fifo")); err != nil {
 		t.Fatal(err)
 	}
 	if s := <-got; s != "through fifo" {
@@ -117,11 +117,11 @@ func Test_writeOutputFile_fifo(t *testing.T) {
 	assertNoTempFiles(t, dir, 1)
 }
 
-func Test_writeOutputFile_charDevice(t *testing.T) {
+func TestWriteFile_charDevice(t *testing.T) {
 	if _, err := os.Stat("/dev/null"); err != nil {
 		t.Skip("/dev/null not available")
 	}
-	if err := writeOutputFile("/dev/null", writeString("discarded")); err != nil {
+	if err := WriteFile("/dev/null", writeString("discarded")); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat("/dev/null"); err != nil || info.Mode().IsRegular() {
@@ -129,7 +129,7 @@ func Test_writeOutputFile_charDevice(t *testing.T) {
 	}
 }
 
-func Test_writeOutputFile_symlinkFailureKeepsTarget(t *testing.T) {
+func TestWriteFile_symlinkFailureKeepsTarget(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.json")
 	link := filepath.Join(dir, "link.json")
@@ -140,7 +140,7 @@ func Test_writeOutputFile_symlinkFailureKeepsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErr := errors.New("digest mismatch")
-	err := writeOutputFile(link, func(w io.Writer) error {
+	err := WriteFile(link, func(w io.Writer) error {
 		_, _ = io.WriteString(w, "partial")
 		return wantErr
 	})
@@ -153,14 +153,14 @@ func Test_writeOutputFile_symlinkFailureKeepsTarget(t *testing.T) {
 	assertNoTempFiles(t, dir, 2)
 }
 
-func Test_writeOutputFile_danglingSymlink(t *testing.T) {
+func TestWriteFile_danglingSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.json")
 	link := filepath.Join(dir, "link.json")
 	if err := os.Symlink("target.json", link); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeOutputFile(link, writeString("new")); err != nil {
+	if err := WriteFile(link, writeString("new")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, target); got != "new" {
@@ -169,7 +169,7 @@ func Test_writeOutputFile_danglingSymlink(t *testing.T) {
 	assertNoTempFiles(t, dir, 2)
 }
 
-func Test_writeOutputFile_readOnlyDir(t *testing.T) {
+func TestWriteFile_readOnlyDir(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -182,7 +182,7 @@ func Test_writeOutputFile_readOnlyDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
-	if err := writeOutputFile(path, writeString("new")); err != nil {
+	if err := WriteFile(path, writeString("new")); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "new" {

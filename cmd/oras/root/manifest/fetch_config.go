@@ -31,6 +31,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/command"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/cmd/oras/root/manifest/common"
 	"oras.land/oras/internal/descriptor"
 )
@@ -130,7 +131,7 @@ func fetchConfig(cmd *cobra.Command, opts *fetchConfigOptions) error {
 				if err := write(cmd.OutOrStdout()); err != nil {
 					return err
 				}
-			} else if err := writeOutputFile(opts.outputPath, write); err != nil {
+			} else if err := output.WriteFile(opts.outputPath, write); err != nil {
 				return err
 			}
 		} else {
