@@ -31,6 +31,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/progress"
 )
 
@@ -134,60 +135,53 @@ func fetchBlob(cmd *cobra.Command, opts *fetchBlobOptions) (fetchErr error) {
 	return nil
 }
 
-func (opts *fetchBlobOptions) doFetch(ctx context.Context, src oras.ReadOnlyTarget) (desc ocispec.Descriptor, fetchErr error) {
-	var err error
+func (opts *fetchBlobOptions) doFetch(ctx context.Context, src oras.ReadOnlyTarget) (ocispec.Descriptor, error) {
 	if opts.outputPath == "" {
 		// fetch blob descriptor only
 		return oras.Resolve(ctx, src, opts.Reference, oras.DefaultResolveOptions)
 	}
 	// fetch blob content
-	var rc io.ReadCloser
-	desc, rc, err = oras.Fetch(ctx, src, opts.Reference, oras.DefaultFetchOptions)
+	desc, rc, err := oras.Fetch(ctx, src, opts.Reference, oras.DefaultFetchOptions)
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
 	defer func() { _ = rc.Close() }()
-	vr := content.NewVerifyReader(rc, desc)
-
-	// outputs blob content if "--output -" is used
-	writer := os.Stdout
-	if opts.outputPath != "-" {
-		// save blob content into the local file if the output path is provided
-		file, err := os.Create(opts.outputPath)
-		if err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		defer func() {
-			if err := file.Close(); fetchErr == nil {
-				fetchErr = err
+	write := func(writer io.Writer) error {
+		vr := content.NewVerifyReader(rc, desc)
+		if opts.TTY == nil {
+			// none TTY output
+			if _, err := io.Copy(writer, vr); err != nil {
+				return err
 			}
-		}()
-		writer = file
+		} else {
+			// TTY output
+			trackedReader, err := track.NewReader(vr, desc, "Downloading", "Downloaded ", opts.TTY)
+			if err != nil {
+				return err
+			}
+			defer trackedReader.StopManager()
+			if err := progress.Start(trackedReader.Tracker()); err != nil {
+				return err
+			}
+			if _, err = io.Copy(writer, trackedReader); err != nil {
+				return err
+			}
+			if err := progress.Done(trackedReader.Tracker()); err != nil {
+				return err
+			}
+		}
+		return vr.Verify()
 	}
 
-	if opts.TTY == nil {
-		// none TTY output
-		if _, err = io.Copy(writer, vr); err != nil {
-			return ocispec.Descriptor{}, err
-		}
+	if opts.outputPath == "-" {
+		// outputs blob content if "--output -" is used
+		err = write(os.Stdout)
 	} else {
-		// TTY output
-		trackedReader, err := track.NewReader(vr, desc, "Downloading", "Downloaded ", opts.TTY)
-		if err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		defer trackedReader.StopManager()
-		if err := progress.Start(trackedReader.Tracker()); err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		if _, err = io.Copy(writer, trackedReader); err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		if err := progress.Done(trackedReader.Tracker()); err != nil {
-			return ocispec.Descriptor{}, err
-		}
+		// save blob content into the local file if the output path is
+		// provided, without leaving a partial or unverified file behind
+		err = output.WriteFile(opts.outputPath, write)
 	}
-	if err := vr.Verify(); err != nil {
+	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
 	return desc, nil
