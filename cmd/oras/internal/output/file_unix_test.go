@@ -182,11 +182,11 @@ func TestWriteFile_readOnlyDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
-	if err := WriteFile(path, writeString("new")); err != nil {
-		t.Fatal(err)
+	if err := WriteFile(path, writeString("new")); err == nil {
+		t.Fatal("expected an error when no temporary file can be created")
 	}
-	if got := readFile(t, path); got != "new" {
-		t.Errorf("content = %q", got)
+	if got := readFile(t, path); got != "old content" {
+		t.Errorf("content = %q, want the original content", got)
 	}
 	assertNoTempFiles(t, dir, 1)
 }
