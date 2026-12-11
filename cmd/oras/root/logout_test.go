@@ -315,3 +315,52 @@ func Test_runLogout_trailingSlashRejection(t *testing.T) {
 		})
 	}
 }
+
+func Test_runLogout_printsRemovedCredential(t *testing.T) {
+	t.Setenv(option.ContainersConfigEnv, "")
+	tests := []struct {
+		name string
+		arg  string
+		key  string
+	}{
+		{name: "host", arg: "localhost:5000", key: "localhost:5000"},
+		{name: "scope", arg: "localhost:5000/team", key: "localhost:5000/team"},
+		{name: "docker.io", arg: "docker.io", key: "https://index.docker.io/v1/"},
+		{name: "registry-1.docker.io", arg: "registry-1.docker.io", key: "https://index.docker.io/v1/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.json")
+			body := `{"auths":{` +
+				`"` + tt.key + `":{"auth":"Ym9iOnNlY3JldA=="},` +
+				`"localhost:6000":{"auth":"Ym9iOnNlY3JldA=="}}}`
+			if err := os.WriteFile(configPath, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			var out strings.Builder
+			cmd := logoutCmd()
+			cmd.SetContext(context.Background())
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs([]string{"--registry-config", configPath, tt.arg})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("logout error = %v", err)
+			}
+			want := "Removed login credentials for " + tt.key + "\n"
+			if out.String() != want {
+				t.Fatalf("stdout = %q, want %q", out.String(), want)
+			}
+			content, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(content), `"`+tt.key+`"`) {
+				t.Fatalf("config %s still contains %q", content, tt.key)
+			}
+			if !strings.Contains(string(content), `"localhost:6000"`) {
+				t.Fatalf("config %s dropped localhost:6000", content)
+			}
+		})
+	}
+}

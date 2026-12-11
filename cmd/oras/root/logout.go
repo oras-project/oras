@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/credential"
 )
 
@@ -101,5 +102,11 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		return fmt.Errorf("not logged into %s", key)
 	}
 
-	return remote.Logout(ctx, store, resource)
+	if err := remote.Logout(ctx, store, resource); err != nil {
+		return err
+	}
+	// Same as "Login Succeeded": a printer error must not fail a logout that already deleted.
+	printer := output.NewPrinter(cmd.OutOrStdout(), cmd.OutOrStderr())
+	_ = printer.Println("Removed login credentials for " + key)
+	return nil
 }
