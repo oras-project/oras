@@ -88,9 +88,14 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 
 	// Require the exact requested credential to exist. Get on a plain file
 	// store uses exact-key matching (after normalization), so a host-level
-	// lookup does not fall back to a scoped entry and vice versa.
+	// lookup does not fall back to a scoped entry and vice versa. The key is
+	// derived the same way as remote.Logout, including its rejection of
+	// path-scoped credentials for registries that do not support them.
 	key := remote.ServerAddressFromRegistry(resource.Registry)
 	if resource.Path != "" {
+		if key != resource.Host() {
+			return fmt.Errorf("%w: registry %q does not support path-scoped credentials", errdef.ErrUnsupported, resource.Registry)
+		}
 		key = key + "/" + resource.Path
 	}
 	cred, err := store.Get(ctx, key)
