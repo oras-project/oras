@@ -145,7 +145,7 @@ func (opts *Packer) parseAnnotations(cmd *cobra.Command) error {
 		if err := decodeJSON(opts.AnnotationFilePath, &opts.Annotations); err != nil {
 			return &oerrors.Error{
 				Err:            fmt.Errorf(`invalid annotation json file: failed to load annotations from %s`, opts.AnnotationFilePath),
-				Recommendation: `Annotation file doesn't match the required format. Please refer to the document at https://oras.land/docs/how_to_guides/manifest_annotations`,
+				Recommendation: `The annotation file must be a JSON object that maps "$manifest", "$config" or a file name to key-value pairs, for example: {"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`,
 			}
 		}
 	}
