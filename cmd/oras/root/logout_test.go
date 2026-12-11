@@ -243,6 +243,36 @@ func Test_runLogout_preservesHostAndOtherScoped(t *testing.T) {
 	}
 }
 
+func Test_runLogout_withoutRegistryConfig(t *testing.T) {
+	t.Setenv(option.ContainersConfigEnv, "")
+	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
+
+	dockerDir := t.TempDir()
+	configPath := filepath.Join(dockerDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Default logout leaves configs nil. Point the docker store at a temp
+	// file so the test does not read or delete a real credential.
+	t.Setenv("DOCKER_CONFIG", dockerDir)
+
+	cmd := logoutCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{"localhost:5000"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("logout error = %v, want nil", err)
+	}
+
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(content), "localhost:5000") {
+		t.Fatalf("config %s still contains credential for %q", content, "localhost:5000")
+	}
+}
+
 func Test_runLogout_fallbackRegistryConfig(t *testing.T) {
 	t.Setenv(option.ContainersConfigEnv, "")
 	const primary = `{"auths":{}}`

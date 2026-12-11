@@ -112,7 +112,8 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 	if cred.IsEmpty() {
 		return fmt.Errorf("not logged into %s", key)
 	}
-	for _, path := range opts.configs[1:] {
+	for i := 1; i < len(opts.configs); i++ {
+		path := opts.configs[i]
 		fallback, err := credential.NewStore(path)
 		if err != nil {
 			return err
