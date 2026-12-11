@@ -214,15 +214,19 @@ func Test_runLogin_rejectsScope(t *testing.T) {
 	}{
 		{name: "tag", target: "localhost:5000/team:latest", wantErr: errdef.ErrInvalidReference, wantMsg: "tag or digest"},
 		{name: "digest", target: "localhost:5000/team@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", wantErr: errdef.ErrInvalidReference, wantMsg: "tag or digest"},
-		{name: "scheme", target: "https://localhost:5000/team", wantErr: errdef.ErrInvalidReference, wantMsg: "URL schemes are not supported"},
+		{name: "https with --plain-http", target: "https://example.com/team", wantErr: errdef.ErrInvalidReference, wantMsg: "conflicts with --plain-http"},
 		{name: "docker.io path", target: "docker.io/library/alpine", wantErr: errdef.ErrUnsupported, wantMsg: "does not support path-scoped credentials"},
 		{name: "registry-1.docker.io path", target: "registry-1.docker.io/library/alpine", wantErr: errdef.ErrUnsupported, wantMsg: "does not support path-scoped credentials"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"--registry-config", filepath.Join(t.TempDir(), "config.json"), "-u", "user", "-p", "secret"}
+			if tt.name == "https with --plain-http" {
+				args = append(args, "--plain-http")
+			}
 			cmd := loginCmd()
 			cmd.SetContext(context.Background())
-			cmd.SetArgs([]string{"--registry-config", filepath.Join(t.TempDir(), "config.json"), "-u", "user", "-p", "secret", tt.target})
+			cmd.SetArgs(append(args, tt.target))
 			err := cmd.Execute()
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("login error = %v, want %v", err, tt.wantErr)
@@ -232,6 +236,98 @@ func Test_runLogin_rejectsScope(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_loginURLScheme(t *testing.T) {
+	newServer := func(t *testing.T, tlsServer bool) *httptest.Server {
+		t.Helper()
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v2/" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if _, _, ok := r.BasicAuth(); !ok {
+				w.Header().Set("Www-Authenticate", `Basic realm="test"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+		if tlsServer {
+			return httptest.NewTLSServer(handler)
+		}
+		return httptest.NewServer(handler)
+	}
+	loginScope := func(t *testing.T, configPath, target string, extra ...string) {
+		t.Helper()
+		args := append([]string{"--registry-config", configPath, "-u", "user", "-p", "secret"}, extra...)
+		args = append(args, target)
+		login := loginCmd()
+		login.SetContext(context.Background())
+		login.SetArgs(args)
+		if err := login.Execute(); err != nil {
+			t.Fatalf("login %s error = %v", target, err)
+		}
+	}
+
+	t.Run("http selects plain HTTP and stores the host", func(t *testing.T) {
+		ts := newServer(t, false)
+		defer ts.Close()
+		uri, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		configPath := filepath.Join(t.TempDir(), "config.json")
+		scope := uri.Host + "/team"
+		loginScope(t, configPath, "http://"+scope)
+		keys := authKeys(t, configPath)
+		if _, ok := keys[scope]; !ok {
+			t.Fatalf("config keys = %v, want %q", keys, scope)
+		}
+		if _, ok := keys["http://"+scope]; ok {
+			t.Fatalf("config keys = %v, scheme was stored", keys)
+		}
+	})
+
+	t.Run("https is ignored", func(t *testing.T) {
+		ts := newServer(t, true)
+		defer ts.Close()
+		uri, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		configPath := filepath.Join(t.TempDir(), "config.json")
+		scope := uri.Host + "/team"
+		loginScope(t, configPath, "https://"+scope, "--insecure")
+		if _, ok := authKeys(t, configPath)[scope]; !ok {
+			t.Fatalf("config keys = %v, want %q", authKeys(t, configPath), scope)
+		}
+	})
+
+	t.Run("oci is ignored", func(t *testing.T) {
+		ts := newServer(t, false)
+		defer ts.Close()
+		uri, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		configPath := filepath.Join(t.TempDir(), "config.json")
+		scope := uri.Host + "/team"
+		loginScope(t, configPath, "oci://"+scope, "--plain-http")
+		if _, ok := authKeys(t, configPath)[scope]; !ok {
+			t.Fatalf("config keys = %v, want %q", authKeys(t, configPath), scope)
+		}
+	})
+
+	t.Run("http conflicts with --plain-http=false", func(t *testing.T) {
+		cmd := loginCmd()
+		cmd.SetContext(context.Background())
+		cmd.SetArgs([]string{"--plain-http=false", "--registry-config", filepath.Join(t.TempDir(), "config.json"), "-u", "user", "-p", "secret", "http://example.com/team"})
+		err := cmd.Execute()
+		if !errors.Is(err, errdef.ErrInvalidReference) || err == nil || !strings.Contains(err.Error(), "--plain-http=false") {
+			t.Fatalf("login error = %v, want a --plain-http=false conflict", err)
+		}
+	})
 }
 
 func authKeys(t *testing.T, path string) map[string]struct{} {

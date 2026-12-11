@@ -33,7 +33,6 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/credential"
 	orasio "oras.land/oras/internal/io"
-	"oras.land/oras/internal/repository"
 )
 
 type loginOptions struct {
@@ -55,6 +54,9 @@ Credentials are checked against the registry host and stored for the registry, n
 
   # Log in to a namespace or repository
   oras login -u username -p password localhost:5000/team
+
+  # Log in to a plain HTTP registry given as a URL
+  oras login -u username -p password http://localhost:5000
 
   # Log in with username and password from stdin
   oras login -u username --password-stdin localhost:5000
@@ -88,10 +90,12 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 
 	// Validate the target the same way logout does, before asking for a
-	// credential. The client connects to the registry host only; a namespace
-	// or repository becomes the credential key. Tags and digests are rejected,
-	// and docker.io has no path-scoped credential key.
-	if err := repository.RejectScheme(opts.Hostname); err != nil {
+	// credential. A URL scheme is not part of the credential key: http://
+	// selects plain HTTP, and https:// and oci:// are ignored. The client
+	// connects to the registry host only; a namespace or repository becomes
+	// the credential key. Tags and digests are rejected, and docker.io has no
+	// path-scoped credential key.
+	if err := applyLoginScheme(&opts); err != nil {
 		return err
 	}
 	resource, err := properties.ParseResource(opts.Hostname)
@@ -143,6 +147,38 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 	}
 	_ = opts.Printer.Println("Login Succeeded")
 	return nil
+}
+
+// applyLoginScheme reads a URL scheme before ParseResource strips it.
+// http:// selects plain HTTP. https:// and oci:// are ignored. An explicit
+// --plain-http flag that disagrees with http:// or https:// is an error.
+func applyLoginScheme(opts *loginOptions) error {
+	enabled, explicit := opts.PlainHTTPFlag()
+	switch loginScheme(opts.Hostname) {
+	case "http":
+		if explicit && !enabled {
+			return fmt.Errorf("%w: http:// conflicts with --plain-http=false", errdef.ErrInvalidReference)
+		}
+		opts.ForcePlainHTTP()
+	case "https":
+		if explicit && enabled {
+			return fmt.Errorf("%w: https:// conflicts with --plain-http", errdef.ErrInvalidReference)
+		}
+	}
+	return nil
+}
+
+func loginScheme(raw string) string {
+	switch {
+	case strings.HasPrefix(raw, "https://"):
+		return "https"
+	case strings.HasPrefix(raw, "http://"):
+		return "http"
+	case strings.HasPrefix(raw, "oci://"):
+		return "oci"
+	default:
+		return ""
+	}
 }
 
 // validateLoginResource rejects a scope whose credential key the store could

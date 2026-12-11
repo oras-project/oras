@@ -751,6 +751,19 @@ func (remo *Remote) newClientBuilderRepository(reference string, common Common, 
 	return repo, nil
 }
 
+// PlainHTTPFlag reports the --plain-http value and whether the flag was set.
+func (remo *Remote) PlainHTTPFlag() (enabled, explicit bool) {
+	if remo.plainHTTP == nil {
+		return false, false
+	}
+	return remo.plainHTTP()
+}
+
+// ForcePlainHTTP selects plain HTTP for this command, as if --plain-http were set.
+func (remo *Remote) ForcePlainHTTP() {
+	remo.plainHTTP = func() (bool, bool) { return true, true }
+}
+
 // isPlainHTTP returns the plain http flag for a given registry.
 func (remo *Remote) isPlainHTTP(registry string) bool {
 	plainHTTP, enforced := remo.plainHTTP()
