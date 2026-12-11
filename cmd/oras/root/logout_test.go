@@ -266,12 +266,8 @@ func Test_runLogout_fallbackRegistryConfig(t *testing.T) {
 		"localhost:5000",
 	})
 
-	err := cmd.Execute()
-	if err == nil {
-		t.Fatal("logout error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "not logged into localhost:5000") {
-		t.Fatalf("logout error = %q, want substring 'not logged into localhost:5000'", err.Error())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("logout error = %v, want nil", err)
 	}
 
 	gotPrimary, err := os.ReadFile(primaryPath)
@@ -279,14 +275,14 @@ func Test_runLogout_fallbackRegistryConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(gotPrimary) != primary {
-		t.Fatalf("primary config changed after rejected logout:\n%s", gotPrimary)
+		t.Fatalf("primary config changed:\n%s", gotPrimary)
 	}
 	gotFallback, err := os.ReadFile(fallbackPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotFallback) != fallback {
-		t.Fatalf("fallback config changed after rejected logout:\n%s", gotFallback)
+	if strings.Contains(string(gotFallback), "localhost:5000") {
+		t.Fatalf("fallback config %s still contains credential for %q", gotFallback, "localhost:5000")
 	}
 }
 
@@ -405,27 +401,23 @@ func Test_runLogout_credentialInPrimaryAndFallback(t *testing.T) {
 		"localhost:5000",
 	})
 
-	err := cmd.Execute()
-	if err == nil {
-		t.Fatal("logout error = nil, want error")
-	}
-	if !strings.Contains(err.Error(), "fallback registry config "+fallbackPath) {
-		t.Fatalf("logout error = %q, want the fallback config %q", err.Error(), fallbackPath)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("logout error = %v, want nil", err)
 	}
 
 	gotPrimary, err := os.ReadFile(primaryPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotPrimary) != config {
-		t.Fatalf("primary config changed after rejected logout:\n%s", gotPrimary)
+	if strings.Contains(string(gotPrimary), "localhost:5000") {
+		t.Fatalf("primary config %s still contains credential for %q", gotPrimary, "localhost:5000")
 	}
 	gotFallback, err := os.ReadFile(fallbackPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotFallback) != config {
-		t.Fatalf("fallback config changed after rejected logout:\n%s", gotFallback)
+	if strings.Contains(string(gotFallback), "localhost:5000") {
+		t.Fatalf("fallback config %s still contains credential for %q", gotFallback, "localhost:5000")
 	}
 }
 
