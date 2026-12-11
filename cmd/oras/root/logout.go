@@ -21,7 +21,6 @@ import (
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
-	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -82,50 +81,50 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		return err
 	}
 
-	// A combined store deletes only its first file. Log out of each
-	// --registry-config on its own so a copy in a later file cannot keep
-	// authenticating after logout reports success.
-	var stores []credentials.Store
-	if len(opts.configs) == 0 {
-		store, err := credential.NewStore()
-		if err != nil {
+	// Open every --registry-config so a bad fallback path still fails. Delete
+	// uses only the first file. A credential that is also in a later file stays
+	// usable, so logout fails instead of reporting success.
+	if len(opts.configs) > 1 {
+		if _, err := credential.NewStore(opts.configs...); err != nil {
 			return err
 		}
-		stores = append(stores, store)
-	} else {
-		for _, path := range opts.configs {
-			store, err := credential.NewStore(path)
-			if err != nil {
-				return err
-			}
-			stores = append(stores, store)
-		}
+	}
+	configs := opts.configs
+	if len(configs) > 1 {
+		configs = configs[:1]
+	}
+	store, err := credential.NewStore(configs...)
+	if err != nil {
+		return err
 	}
 
-	// Require the exact requested credential to exist in one of the configs.
-	// Get on a plain file store uses exact-key matching (after normalization),
-	// so a host-level lookup does not fall back to a scoped entry and vice versa.
+	// Require the exact requested credential to exist. Get on a plain file
+	// store uses exact-key matching (after normalization), so a host-level
+	// lookup does not fall back to a scoped entry and vice versa.
 	key := remote.ServerAddressFromRegistry(resource.Registry)
 	if resource.Path != "" {
 		key = key + "/" + resource.Path
 	}
-	found := false
-	for _, store := range stores {
-		cred, err := store.Get(ctx, key)
+	cred, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if cred.IsEmpty() {
+		return fmt.Errorf("not logged into %s", key)
+	}
+	for _, path := range opts.configs[1:] {
+		fallback, err := credential.NewStore(path)
 		if err != nil {
 			return err
 		}
-		if !cred.IsEmpty() {
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("not logged into %s", key)
-	}
-	for _, store := range stores {
-		if err := remote.Logout(ctx, store, resource); err != nil {
+		fallbackCred, err := fallback.Get(ctx, key)
+		if err != nil {
 			return err
 		}
+		if !fallbackCred.IsEmpty() {
+			return fmt.Errorf("credential for %s is in fallback registry config %s, which logout does not modify", key, path)
+		}
 	}
-	return nil
+
+	return remote.Logout(ctx, store, resource)
 }
