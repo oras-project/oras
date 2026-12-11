@@ -356,6 +356,45 @@ func Test_runLogout_rejectsUnsupportedURLScheme(t *testing.T) {
 	}
 }
 
+func Test_runLogout_rejectsRepeatedURLScheme(t *testing.T) {
+	for _, hostname := range []string{
+		"https://https://localhost:5000",
+		"oci://oci://localhost:5000",
+	} {
+		t.Run(hostname, func(t *testing.T) {
+			const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
+
+			configPath := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := logoutCmd()
+			cmd.SetContext(context.Background())
+			cmd.SetArgs([]string{
+				"--registry-config",
+				configPath,
+				hostname,
+			})
+
+			err := cmd.Execute()
+			if !errors.Is(err, errdef.ErrInvalidReference) {
+				t.Fatalf("logout error = %v, want errdef.ErrInvalidReference", err)
+			}
+			if want := "multiple URL schemes are not supported"; !strings.Contains(err.Error(), want) {
+				t.Fatalf("logout error = %q, want substring %q", err, want)
+			}
+			content, readErr := os.ReadFile(configPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(content) != config {
+				t.Fatalf("config changed after rejected logout:\n%s", content)
+			}
+		})
+	}
+}
+
 func assertCredentialRemoved(t *testing.T, configPath, key string) {
 	t.Helper()
 	content, err := os.ReadFile(configPath)

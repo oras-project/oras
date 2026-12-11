@@ -73,7 +73,15 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		if !strings.ContainsAny(scheme, "/?#:") {
 			switch scheme {
 			case "oci", "http", "https":
-				opts.hostname = opts.hostname[i+3:]
+				rest := opts.hostname[i+3:]
+				// Reject a second scheme so concatenated schemes such as
+				// "https://https://host" are not silently accepted.
+				if j := strings.Index(rest, "://"); j >= 0 {
+					if next := strings.ToLower(rest[:j]); !strings.ContainsAny(next, "/?#:") {
+						return fmt.Errorf("%w: %q: multiple URL schemes are not supported", errdef.ErrInvalidReference, opts.hostname)
+					}
+				}
+				opts.hostname = rest
 			default:
 				return fmt.Errorf("%w: %q: unsupported URL scheme %q", errdef.ErrInvalidReference, opts.hostname, scheme)
 			}
