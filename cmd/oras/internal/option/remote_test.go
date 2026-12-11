@@ -747,6 +747,22 @@ func TestRemote_isPlainHTTP_localhost(t *testing.T) {
 	}
 }
 
+func TestRemote_isPlainHTTP_explicitHTTPS(t *testing.T) {
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	opts.ForceTLS()
+	for _, registry := range []string{"localhost", "localhost:9090", "registry.example"} {
+		if opts.isPlainHTTP(registry) {
+			t.Errorf("isPlainHTTP(%q) = true, want TLS for an explicit https:// scheme", registry)
+		}
+	}
+
+	// --insecure does not select plain HTTP. The TLS decision stays false.
+	opts.Insecure = true
+	if opts.isPlainHTTP("localhost") {
+		t.Fatal("isPlainHTTP(localhost) = true with --insecure, want TLS")
+	}
+}
+
 func TestRemote_isHTTPS_localhost(t *testing.T) {
 	opts := Remote{plainHTTP: HTTPSEnabled}
 	got := opts.isPlainHTTP("localhost")

@@ -289,7 +289,22 @@ func Test_loginURLScheme(t *testing.T) {
 		}
 	})
 
-	t.Run("https is ignored", func(t *testing.T) {
+	t.Run("https localhost uses TLS", func(t *testing.T) {
+		ts := newServer(t, true)
+		defer ts.Close()
+		uri, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		configPath := filepath.Join(t.TempDir(), "config.json")
+		scope := "localhost:" + uri.Port() + "/team"
+		loginScope(t, configPath, "https://"+scope, "--insecure")
+		if _, ok := authKeys(t, configPath)[scope]; !ok {
+			t.Fatalf("config keys = %v, want %q", authKeys(t, configPath), scope)
+		}
+	})
+
+	t.Run("https stores the credential without the scheme", func(t *testing.T) {
 		ts := newServer(t, true)
 		defer ts.Close()
 		uri, err := url.Parse(ts.URL)

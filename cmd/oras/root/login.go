@@ -91,7 +91,7 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 
 	// Validate the target the same way logout does, before asking for a
 	// credential. A URL scheme is not part of the credential key: http://
-	// selects plain HTTP, and https:// and oci:// are ignored. The client
+	// selects plain HTTP, https:// selects TLS, and oci:// is ignored. The client
 	// connects to the registry host only; a namespace or repository becomes
 	// the credential key. Tags and digests are rejected, and docker.io has no
 	// path-scoped credential key.
@@ -150,8 +150,9 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 }
 
 // applyLoginScheme reads a URL scheme before ParseResource strips it.
-// http:// selects plain HTTP. https:// and oci:// are ignored. An explicit
-// --plain-http flag that disagrees with http:// or https:// is an error.
+// http:// selects plain HTTP. https:// selects TLS, including for localhost.
+// oci:// is ignored. An explicit --plain-http flag that disagrees with
+// http:// or https:// is an error.
 func applyLoginScheme(opts *loginOptions) error {
 	enabled, explicit := opts.PlainHTTPFlag()
 	switch loginScheme(opts.Hostname) {
@@ -164,6 +165,7 @@ func applyLoginScheme(opts *loginOptions) error {
 		if explicit && enabled {
 			return fmt.Errorf("%w: https:// conflicts with --plain-http", errdef.ErrInvalidReference)
 		}
+		opts.ForceTLS()
 	}
 	return nil
 }
