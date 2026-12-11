@@ -383,6 +383,52 @@ func Test_runLogout_primaryRegistryConfig(t *testing.T) {
 	}
 }
 
+func Test_runLogout_credentialInPrimaryAndFallback(t *testing.T) {
+	t.Setenv(option.ContainersConfigEnv, "")
+	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
+
+	dir := t.TempDir()
+	primaryPath := filepath.Join(dir, "a.json")
+	fallbackPath := filepath.Join(dir, "b.json")
+	if err := os.WriteFile(primaryPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fallbackPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := logoutCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{
+		"--registry-config", primaryPath,
+		"--registry-config", fallbackPath,
+		"localhost:5000",
+	})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("logout error = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "fallback registry config "+fallbackPath) {
+		t.Fatalf("logout error = %q, want the fallback config %q", err.Error(), fallbackPath)
+	}
+
+	gotPrimary, err := os.ReadFile(primaryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPrimary) != config {
+		t.Fatalf("primary config changed after rejected logout:\n%s", gotPrimary)
+	}
+	gotFallback, err := os.ReadFile(fallbackPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotFallback) != config {
+		t.Fatalf("fallback config changed after rejected logout:\n%s", gotFallback)
+	}
+}
+
 func Test_runLogout_urlSchemeRejection(t *testing.T) {
 	for _, hostname := range []string{
 		"https://localhost:5000",

@@ -81,9 +81,9 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		return err
 	}
 
-	// Open every --registry-config so a bad fallback path still fails. Get and
-	// Delete use only the first file: a store built from every flag would also
-	// search fallback files, whose credentials logout does not remove.
+	// Open every --registry-config so a bad fallback path still fails. Delete
+	// uses only the first file. A credential that is also in a later file stays
+	// usable, so logout fails instead of reporting success.
 	if len(opts.configs) > 1 {
 		if _, err := credential.NewStore(opts.configs...); err != nil {
 			return err
@@ -111,6 +111,19 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 	}
 	if cred.IsEmpty() {
 		return fmt.Errorf("not logged into %s", key)
+	}
+	for _, path := range opts.configs[1:] {
+		fallback, err := credential.NewStore(path)
+		if err != nil {
+			return err
+		}
+		fallbackCred, err := fallback.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if !fallbackCred.IsEmpty() {
+			return fmt.Errorf("credential for %s is in fallback registry config %s, which logout does not modify", key, path)
+		}
 	}
 
 	return remote.Logout(ctx, store, resource)
