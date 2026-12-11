@@ -16,6 +16,10 @@ limitations under the License.
 package root
 
 import (
+	"fmt"
+	"strings"
+
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
@@ -61,13 +65,41 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		logrus.SetLevel(logrus.DebugLevel)
 	}
 
-	store, err := credential.NewStore(opts.configs...)
-	if err != nil {
-		return err
+	// Reject URL schemes. Logout does not support plain HTTP connections,
+	// so the scheme must not include a URL scheme prefix.
+	if strings.Contains(opts.hostname, "://") {
+		return fmt.Errorf("%w: %q: URL schemes are not supported", errdef.ErrInvalidReference, opts.hostname)
 	}
+
+	// A trailing slash is not a valid registry reference, as login rejects it.
+	if strings.HasSuffix(opts.hostname, "/") {
+		return fmt.Errorf("%w: %q", errdef.ErrInvalidReference, opts.hostname)
+	}
+
 	resource, err := properties.ParseResource(opts.hostname)
 	if err != nil {
 		return err
 	}
+
+	store, err := credential.NewStore(opts.configs...)
+	if err != nil {
+		return err
+	}
+
+	// Require the exact requested credential to exist. Get on a plain file
+	// store uses exact-key matching (after normalization), so a host-level
+	// lookup does not fall back to a scoped entry and vice versa.
+	key := remote.ServerAddressFromRegistry(resource.Registry)
+	if resource.Path != "" {
+		key = key + "/" + resource.Path
+	}
+	cred, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if cred.IsEmpty() {
+		return fmt.Errorf("not logged into %s", key)
+	}
+
 	return remote.Logout(ctx, store, resource)
 }
