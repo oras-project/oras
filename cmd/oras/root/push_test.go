@@ -1444,6 +1444,36 @@ func Test_runPushRecursive_reproducible(t *testing.T) {
 	}
 }
 
+// Test_runPushRecursive_invalidSourceDateEpoch verifies that a recursive push
+// rejects an invalid SOURCE_DATE_EPOCH like the ordinary push path, instead of
+// silently pushing manifests stamped with the wall-clock time.
+func Test_runPushRecursive_invalidSourceDateEpoch(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "not-a-number")
+
+	srcDir := filepath.Join(t.TempDir(), "src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	err := runPushCmd(t,
+		"--oci-layout",
+		"--recursive",
+		"--disable-path-validation",
+		layoutDir+":v1",
+		srcDir,
+	)
+	if err == nil || !strings.Contains(err.Error(), "invalid SOURCE_DATE_EPOCH") {
+		t.Fatalf("runPushCmd() error = %v, want invalid SOURCE_DATE_EPOCH error", err)
+	}
+	if _, err := os.Stat(layoutDir); !stderrors.Is(err, os.ErrNotExist) {
+		t.Errorf("os.Stat(%q) error = %v, want the layout not to be created", layoutDir, err)
+	}
+}
+
 func runPushCmdWithStdin(t *testing.T, stdin io.Reader, args ...string) error {
 	t.Helper()
 	cmd := pushCmd()

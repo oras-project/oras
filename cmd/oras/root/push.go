@@ -662,6 +662,12 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 	dirPath := opts.FileRefs[0]
 
+	// Reject an invalid SOURCE_DATE_EPOCH like the ordinary push path does;
+	// ApplyReproducible below ignores it.
+	if _, err := opts.ReproducibleTime(); err != nil {
+		return err
+	}
+
 	// Walk the directory tree
 	walkOpts := dir.WalkOptions{
 		FollowSymlinks: opts.FollowSymlinks,
