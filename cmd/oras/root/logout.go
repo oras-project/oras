@@ -65,15 +65,27 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		logrus.SetLevel(logrus.DebugLevel)
 	}
 
-	// Reject URL schemes. Logout does not support plain HTTP connections,
-	// so the scheme must not include a URL scheme prefix.
-	if strings.Contains(opts.hostname, "://") {
-		return fmt.Errorf("%w: %q: URL schemes are not supported", errdef.ErrInvalidReference, opts.hostname)
-	}
-
-	// A trailing slash is not a valid registry reference, as login rejects it.
-	if strings.HasSuffix(opts.hostname, "/") {
-		return fmt.Errorf("%w: %q", errdef.ErrInvalidReference, opts.hostname)
+	// Reject unsupported URL schemes up front so that the error names the
+	// scheme instead of leaking a tag or digest parse error. Supported schemes
+	// are stripped; URI schemes are case-insensitive.
+	if i := strings.Index(opts.hostname, "://"); i >= 0 {
+		scheme := strings.ToLower(opts.hostname[:i])
+		if !strings.ContainsAny(scheme, "/?#:") {
+			switch scheme {
+			case "oci", "http", "https":
+				rest := opts.hostname[i+3:]
+				// Reject a second scheme so concatenated schemes such as
+				// "https://https://host" are not silently accepted.
+				if j := strings.Index(rest, "://"); j >= 0 {
+					if next := strings.ToLower(rest[:j]); !strings.ContainsAny(next, "/?#:") {
+						return fmt.Errorf("%w: %q: multiple URL schemes are not supported", errdef.ErrInvalidReference, opts.hostname)
+					}
+				}
+				opts.hostname = rest
+			default:
+				return fmt.Errorf("%w: %q: unsupported URL scheme %q", errdef.ErrInvalidReference, opts.hostname, scheme)
+			}
+		}
 	}
 
 	resource, err := properties.ParseResource(opts.hostname)
