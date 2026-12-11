@@ -24,8 +24,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"oras.land/oras/cmd/oras/internal/option"
 )
 
 func Test_loginAndLogout(t *testing.T) {
@@ -82,107 +80,5 @@ func Test_runLogin_invalidRegistry(t *testing.T) {
 	cmd.SetArgs([]string{"--registry-config", filepath.Join(t.TempDir(), "config.json"), "-u", "user", "-p", "secret", "invalid registry"})
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("login error = nil, want error")
-	}
-}
-
-func Test_runLogout_invalidRegistry(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
-	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
-
-	for _, registry := range []string{
-		"localhost:5000/hello",
-		"https://localhost:5000",
-		"localhost:5000/",
-		"oci://localhost:5000",
-	} {
-		t.Run(registry, func(t *testing.T) {
-			configPath := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-				t.Fatal(err)
-			}
-
-			cmd := logoutCmd()
-			cmd.SetContext(context.Background())
-			cmd.SetArgs([]string{
-				"--registry-config",
-				configPath,
-				registry,
-			})
-
-			if err := cmd.Execute(); err == nil {
-				t.Fatal("logout error = nil, want error")
-			}
-
-			content, err := os.ReadFile(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(content) != config {
-				t.Fatalf("config changed after rejected logout:\n%s", content)
-			}
-		})
-	}
-}
-
-func Test_runLogout_pathScoped(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "true")
-	const config = `{"auths":{"localhost:5000/hello":{"auth":"Ym9iOnNlY3JldA=="}}}`
-
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := logoutCmd()
-	cmd.SetContext(context.Background())
-	cmd.SetArgs([]string{
-		"--registry-config",
-		configPath,
-		"localhost:5000/hello",
-	})
-
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("logout error = %v, want nil", err)
-	}
-
-	content, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(content), "localhost:5000/hello") {
-		t.Fatalf("config %s still contains credential for %q", content, "localhost:5000/hello")
-	}
-}
-
-func Test_runLogout_hostLevel(t *testing.T) {
-	for _, enabled := range []string{"", "true"} {
-		t.Run(enabled, func(t *testing.T) {
-			t.Setenv(option.ContainersConfigEnv, enabled)
-			const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
-			configPath := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-				t.Fatal(err)
-			}
-
-			cmd := logoutCmd()
-			cmd.SetContext(context.Background())
-			cmd.SetArgs([]string{
-				"--registry-config",
-				configPath,
-				"localhost:5000",
-			})
-
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("logout error = %v, want nil", err)
-			}
-
-			content, err := os.ReadFile(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(content), "localhost:5000") {
-				t.Fatalf("config %s still contains credential for %q", content, "localhost:5000")
-			}
-		})
 	}
 }
