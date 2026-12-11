@@ -81,7 +81,19 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		return err
 	}
 
-	store, err := credential.NewStore(opts.configs...)
+	// Open every --registry-config so a bad fallback path still fails. Get and
+	// Delete use only the first file: a store built from every flag would also
+	// search fallback files, whose credentials logout does not remove.
+	if len(opts.configs) > 1 {
+		if _, err := credential.NewStore(opts.configs...); err != nil {
+			return err
+		}
+	}
+	configs := opts.configs
+	if len(configs) > 1 {
+		configs = configs[:1]
+	}
+	store, err := credential.NewStore(configs...)
 	if err != nil {
 		return err
 	}
