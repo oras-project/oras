@@ -17,11 +17,13 @@ package root
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/oras-project/oras-go/v3/errdef"
 	"oras.land/oras/cmd/oras/internal/option"
 )
 
@@ -162,6 +164,56 @@ func Test_runLogout_missingScopedCredential(t *testing.T) {
 	}
 	if string(content) != config {
 		t.Fatalf("config changed after rejected logout:\n%s", content)
+	}
+}
+
+func Test_runLogout_pathScopedUnsupportedRegistry(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		enabled string
+	}{
+		{name: "default", enabled: ""},
+		{name: "containers-config-enabled", enabled: "true"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(option.ContainersConfigEnv, tt.enabled)
+			const config = `{"auths":{"https://index.docker.io/v1/":{"auth":"Ym9iOnNlY3JldA=="}}}`
+
+			configPath := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := logoutCmd()
+			cmd.SetContext(context.Background())
+			cmd.SetArgs([]string{
+				"--registry-config",
+				configPath,
+				"docker.io/team",
+			})
+
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("logout error = nil, want error")
+			}
+
+			// Verify the same error remote.Logout returns for an unsupported
+			// path-scoped credential.
+			if !errors.Is(err, errdef.ErrUnsupported) {
+				t.Fatalf("logout error = %v, want errdef.ErrUnsupported", err)
+			}
+			if !strings.Contains(err.Error(), `registry "docker.io" does not support path-scoped credentials`) {
+				t.Fatalf("logout error = %q, want substring 'registry \"docker.io\" does not support path-scoped credentials'", err.Error())
+			}
+
+			content, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(content) != config {
+				t.Fatalf("config changed after rejected logout:\n%s", content)
+			}
+		})
 	}
 }
 
