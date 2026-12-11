@@ -108,6 +108,7 @@ type Remote struct {
 	headers               http.Header
 	warned                map[string]func(remote.Warning)
 	plainHTTP             func() (plainHTTP bool, enforced bool)
+	forceTLS              bool
 	store                 credentials.Store
 	authCaches            *authCacheStore
 }
@@ -751,11 +752,35 @@ func (remo *Remote) newClientBuilderRepository(reference string, common Common, 
 	return repo, nil
 }
 
+// PlainHTTPFlag reports the --plain-http value and whether the flag was set.
+func (remo *Remote) PlainHTTPFlag() (enabled, explicit bool) {
+	if remo.plainHTTP == nil {
+		return false, false
+	}
+	return remo.plainHTTP()
+}
+
+// ForcePlainHTTP selects plain HTTP for this command, as if --plain-http were set.
+func (remo *Remote) ForcePlainHTTP() {
+	remo.plainHTTP = func() (bool, bool) { return true, true }
+}
+
+// ForceTLS selects TLS for this command, including for localhost.
+// https:// together with --plain-http is rejected by login before this runs.
+func (remo *Remote) ForceTLS() {
+	remo.forceTLS = true
+}
+
 // isPlainHTTP returns the plain http flag for a given registry.
 func (remo *Remote) isPlainHTTP(registry string) bool {
 	plainHTTP, enforced := remo.plainHTTP()
 	if enforced {
 		return plainHTTP
+	}
+	// An explicit https:// scheme overrides the localhost plain-HTTP default.
+	// --insecure only skips certificate verification and does not select a scheme.
+	if remo.forceTLS {
+		return false
 	}
 	host, _, _ := net.SplitHostPort(registry)
 	if host == "localhost" || registry == "localhost" {
