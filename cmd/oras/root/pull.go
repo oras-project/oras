@@ -29,6 +29,7 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -56,6 +57,11 @@ type pullOptions struct {
 	PathTraversal     bool
 	Output            string
 	ManifestConfigRef string
+	// maxUnpackSizeRaw is the --max-unpack-size flag. "0", the default, means no limit.
+	maxUnpackSizeRaw string
+	// maxUnpackSize is maxUnpackSizeRaw in bytes. Zero means no limit, and the
+	// limit applies to each unpacked layer.
+	maxUnpackSize int64
 	// Deprecated: verbose is deprecated and will be removed in the future.
 	verbose bool
 }
@@ -88,6 +94,9 @@ func pullCmd() *cobra.Command {
   # Pull all files with concurrency level tuned
   oras pull --concurrency 6 localhost:5000/hello:v1
 
+  # Pull files, limiting each unpacked layer to 10 GiB
+  oras pull --max-unpack-size 10GiB localhost:5000/hello:v1
+
   # [Experimental] Pull files and format output in JSON
   oras pull localhost:5000/hello:v1 --format json
 
@@ -110,6 +119,11 @@ func pullCmd() *cobra.Command {
 				return err
 			}
 			opts.DisableTTY(opts.Debug, false)
+			size, err := parseByteSize(opts.maxUnpackSizeRaw)
+			if err != nil {
+				return fmt.Errorf("invalid --max-unpack-size: %w", err)
+			}
+			opts.maxUnpackSize = size
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -120,6 +134,7 @@ func pullCmd() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&opts.KeepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
 	cmd.Flags().BoolVarP(&opts.PathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
+	cmd.Flags().StringVar(&opts.maxUnpackSizeRaw, "max-unpack-size", "0", "maximum size of each unpacked layer, as bytes or with a B, KiB, MiB, GiB, or TiB suffix (for example 10GiB); 0 means no limit")
 	cmd.Flags().BoolVarP(&opts.IncludeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
 	cmd.Flags().StringVarP(&opts.Output, "output", "o", ".", "output directory")
 	cmd.Flags().StringVarP(&opts.ManifestConfigRef, "config", "", "", "output manifest config file")
@@ -190,6 +205,14 @@ func (c *pullCleanup) cleanup() error {
 	return err
 }
 
+// extractionSizeLimit reports whether err is the file store refusing an
+// unpacked layer. Extraction wraps errdef.ErrSizeExceedsLimit as
+// "failed to extract tar to <path>". Other pull paths return that sentinel
+// for their own caps and must keep their own message.
+func extractionSizeLimit(err error) bool {
+	return errors.Is(err, errdef.ErrSizeExceedsLimit) && strings.Contains(err.Error(), "failed to extract tar")
+}
+
 func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 	statusHandler, metadataHandler, err := display.NewPullHandler(opts.Printer, opts.Format, opts.Path, opts.TTY)
@@ -231,6 +254,7 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 	}()
 	dst.AllowPathTraversalOnWrite = opts.PathTraversal
 	dst.DisableOverwrite = opts.KeepOldFiles
+	dst.MaxUnpackSize = opts.maxUnpackSize
 
 	desc, err := doPull(ctx, src, dst, copyOptions, metadataHandler, statusHandler, opts, cleanup)
 	if err != nil {
@@ -238,14 +262,20 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 			logger.Warnf("failed to remove partial output: %v", cleanupErr)
 		}
 
-		if !errors.Is(err, file.ErrPathTraversalDisallowed) {
-			return err
+		if errors.Is(err, file.ErrPathTraversalDisallowed) {
+			// customize friendly message for path traversal error
+			return &oerrors.Error{
+				Err:            err,
+				Recommendation: `Pulling files outside of working directory is insecure and blocked by default. If you trust the content producer, use --allow-path-traversal to bypass this check.`,
+			}
 		}
-		// customize friendly message for path traversal error
-		return &oerrors.Error{
-			Err:            err,
-			Recommendation: `Pulling files outside of working directory is insecure and blocked by default. If you trust the content producer, use --allow-path-traversal to bypass this check.`,
+		if extractionSizeLimit(err) {
+			return &oerrors.Error{
+				Err:            err,
+				Recommendation: fmt.Sprintf("an unpacked layer exceeds --max-unpack-size of %s; the limit applies to each unpacked layer", opts.maxUnpackSizeRaw),
+			}
 		}
+		return err
 	}
 	metadataHandler.OnPulled(&opts.Target, desc)
 	return metadataHandler.Render()
