@@ -619,7 +619,7 @@ func doPushCommand(
 		}
 		tagBytesNOpts := oras.DefaultTagBytesNOptions
 		tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
-		dst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), onExtraTagged(&opts.Target, metadataHandler.OnTagged))
+		dst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), opts.OnExtraTagged(metadataHandler.OnTagged))
 		if _, err = oras.TagBytesN(ctx, dst, root.MediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
 			return err
 		}
@@ -631,16 +631,6 @@ func doPushCommand(
 
 	// Export manifest
 	return opts.ExportManifest(ctx, memoryStore, root)
-}
-
-// onExtraTagged reports an extra tag by the reference it is stored under.
-// With --oci-layout-path and a repository-qualified reference, extra tags are
-// stored under the destination repository, so they are reported that way too,
-// like the main reference.
-func onExtraTagged(target *option.Target, onTagged func(ocispec.Descriptor, string) error) func(ocispec.Descriptor, string) error {
-	return func(desc ocispec.Descriptor, tag string) error {
-		return onTagged(desc, target.ExtraTagReference(tag))
-	}
 }
 
 func doPush(dst oras.Target, stopTrack status.StopTrackTargetFunc, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
@@ -821,7 +811,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		tagBytesNOpts := oras.DefaultTagBytesNOptions
 		tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
-		tagDst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), onExtraTagged(&opts.Target, metadataHandler.OnTagged))
+		tagDst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), opts.OnExtraTagged(metadataHandler.OnTagged))
 		if _, err = oras.TagBytesN(ctx, tagDst, result.Root.MediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
 			return err
 		}

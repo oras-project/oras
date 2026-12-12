@@ -132,6 +132,16 @@ func (target *Target) ExtraTagReference(tag string) string {
 	return prefix + tag
 }
 
+// OnExtraTagged wraps onTagged so that each additional tag is reported by the
+// reference it is stored under, as returned by ExtraTagReference. With
+// --oci-layout-path and a repository-qualified reference that is the tag
+// scoped to the destination repository, like the main reference.
+func (target *Target) OnExtraTagged(onTagged func(ocispec.Descriptor, string) error) func(ocispec.Descriptor, string) error {
+	return func(desc ocispec.Descriptor, tag string) error {
+		return onTagged(desc, target.ExtraTagReference(tag))
+	}
+}
+
 type extraTagTarget struct {
 	oras.Target
 	prefix string

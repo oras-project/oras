@@ -209,7 +209,7 @@ func doPushManifest(
 		return err
 	}
 	if len(opts.extraRefs) != 0 {
-		tagListener := listener.NewTaggedListener(extraTagTarget, metadataHandler.OnTagged)
+		tagListener := listener.NewTaggedListener(extraTagTarget, opts.OnExtraTagged(metadataHandler.OnTagged))
 		if _, err = oras.TagBytesN(ctx, tagListener, mediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
 			return err
 		}

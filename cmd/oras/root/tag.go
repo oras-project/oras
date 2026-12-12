@@ -24,6 +24,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/internal/listener"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
@@ -131,7 +132,21 @@ func tagManifest(cmd *cobra.Command, opts *tagOptions) error {
 	}
 	// With --oci-layout-path and a repository-qualified reference, store the new
 	// tags under that repository, as the extra tags of push and copy are.
-	return doTag(ctx, opts.ExtraTagTarget(target), opts.Reference, opts.targetRefs, tagNOpts, tagHandler)
+	return doTag(ctx, opts.ExtraTagTarget(target), opts.Reference, opts.targetRefs, tagNOpts, &extraTagHandler{
+		TagHandler: tagHandler,
+		onTagged:   opts.OnExtraTagged(tagHandler.OnTagged),
+	})
+}
+
+// extraTagHandler reports each new tag by the reference it is stored under.
+type extraTagHandler struct {
+	metadata.TagHandler
+	onTagged func(ocispec.Descriptor, string) error
+}
+
+// OnTagged implements metadata.TaggedHandler.
+func (h *extraTagHandler) OnTagged(desc ocispec.Descriptor, tag string) error {
+	return h.onTagged(desc, tag)
 }
 
 func doTag(ctx context.Context, target oras.Target, reference string, targetRefs []string, opts oras.TagNOptions, handler metadata.TagHandler) error {
