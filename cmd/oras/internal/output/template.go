@@ -22,9 +22,22 @@ import (
 	"github.com/Masterminds/sprig/v3"
 )
 
+// parseTemplate parses templateStr with the functions available to output
+// templates.
+func parseTemplate(templateStr string) (*template.Template, error) {
+	return template.New("format output").Funcs(sprig.FuncMap()).Parse(templateStr)
+}
+
+// ValidateTemplate reports whether templateStr can be parsed as an output
+// template, so that a malformed template is rejected before any work is done.
+func ValidateTemplate(templateStr string) error {
+	_, err := parseTemplate(templateStr)
+	return err
+}
+
 func ParseAndWrite(out io.Writer, object any, templateStr string) error {
 	// parse template
-	t, err := template.New("format output").Funcs(sprig.FuncMap()).Parse(templateStr)
+	t, err := parseTemplate(templateStr)
 	if err != nil {
 		return err
 	}

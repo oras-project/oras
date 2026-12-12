@@ -55,3 +55,41 @@ func TestFormatParseUnsupportedTable(t *testing.T) {
 		t.Fatalf("got stderr %q, want empty", got)
 	}
 }
+
+func TestFormatParseInvalidTemplate(t *testing.T) {
+	tests := []struct {
+		name       string
+		formatFlag string
+		template   string
+	}{
+		{"inline template", "go-template={{.digest", ""},
+		{"template flag", "go-template", "{{.digest"},
+		{"unknown function", "go-template={{notAFunction .digest}}", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := Format{}
+			f.SetTypes(FormatTypeText, FormatTypeJSON, FormatTypeGoTemplate)
+			f.FormatFlag = tt.formatFlag
+			f.Template = tt.template
+
+			err := f.Parse(&cobra.Command{})
+			if err == nil || !strings.Contains(err.Error(), "invalid template") {
+				t.Fatalf("Parse() error = %v, want invalid template error", err)
+			}
+		})
+	}
+}
+
+func TestFormatParseValidTemplate(t *testing.T) {
+	f := Format{}
+	f.SetTypes(FormatTypeText, FormatTypeJSON, FormatTypeGoTemplate)
+	f.FormatFlag = "go-template={{.digest | upper}}"
+
+	if err := f.Parse(&cobra.Command{}); err != nil {
+		t.Fatalf("Parse() error = %v, want nil", err)
+	}
+	if f.Type != FormatTypeGoTemplate.Name || f.Template != "{{.digest | upper}}" {
+		t.Fatalf("Parse() got type %q template %q", f.Type, f.Template)
+	}
+}
