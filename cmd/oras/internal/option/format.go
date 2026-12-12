@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 // FormatType represents a format type.
@@ -120,6 +121,16 @@ func (f *Format) Parse(cmd *cobra.Command) error {
 				return &oerrors.Error{
 					Err:            fmt.Errorf("%q format specified but no template given", f.Type),
 					Recommendation: fmt.Sprintf("use `--format %s=TEMPLATE` to specify the template", f.Type),
+				}
+			}
+			if f.Type == FormatTypeGoTemplate.Name {
+				// parse the template now, so that a malformed template fails
+				// the command before anything is pushed, attached or pulled
+				if err := output.ValidateTemplate(f.Template); err != nil {
+					return &oerrors.Error{
+						Err:            fmt.Errorf("invalid template: %w", err),
+						Recommendation: "please check the syntax of the Go template",
+					}
 				}
 			}
 			// type validation passed
