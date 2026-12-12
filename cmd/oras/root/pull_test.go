@@ -415,6 +415,103 @@ func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 	}
 }
 
+func TestDoPull_ReportsConfigFile(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	output := t.TempDir()
+	dst, err := file.New(output)
+	if err != nil {
+		t.Fatalf("file.New() error = %v", err)
+	}
+
+	config := []byte(`{"key":"value"}`)
+	configDesc := ocispec.Descriptor{
+		MediaType: "application/vnd.test.config",
+		Digest:    digest.FromBytes(config),
+		Size:      int64(len(config)),
+	}
+	if err := src.Push(ctx, configDesc, bytes.NewReader(config)); err != nil {
+		t.Fatalf("Push() config error = %v", err)
+	}
+	layer := []byte("test content\n")
+	layerDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(layer),
+		Size:      int64(len(layer)),
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "tool",
+		},
+	}
+	if err := src.Push(ctx, layerDesc, bytes.NewReader(layer)); err != nil {
+		t.Fatalf("Push() layer error = %v", err)
+	}
+	manifest := ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    configDesc,
+		Layers:    []ocispec.Descriptor{layerDesc},
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	manifestDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromBytes(manifestBytes),
+		Size:      int64(len(manifestBytes)),
+	}
+	if err := src.Push(ctx, manifestDesc, bytes.NewReader(manifestBytes)); err != nil {
+		t.Fatalf("Push() manifest error = %v", err)
+	}
+	if err := src.Tag(ctx, manifestDesc, "test"); err != nil {
+		t.Fatalf("Tag() error = %v", err)
+	}
+
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	var out bytes.Buffer
+	metadataHandler := metadatajson.NewPullHandler(&out, "src")
+	po := &pullOptions{
+		Target:            option.Target{Reference: "test"},
+		Output:            output,
+		ManifestConfigRef: "config.json",
+	}
+	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
+	if err != nil {
+		t.Fatalf("doPull() error = %v", err)
+	}
+	metadataHandler.OnPulled(&po.Target, desc)
+	if err := metadataHandler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	if got, err := os.ReadFile(filepath.Join(output, "config.json")); err != nil || !bytes.Equal(got, config) {
+		t.Fatalf("config.json = %q, %v, want %q", got, err, config)
+	}
+	var pulled struct {
+		Files []struct {
+			Path      string `json:"path"`
+			MediaType string `json:"mediaType"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &pulled); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v, output = %s", err, out.String())
+	}
+	got := make(map[string]string)
+	for _, f := range pulled.Files {
+		got[f.Path] = f.MediaType
+	}
+	want := map[string]string{
+		filepath.Join(output, "config.json"): configDesc.MediaType,
+		filepath.Join(output, "tool"):        layerDesc.MediaType,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pulled files = %v, want %v", got, want)
+	}
+}
+
 func TestPullCleanup_PreservesExistingFile(t *testing.T) {
 	output := t.TempDir()
 	filePath := "tool"

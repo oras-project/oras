@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -270,6 +271,9 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	}()
 	var printed sync.Map
 	var getConfigOnce sync.Once
+	// titledConfig is the config named by --config. The name is not in the
+	// manifest, so the config is reported as a pulled file when it is copied.
+	var titledConfig atomic.Pointer[ocispec.Descriptor]
 	opts.FindSuccessors = func(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		statusFetcher := content.FetcherFunc(func(ctx context.Context, target ocispec.Descriptor) (fetched io.ReadCloser, fetchErr error) {
 			if _, ok := printed.LoadOrStore(descriptor.GenerateContentKey(target), true); ok {
@@ -304,6 +308,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 						config.Annotations = make(map[string]string)
 					}
 					config.Annotations[ocispec.AnnotationTitle] = configPath
+					titledConfig.Store(config)
 				}
 			})
 			if config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "" {
@@ -348,6 +353,11 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		return notifyOnce(&printed, desc, statusHandler.OnNodeDownloading)
 	}
 	opts.PostCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
+		if config := titledConfig.Load(); config != nil && content.Equal(desc, *config) && desc.Annotations[ocispec.AnnotationTitle] == configPath {
+			if err := metadataHandler.OnFilePulled(configPath, po.Output, desc, po.Path); err != nil {
+				return err
+			}
+		}
 		// restore named but deduplicated successor nodes
 		successors, err := content.Successors(ctx, dst, desc)
 		if err != nil {
