@@ -1,0 +1,70 @@
+/*
+Copyright The ORAS Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package root
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// parseByteSize parses a non-negative integer with an optional unit suffix.
+// An empty unit or B counts bytes. KiB, MiB, GiB, and TiB are powers of 1024.
+func parseByteSize(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, errors.New("size is empty")
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, fmt.Errorf("size %q must be a non-negative integer with an optional unit (B, KiB, MiB, GiB, TiB)", s)
+	}
+	n, err := strconv.ParseInt(s[:i], 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("size %q is out of range", s)
+	}
+	unit := strings.TrimSpace(s[i:])
+	mult, err := byteSizeMultiplier(unit)
+	if err != nil {
+		return 0, fmt.Errorf("size %q: %w", s, err)
+	}
+	if mult != 1 && n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("size %q is out of range", s)
+	}
+	return n * mult, nil
+}
+
+func byteSizeMultiplier(unit string) (int64, error) {
+	switch strings.ToLower(unit) {
+	case "", "b":
+		return 1, nil
+	case "kib":
+		return 1 << 10, nil
+	case "mib":
+		return 1 << 20, nil
+	case "gib":
+		return 1 << 30, nil
+	case "tib":
+		return 1 << 40, nil
+	default:
+		return 0, fmt.Errorf("unknown unit %q (want B, KiB, MiB, GiB, or TiB)", unit)
+	}
+}

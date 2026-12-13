@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -31,6 +32,8 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	metadatajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
@@ -644,4 +647,140 @@ func Test_restoreDirectory_relativeOutputInternalSymlink(t *testing.T) {
 	if err != nil || !info.IsDir() {
 		t.Fatalf("expected empty directory restored through internal symlink: %v", err)
 	}
+}
+
+// pushUnpackableLayout pushes a directory as one layer annotated for unpacking.
+// The file is zeros, so the gzip layer is far smaller than the unpacked tree.
+func pushUnpackableLayout(t *testing.T) (layout string, payload []byte) {
+	t.Helper()
+	work := t.TempDir()
+	if err := os.Mkdir(filepath.Join(work, "payload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload = bytes.Repeat([]byte{0}, 64<<10)
+	if err := os.WriteFile(filepath.Join(work, "payload", "file"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	layout = filepath.Join(work, "layout")
+	t.Chdir(work)
+	if err := runPushCmd(t, "--oci-layout", layout+":v1", "payload"); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	return layout, payload
+}
+
+// TestPull_unrelatedSizeLimitDoesNotNameUnpackFlag checks that a size failure
+// from another cap is not reported as --max-unpack-size. The manifest is
+// larger than the file store's 4 MiB fallback limit, which uses the same
+// ErrSizeExceedsLimit sentinel as unpacking. The check covers the default
+// and a flag that is actually set.
+func TestPull_unrelatedSizeLimitDoesNotNameUnpackFlag(t *testing.T) {
+	ctx := context.Background()
+	layout := t.TempDir()
+	store, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+		ManifestAnnotations: map[string]string{
+			"big": strings.Repeat("a", 4<<20),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desc.Size <= 4<<20 {
+		t.Fatalf("manifest size = %d, want it over the 4 MiB fallback limit", desc.Size)
+	}
+	if err := store.Tag(ctx, desc, "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		limit string
+	}{
+		{name: "flag unset"},
+		{name: "flag set", limit: "10GiB"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"--oci-layout", layout + ":v1", "-o", t.TempDir()}
+			if tt.limit != "" {
+				args = append([]string{"--max-unpack-size", tt.limit}, args...)
+			}
+			err := runPullCmd(t, args...)
+			if err == nil || !errors.Is(err, errdef.ErrSizeExceedsLimit) {
+				t.Fatalf("got %v, want %v", err, errdef.ErrSizeExceedsLimit)
+			}
+			if strings.Contains(err.Error(), "--max-unpack-size") {
+				t.Fatalf("unrelated size error names --max-unpack-size: %v", err)
+			}
+		})
+	}
+}
+
+func TestPullCmd_invalidMaxUnpackSize(t *testing.T) {
+	err := runPullCmd(t, "--max-unpack-size", "nope", "--oci-layout", "layout:v1")
+	if err == nil || !strings.Contains(err.Error(), "--max-unpack-size") {
+		t.Fatalf("got %v, want an error that names --max-unpack-size", err)
+	}
+}
+
+func TestPull_maxUnpackSize(t *testing.T) {
+	layout, payload := pushUnpackableLayout(t)
+
+	pull := func(t *testing.T, limit string) (string, error) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "out")
+		args := []string{"--oci-layout", layout + ":v1", "-o", out}
+		if limit != "" {
+			args = append([]string{"--max-unpack-size", limit}, args...)
+		}
+		return out, runPullCmd(t, args...)
+	}
+
+	t.Run("over the limit", func(t *testing.T) {
+		out, err := pull(t, "1KiB")
+		if err == nil || !errors.Is(err, errdef.ErrSizeExceedsLimit) {
+			t.Fatalf("got %v, want %v", err, errdef.ErrSizeExceedsLimit)
+		}
+		if !strings.Contains(err.Error(), "--max-unpack-size") {
+			t.Fatalf("error %q does not name --max-unpack-size", err)
+		}
+		entries, readErr := os.ReadDir(out)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("partial output remains: %v", entries)
+		}
+	})
+
+	t.Run("under the limit", func(t *testing.T) {
+		out, err := pull(t, "1MiB")
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "payload", "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("unpacked %d bytes, want %d", len(got), len(payload))
+		}
+	})
+
+	t.Run("default unlimited", func(t *testing.T) {
+		out, err := pull(t, "")
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "payload", "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("unpacked %d bytes, want %d", len(got), len(payload))
+		}
+	})
 }
