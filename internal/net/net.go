@@ -17,8 +17,8 @@ package net
 
 import (
 	"context"
-	"fmt"
 	"net"
+	"strconv"
 )
 
 // DialFunc is the function type for http.DialContext.
@@ -35,7 +35,7 @@ func (d *Dialer) Add(from string, fromPort int, to net.IP, toPort int) {
 	if d.resolve == nil {
 		d.resolve = make(map[string]string)
 	}
-	d.resolve[fmt.Sprintf("%s:%d", from, fromPort)] = fmt.Sprintf("%s:%d", to, toPort)
+	d.resolve[net.JoinHostPort(from, strconv.Itoa(fromPort))] = net.JoinHostPort(to.String(), strconv.Itoa(toPort))
 }
 
 // DialContext connects to the addr on the named network using the provided
