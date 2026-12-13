@@ -45,7 +45,7 @@ func (target *Target) ValidateOCILayoutReference() error {
 	if target.Type != TargetTypeOCILayout || target.Reference == "" {
 		return nil
 	}
-	if target.IsOCILayout && strings.Contains(target.RawReference, "@") {
+	if target.IsOCILayout && ociLayoutDigestIndex(target.RawReference) != -1 {
 		return properties.Reference{Digest: target.Reference}.ValidateDigest()
 	}
 	return validateOCILayoutRefName(target.Reference)

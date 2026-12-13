@@ -141,12 +141,24 @@ func (target *Target) Parse(cmd *cobra.Command) error {
 	}
 }
 
+// ociLayoutDigestIndex returns the index of the "@" that separates the path
+// from the digest in a <path>@<digest> reference, or -1 if raw has no digest.
+// A digest never contains a path separator, so an "@" followed by one is part
+// of the path, as in "dir@v1/layout:tag".
+func ociLayoutDigestIndex(raw string) int {
+	idx := strings.LastIndex(raw, "@")
+	if idx == -1 || strings.ContainsAny(raw[idx+1:], `/\`) {
+		return -1
+	}
+	return idx
+}
+
 // parseOCILayoutReference parses the raw in format of <path>[:<tag>|@<digest>]
 func (target *Target) parseOCILayoutReference() error {
 	raw := target.RawReference
 	var path string
 	var ref string
-	if idx := strings.LastIndex(raw, "@"); idx != -1 {
+	if idx := ociLayoutDigestIndex(raw); idx != -1 {
 		// `digest` found
 		path = raw[:idx]
 		ref = raw[idx+1:]

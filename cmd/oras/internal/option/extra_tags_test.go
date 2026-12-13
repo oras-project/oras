@@ -130,6 +130,10 @@ func TestTarget_ValidateOCILayoutReference(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:   "oci-layout path containing @ with valid tag",
+			target: Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "dir@v1/layout:v1", Reference: "v1"},
+		},
+		{
 			name:    "oci-layout invalid digest",
 			target:  Target{Type: TargetTypeOCILayout, IsOCILayout: true, RawReference: "layout@not-a-digest", Reference: "not-a-digest"},
 			wantErr: true,
