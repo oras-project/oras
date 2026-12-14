@@ -158,7 +158,7 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 	fs.StringVar(&remo.CACertFilePath, remo.flagPrefix+caFileFlag, "", "server certificate authority file for the remote "+description+"registry")
 	fs.StringVarP(&remo.CertFilePath, remo.flagPrefix+certFileFlag, "", "", "client certificate file for the remote "+description+"registry")
 	fs.StringVarP(&remo.KeyFilePath, remo.flagPrefix+keyFileFlag, "", "", "client private key file for the remote "+description+"registry")
-	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`")
+	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`, with an IPv6 address in brackets")
 	fs.StringArrayVar(&remo.Configs, remo.flagPrefix+"registry-config", nil, "`path` of the authentication file for "+description+"registry")
 	fs.StringArrayVarP(&remo.headerFlags, remo.flagPrefix+"header", shortHeader, nil, "add custom headers to "+description+"requests")
 }
@@ -247,9 +247,8 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 	}
 	var dialer onet.Dialer
 	for _, r := range remo.resolveFlag {
-		parts := strings.SplitN(r, ":", 4)
-		length := len(parts)
-		if length < 3 {
+		parts := strings.SplitN(r, ":", 3)
+		if len(parts) < 3 {
 			return nil, formatError(r, "expecting host:port:address[:address_port]")
 		}
 		host := parts[0]
@@ -257,14 +256,27 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 		if err != nil {
 			return nil, formatError(r, "expecting uint64 host port")
 		}
-		// ipv6 zone is not parsed
-		address := net.ParseIP(parts[2])
+		// An IPv6 address contains colons, so it must be enclosed in brackets,
+		// e.g. host:443:[::1]:5000. The ipv6 zone is not parsed.
+		rawAddress, rawAddressPort, hasAddressPort := strings.Cut(parts[2], ":")
+		if rest, ok := strings.CutPrefix(parts[2], "["); ok {
+			var found bool
+			rawAddress, rest, found = strings.Cut(rest, "]")
+			if !found {
+				return nil, formatError(r, "invalid IP address")
+			}
+			rawAddressPort, hasAddressPort = strings.CutPrefix(rest, ":")
+			if !hasAddressPort && rest != "" {
+				return nil, formatError(r, "invalid IP address")
+			}
+		}
+		address := net.ParseIP(rawAddress)
 		if address == nil {
 			return nil, formatError(r, "invalid IP address")
 		}
 		addressPort := hostPort
-		if length > 3 {
-			addressPort, err = strconv.Atoi(parts[3])
+		if hasAddressPort {
+			addressPort, err = strconv.Atoi(rawAddressPort)
 			if err != nil {
 				return nil, formatError(r, "expecting uint64 address port")
 			}
