@@ -530,7 +530,11 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 		filepath.Join(output, "tool"):        layerDesc.MediaType,
 	}
 	if title != "" {
-		want[filepath.Join(output, title)] = configDesc.MediaType
+		configPath := filepath.Join(output, title)
+		if got, err := os.ReadFile(configPath); err != nil || !bytes.Equal(got, config) {
+			t.Fatalf("%s = %q, %v, want %q", title, got, err, config)
+		}
+		want[configPath] = configDesc.MediaType
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pulled files = %v, want %v", got, want)
