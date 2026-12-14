@@ -657,18 +657,30 @@ func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
 		Size:      int64(len(unnamed)),
 	}
 
+	emptyConfigDesc := ocispec.DescriptorEmptyJSON
+	emptyConfigDesc.Data = nil
+
 	tests := []struct {
 		name        string
+		config      ocispec.Descriptor
 		layers      []ocispec.Descriptor
 		wantSkipped []ocispec.Descriptor
 	}{
 		{
 			name:        "named layers and an unnamed config",
+			config:      configDesc,
 			layers:      []ocispec.Descriptor{namedDesc},
 			wantSkipped: nil,
 		},
 		{
 			name:        "an unnamed layer is still reported",
+			config:      configDesc,
+			layers:      []ocispec.Descriptor{namedDesc, unnamedDesc},
+			wantSkipped: []ocispec.Descriptor{unnamedDesc},
+		},
+		{
+			name:        "an unnamed layer is still reported with an empty config",
+			config:      emptyConfigDesc,
 			layers:      []ocispec.Descriptor{namedDesc, unnamedDesc},
 			wantSkipped: []ocispec.Descriptor{unnamedDesc},
 		},
@@ -680,7 +692,7 @@ func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
 			for _, blob := range []struct {
 				desc    ocispec.Descriptor
 				content []byte
-			}{{configDesc, config}, {namedDesc, named}, {unnamedDesc, unnamed}} {
+			}{{configDesc, config}, {emptyConfigDesc, ocispec.DescriptorEmptyJSON.Data}, {namedDesc, named}, {unnamedDesc, unnamed}} {
 				if err := src.Push(ctx, blob.desc, bytes.NewReader(blob.content)); err != nil {
 					t.Fatalf("Push() error = %v", err)
 				}
@@ -688,7 +700,7 @@ func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
 			manifestBytes, err := json.Marshal(ocispec.Manifest{
 				Versioned: specs.Versioned{SchemaVersion: 2},
 				MediaType: ocispec.MediaTypeImageManifest,
-				Config:    configDesc,
+				Config:    tt.config,
 				Layers:    tt.layers,
 			})
 			if err != nil {
@@ -727,8 +739,16 @@ func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
 			if !reflect.DeepEqual(handler.skipped, tt.wantSkipped) {
 				t.Fatalf("skipped layers = %v, want %v", handler.skipped, tt.wantSkipped)
 			}
-			if _, err := os.Stat(filepath.Join(output, "named.txt")); err != nil {
-				t.Fatalf("named.txt was not pulled: %v", err)
+			entries, err := os.ReadDir(output)
+			if err != nil {
+				t.Fatalf("os.ReadDir() error = %v", err)
+			}
+			var gotFiles []string
+			for _, e := range entries {
+				gotFiles = append(gotFiles, e.Name())
+			}
+			if want := []string{"named.txt"}; !reflect.DeepEqual(gotFiles, want) {
+				t.Fatalf("output directory contains %v, want %v", gotFiles, want)
 			}
 		})
 	}
