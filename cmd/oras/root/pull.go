@@ -300,11 +300,11 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		_ = stopTrack()
 	}()
 	var printed sync.Map
-	// reported dedups files that more than one copied manifest references.
+	// A file may be named by multiple manifests or by both --config and a manifest.
 	var reported sync.Map
 	var getConfigOnce sync.Once
-	// titledConfig is the config named by --config. The name is not in the
-	// manifest, so the config is reported as a pulled file when it is copied.
+	// The name supplied by --config may be absent from the manifest,
+	// so report the config when it is copied.
 	var titledConfig atomic.Pointer[ocispec.Descriptor]
 	opts.FindSuccessors = func(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		statusFetcher := content.FetcherFunc(func(ctx context.Context, target ocispec.Descriptor) (fetched io.ReadCloser, fetchErr error) {
@@ -384,9 +384,12 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	opts.PreCopy = func(_ context.Context, desc ocispec.Descriptor) error {
 		return notifyOnce(&printed, desc, statusHandler.OnNodeDownloading)
 	}
+	reportFile := func(desc ocispec.Descriptor) error {
+		return metadataHandler.OnFilePulled(desc.Annotations[ocispec.AnnotationTitle], po.Output, desc, po.Path)
+	}
 	opts.PostCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if config := titledConfig.Load(); config != nil && content.Equal(desc, *config) && desc.Annotations[ocispec.AnnotationTitle] == configPath {
-			if err := metadataHandler.OnFilePulled(configPath, po.Output, desc, po.Path); err != nil {
+			if err := notifyOnce(&reported, desc, reportFile); err != nil {
 				return err
 			}
 		}
@@ -396,10 +399,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 			return err
 		}
 		for _, s := range successors {
-			if name, ok := s.Annotations[ocispec.AnnotationTitle]; ok {
-				if err = notifyOnce(&reported, s, func(node ocispec.Descriptor) error {
-					return metadataHandler.OnFilePulled(name, po.Output, node, po.Path)
-				}); err != nil {
+			if _, ok := s.Annotations[ocispec.AnnotationTitle]; ok {
+				if err = notifyOnce(&reported, s, reportFile); err != nil {
 					return err
 				}
 
