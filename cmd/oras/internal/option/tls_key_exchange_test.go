@@ -18,14 +18,18 @@ package option
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
+	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 // negotiate runs a TLS handshake from the remote's TLS config against a test
@@ -210,5 +214,50 @@ func TestApplyPrimaryTransportFlags_keyExchanges(t *testing.T) {
 	(&Remote{}).applyPrimaryTransportFlags(transport)
 	if want := []tls.CurveID{tls.MLKEM1024}; !slices.Equal(transport.CurvePreferences, want) {
 		t.Errorf("CurvePreferences = %v, want %v kept", transport.CurvePreferences, want)
+	}
+}
+
+func Test_parseTLSKeyExchanges_emptyEntries(t *testing.T) {
+	got, err := parseTLSKeyExchanges([]string{"mlkem1024", "", " "})
+	if err != nil {
+		t.Fatalf("parseTLSKeyExchanges() error = %v", err)
+	}
+	if want := []tls.CurveID{tls.MLKEM1024}; !slices.Equal(got, want) {
+		t.Errorf("parseTLSKeyExchanges() = %v, want %v", got, want)
+	}
+}
+
+func TestRemote_ModifyError_keyExchangeHandshakeFailure(t *testing.T) {
+	host := serverHost(t, newKeyExchangeServer(t, []tls.CurveID{tls.X25519}))
+	opts := Remote{Insecure: true, KeyExchanges: []string{"mlkem1024"}, plainHTTP: plainHTTPNotSpecified}
+	if err := opts.parseKeyExchanges(); err != nil {
+		t.Fatalf("parseKeyExchanges() error = %v", err)
+	}
+	fetchErr := fetchBlobError(&opts, host+"/repo")
+	if fetchErr == nil {
+		t.Fatal("Fetch() succeeded, want a handshake failure")
+	}
+
+	cmd := &cobra.Command{}
+	modified, err := opts.ModifyError(cmd, fetchErr)
+	if !modified {
+		t.Fatalf("ModifyError() modified = false, error = %v", fetchErr)
+	}
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "--tls-key-exchange (mlkem1024)") {
+		t.Errorf("ModifyError() = %#v, want a recommendation naming --tls-key-exchange", err)
+	}
+	if !errors.Is(err, fetchErr) {
+		t.Error("ModifyError() dropped the original error")
+	}
+
+	target := Target{Remote: opts}
+	if modified, _ := target.ModifyError(cmd, fetchErr); !modified {
+		t.Error("Target.ModifyError() modified = false, want the recommendation")
+	}
+
+	// Without the flag, a handshake failure is left unchanged.
+	if modified, _ := (&Remote{}).ModifyError(cmd, fetchErr); modified {
+		t.Error("ModifyError() modified the error without --tls-key-exchange")
 	}
 }

@@ -17,9 +17,13 @@ package option
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
+
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 const tlsKeyExchangeFlag = "tls-key-exchange"
@@ -43,7 +47,12 @@ var tlsKeyExchanges = map[string]tls.CurveID{
 func parseTLSKeyExchanges(names []string) ([]tls.CurveID, error) {
 	var curves []tls.CurveID
 	for _, name := range names {
-		id, ok := tlsKeyExchanges[strings.ToLower(strings.TrimSpace(name))]
+		name = strings.TrimSpace(name)
+		if name == "" {
+			// "mlkem1024," leaves an empty entry after the trailing comma.
+			continue
+		}
+		id, ok := tlsKeyExchanges[strings.ToLower(name)]
 		if !ok {
 			supported := make([]string, 0, len(tlsKeyExchanges))
 			for k := range tlsKeyExchanges {
@@ -68,4 +77,22 @@ func (remo *Remote) parseKeyExchanges() error {
 	}
 	remo.keyExchanges = curves
 	return nil
+}
+
+// decorateKeyExchangeError adds a recommendation to a TLS handshake failure
+// when --tls-key-exchange restricted the key exchanges offered.
+func (remo *Remote) decorateKeyExchangeError(err error) (*oerrors.Error, bool) {
+	if len(remo.keyExchanges) == 0 {
+		return nil, false
+	}
+	// A server that shares no key exchange with the client sends the
+	// handshake_failure alert, which crypto/tls reports as a "remote error".
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "remote error" || opErr.Err == nil || opErr.Err.Error() != "tls: handshake failure" {
+		return nil, false
+	}
+	return &oerrors.Error{
+		Err:            err,
+		Recommendation: fmt.Sprintf("The registry may not support the TLS key exchanges set with --%s (%s). Remove the flag or add a key exchange the registry supports, such as x25519mlkem768 or x25519", remo.flagPrefix+tlsKeyExchangeFlag, strings.Join(remo.KeyExchanges, ",")),
+	}, true
 }

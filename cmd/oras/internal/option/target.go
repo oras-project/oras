@@ -338,6 +338,9 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 	if errors.Is(err, auth.ErrBasicCredentialNotFound) {
 		return true, target.DecorateCredentialError(err)
 	}
+	if decorated, ok := target.decorateKeyExchangeError(err); ok {
+		return true, decorated
+	}
 
 	if errors.Is(err, errdef.ErrNotFound) {
 		// special handling for not found error returned by registry target
