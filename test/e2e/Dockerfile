@@ -45,8 +45,10 @@ COPY --from=builder /workspace /workspace
 RUN go mod download
 RUN go mod vendor
 
-# Install ginkgo test runner
-RUN cd test/e2e && go install github.com/onsi/ginkgo/v2/ginkgo@latest
+# Install the ginkgo test runner at the version pinned in test/e2e/go.mod.
+# @latest would ignore go.mod, and a runner newer than the library can hang
+# parallel runs.
+RUN cd test/e2e && go install github.com/onsi/ginkgo/v2/ginkgo
 ENV PATH="${PATH}:/go/bin"
 
 # Set plain HTTP mode for tests (registries in k8s use HTTP not HTTPS)
