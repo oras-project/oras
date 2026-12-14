@@ -333,6 +333,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if subject != nil && po.IncludeSubject {
 			nodes = append(nodes, *subject)
 		}
+		// configIndex is the position of the config in nodes, or -1.
+		configIndex := -1
 		if config != nil {
 			getConfigOnce.Do(func() {
 				if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) {
@@ -344,12 +346,13 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 				}
 			})
 			if config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "" {
+				configIndex = len(nodes)
 				nodes = append(nodes, *config)
 			}
 		}
 
 		var ret []ocispec.Descriptor
-		for _, s := range nodes {
+		for i, s := range nodes {
 			if s.Annotations[ocispec.AnnotationTitle] == "" {
 				if content.Equal(s, ocispec.DescriptorEmptyJSON) {
 					// empty layer
@@ -362,8 +365,12 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 				if len(ss) == 0 {
 					// skip s if it is unnamed AND has no successors; unnamed
 					// manifests and indexes are still traversed, not skipped.
-					if err = metadataHandler.OnLayerSkipped(s); err != nil {
-						return nil, err
+					// An unnamed config is not a layer, so skipping it does
+					// not count as skipping a layer.
+					if i != configIndex {
+						if err = metadataHandler.OnLayerSkipped(s); err != nil {
+							return nil, err
+						}
 					}
 					if err := notifyOnce(&printed, s, statusHandler.OnNodeSkipped); err != nil {
 						return nil, err

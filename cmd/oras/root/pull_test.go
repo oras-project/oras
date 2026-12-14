@@ -623,6 +623,117 @@ func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
 	}
 }
 
+// layerSkipCounter counts the layers reported as skipped.
+type layerSkipCounter struct {
+	pullMetadataHandler
+	skipped []ocispec.Descriptor
+}
+
+func (h *layerSkipCounter) OnLayerSkipped(desc ocispec.Descriptor) error {
+	h.skipped = append(h.skipped, desc)
+	return nil
+}
+
+func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
+	config := []byte(`{"key":"value"}`)
+	configDesc := ocispec.Descriptor{
+		MediaType: "application/vnd.test.config",
+		Digest:    digest.FromBytes(config),
+		Size:      int64(len(config)),
+	}
+	named := []byte("named content\n")
+	namedDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(named),
+		Size:      int64(len(named)),
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "named.txt",
+		},
+	}
+	unnamed := []byte("unnamed content\n")
+	unnamedDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(unnamed),
+		Size:      int64(len(unnamed)),
+	}
+
+	tests := []struct {
+		name        string
+		layers      []ocispec.Descriptor
+		wantSkipped []ocispec.Descriptor
+	}{
+		{
+			name:        "named layers and an unnamed config",
+			layers:      []ocispec.Descriptor{namedDesc},
+			wantSkipped: nil,
+		},
+		{
+			name:        "an unnamed layer is still reported",
+			layers:      []ocispec.Descriptor{namedDesc, unnamedDesc},
+			wantSkipped: []ocispec.Descriptor{unnamedDesc},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			src := memory.New()
+			for _, blob := range []struct {
+				desc    ocispec.Descriptor
+				content []byte
+			}{{configDesc, config}, {namedDesc, named}, {unnamedDesc, unnamed}} {
+				if err := src.Push(ctx, blob.desc, bytes.NewReader(blob.content)); err != nil {
+					t.Fatalf("Push() error = %v", err)
+				}
+			}
+			manifestBytes, err := json.Marshal(ocispec.Manifest{
+				Versioned: specs.Versioned{SchemaVersion: 2},
+				MediaType: ocispec.MediaTypeImageManifest,
+				Config:    configDesc,
+				Layers:    tt.layers,
+			})
+			if err != nil {
+				t.Fatalf("json.Marshal() error = %v", err)
+			}
+			manifestDesc := ocispec.Descriptor{
+				MediaType: ocispec.MediaTypeImageManifest,
+				Digest:    digest.FromBytes(manifestBytes),
+				Size:      int64(len(manifestBytes)),
+			}
+			if err := src.Push(ctx, manifestDesc, bytes.NewReader(manifestBytes)); err != nil {
+				t.Fatalf("Push() manifest error = %v", err)
+			}
+			if err := src.Tag(ctx, manifestDesc, "test"); err != nil {
+				t.Fatalf("Tag() error = %v", err)
+			}
+
+			output := t.TempDir()
+			dst, err := file.New(output)
+			if err != nil {
+				t.Fatalf("file.New() error = %v", err)
+			}
+			defer dst.Close()
+			cleanup, err := newPullCleanup(output)
+			if err != nil {
+				t.Fatalf("newPullCleanup() error = %v", err)
+			}
+			handler := &layerSkipCounter{}
+			po := &pullOptions{
+				Target: option.Target{Reference: "test"},
+				Output: output,
+			}
+			if _, err := doPull(ctx, src, dst, oras.CopyOptions{}, handler, status.NewDiscardHandler(), po, cleanup); err != nil {
+				t.Fatalf("doPull() error = %v", err)
+			}
+			if !reflect.DeepEqual(handler.skipped, tt.wantSkipped) {
+				t.Fatalf("skipped layers = %v, want %v", handler.skipped, tt.wantSkipped)
+			}
+			if _, err := os.Stat(filepath.Join(output, "named.txt")); err != nil {
+				t.Fatalf("named.txt was not pulled: %v", err)
+			}
+		})
+	}
+}
+
 func TestPullCleanup_PreservesExistingFile(t *testing.T) {
 	output := t.TempDir()
 	filePath := "tool"
