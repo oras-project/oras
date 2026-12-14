@@ -17,7 +17,6 @@ package root
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
@@ -64,17 +63,6 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 	ctx := cmd.Context()
 	if opts.debug {
 		logrus.SetLevel(logrus.DebugLevel)
-	}
-
-	// Reject URL schemes. Logout does not support plain HTTP connections,
-	// so the scheme must not include a URL scheme prefix.
-	if strings.Contains(opts.hostname, "://") {
-		return fmt.Errorf("%w: %q: URL schemes are not supported", errdef.ErrInvalidReference, opts.hostname)
-	}
-
-	// A trailing slash is not a valid registry reference, as login rejects it.
-	if strings.HasSuffix(opts.hostname, "/") {
-		return fmt.Errorf("%w: %q", errdef.ErrInvalidReference, opts.hostname)
 	}
 
 	resource, err := properties.ParseResource(opts.hostname)
