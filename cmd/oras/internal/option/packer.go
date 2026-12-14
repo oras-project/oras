@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -167,5 +168,17 @@ func decodeJSON(filename string, v any) (err error) {
 			err = closeErr
 		}
 	}()
-	return json.NewDecoder(file).Decode(v)
+	decoder := json.NewDecoder(file)
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	// reject trailing data after the JSON value, e.g. a second object
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing data after JSON value")
+		}
+		return err
+	}
+	return nil
 }
