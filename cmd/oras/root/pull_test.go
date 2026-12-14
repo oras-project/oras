@@ -419,6 +419,19 @@ func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 }
 
 func TestDoPull_ReportsConfigFile(t *testing.T) {
+	t.Run("untitled config", func(t *testing.T) {
+		testDoPullReportsConfigFile(t, "")
+	})
+	t.Run("matching title", func(t *testing.T) {
+		testDoPullReportsConfigFile(t, "config.json")
+	})
+	t.Run("different title", func(t *testing.T) {
+		testDoPullReportsConfigFile(t, "original.json")
+	})
+}
+
+func testDoPullReportsConfigFile(t *testing.T, title string) {
+	t.Helper()
 	ctx := context.Background()
 	src := memory.New()
 	output := t.TempDir()
@@ -432,6 +445,9 @@ func TestDoPull_ReportsConfigFile(t *testing.T) {
 		MediaType: "application/vnd.test.config",
 		Digest:    digest.FromBytes(config),
 		Size:      int64(len(config)),
+	}
+	if title != "" {
+		configDesc.Annotations = map[string]string{ocispec.AnnotationTitle: title}
 	}
 	if err := src.Push(ctx, configDesc, bytes.NewReader(config)); err != nil {
 		t.Fatalf("Push() config error = %v", err)
@@ -504,11 +520,17 @@ func TestDoPull_ReportsConfigFile(t *testing.T) {
 	}
 	got := make(map[string]string)
 	for _, f := range pulled.Files {
+		if _, ok := got[f.Path]; ok {
+			t.Fatalf("file %q reported more than once", f.Path)
+		}
 		got[f.Path] = f.MediaType
 	}
 	want := map[string]string{
 		filepath.Join(output, "config.json"): configDesc.MediaType,
 		filepath.Join(output, "tool"):        layerDesc.MediaType,
+	}
+	if title != "" {
+		want[filepath.Join(output, title)] = configDesc.MediaType
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pulled files = %v, want %v", got, want)
