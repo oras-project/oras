@@ -300,6 +300,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		_ = stopTrack()
 	}()
 	var printed sync.Map
+	// reported dedups files that more than one copied manifest references.
+	var reported sync.Map
 	var getConfigOnce sync.Once
 	// titledConfig is the config named by --config. The name is not in the
 	// manifest, so the config is reported as a pulled file when it is copied.
@@ -395,7 +397,9 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		}
 		for _, s := range successors {
 			if name, ok := s.Annotations[ocispec.AnnotationTitle]; ok {
-				if err = metadataHandler.OnFilePulled(name, po.Output, s, po.Path); err != nil {
+				if err = notifyOnce(&reported, s, func(node ocispec.Descriptor) error {
+					return metadataHandler.OnFilePulled(name, po.Output, node, po.Path)
+				}); err != nil {
 					return err
 				}
 

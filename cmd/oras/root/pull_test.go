@@ -515,6 +515,114 @@ func TestDoPull_ReportsConfigFile(t *testing.T) {
 	}
 }
 
+// A file referenced by more than one pulled manifest is written once, so it
+// is reported once. A different name with the same content is still reported.
+func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	output := t.TempDir()
+	dst, err := file.New(output)
+	if err != nil {
+		t.Fatalf("file.New() error = %v", err)
+	}
+
+	push := func(desc ocispec.Descriptor, content []byte) {
+		t.Helper()
+		if err := src.Push(ctx, desc, bytes.NewReader(content)); err != nil {
+			t.Fatalf("Push() error = %v", err)
+		}
+	}
+	layer := []byte("test content\n")
+	newLayer := func(name string) ocispec.Descriptor {
+		return ocispec.Descriptor{
+			MediaType:   ocispec.MediaTypeImageLayer,
+			Digest:      digest.FromBytes(layer),
+			Size:        int64(len(layer)),
+			Annotations: map[string]string{ocispec.AnnotationTitle: name},
+		}
+	}
+	tool, toolCopy := newLayer("tool"), newLayer("tool-copy")
+	push(tool, layer)
+	push(ocispec.DescriptorEmptyJSON, ocispec.DescriptorEmptyJSON.Data)
+
+	var manifests []ocispec.Descriptor
+	for _, layers := range [][]ocispec.Descriptor{{tool}, {tool, toolCopy}} {
+		manifestBytes, err := json.Marshal(ocispec.Manifest{
+			Versioned:    specs.Versioned{SchemaVersion: 2},
+			MediaType:    ocispec.MediaTypeImageManifest,
+			ArtifactType: "application/vnd.test",
+			Config:       ocispec.DescriptorEmptyJSON,
+			Layers:       layers,
+		})
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		manifestDesc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromBytes(manifestBytes),
+			Size:      int64(len(manifestBytes)),
+		}
+		push(manifestDesc, manifestBytes)
+		manifests = append(manifests, manifestDesc)
+	}
+	indexBytes, err := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: manifests,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	indexDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageIndex,
+		Digest:    digest.FromBytes(indexBytes),
+		Size:      int64(len(indexBytes)),
+	}
+	push(indexDesc, indexBytes)
+	if err := src.Tag(ctx, indexDesc, "test"); err != nil {
+		t.Fatalf("Tag() error = %v", err)
+	}
+
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	var out bytes.Buffer
+	metadataHandler := metadatajson.NewPullHandler(&out, "src")
+	po := &pullOptions{
+		Target: option.Target{Reference: "test"},
+		Output: output,
+	}
+	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
+	if err != nil {
+		t.Fatalf("doPull() error = %v", err)
+	}
+	metadataHandler.OnPulled(&po.Target, desc)
+	if err := metadataHandler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	var pulled struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &pulled); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v, output = %s", err, out.String())
+	}
+	got := make(map[string]int)
+	for _, f := range pulled.Files {
+		got[f.Path]++
+	}
+	want := map[string]int{
+		filepath.Join(output, "tool"):      1,
+		filepath.Join(output, "tool-copy"): 1,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pulled files = %v, want %v", got, want)
+	}
+}
+
 func TestPullCleanup_PreservesExistingFile(t *testing.T) {
 	output := t.TempDir()
 	filePath := "tool"
