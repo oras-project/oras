@@ -129,6 +129,39 @@ func TestPacker_parseAnnotations_invalidAnnotationFile(t *testing.T) {
 	}
 }
 
+func TestPacker_parseAnnotations_trailingDataInAnnotationFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{"trailing garbage", `{"$manifest":{"a":"b"}} garbage {`},
+		{"concatenated objects", `{"$manifest":{"a":"b"}}{"$manifest":{"c":"d"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testFile := filepath.Join(t.TempDir(), "testAnnotationFile")
+			if err := os.WriteFile(testFile, []byte(tt.content), fs.ModePerm); err != nil {
+				t.Fatalf("Error writing %s: %v", testFile, err)
+			}
+			opts := Packer{
+				AnnotationFilePath: testFile,
+			}
+
+			err := opts.parseAnnotations(nil)
+			var oerr *oerrors.Error
+			if !errors.As(err, &oerr) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.HasPrefix(oerr.Err.Error(), "invalid annotation json file") {
+				t.Errorf("unexpected error message: %q", oerr.Err.Error())
+			}
+			if !strings.Contains(oerr.Recommendation, `{"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`) {
+				t.Errorf("recommendation should show the expected format: %q", oerr.Recommendation)
+			}
+		})
+	}
+}
+
 func TestPacker_parseAnnotations_annotationFlag(t *testing.T) {
 	// Item do not contains '='
 	invalidFlag0 := []string{
@@ -220,6 +253,35 @@ func TestPacker_decodeJSON(t *testing.T) {
 	err = decodeJSON(path, &annotation.Annotations)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestPacker_decodeJSON_trailingData(t *testing.T) {
+	tests := []struct {
+		name    string
+		data    string
+		wantErr bool
+	}{
+		{"trailing newline", "{\"$manifest\":{\"a\":\"b\"}}\n", false},
+		{"trailing whitespace", "{\"$manifest\":{\"a\":\"b\"}} \t\r\n\r\n\t ", false},
+		{"trailing garbage", `{"$manifest":{"a":"b"}} garbage {`, true},
+		{"concatenated objects", `{"$manifest":{"a":"b"}}{"$manifest":{"c":"d"}}`, true},
+		{"concatenated objects with newline", "{\"$manifest\":{\"a\":\"b\"}}\n{\"$manifest\":{\"c\":\"d\"}}\n", true},
+		{"trailing closing brace", `{"$manifest":{"a":"b"}}}`, true},
+		{"trailing closing bracket", `{"$manifest":{"a":"b"}}]`, true},
+		{"trailing comma", `{"$manifest":{"a":"b"}},`, true},
+		{"empty file", "", true},
+		{"truncated", `{"$manifest":{"a":"b"}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var annotations map[string]map[string]string
+			path := givenTestFile(t, tt.data)
+			err := decodeJSON(path, &annotations)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("decodeJSON() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
 	}
 }
 
