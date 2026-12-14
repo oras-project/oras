@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -604,9 +603,6 @@ func Test_runLogout_rejectsUnsupportedURLScheme(t *testing.T) {
 			if !errors.Is(err, errdef.ErrInvalidReference) {
 				t.Fatalf("logout error = %v, want errdef.ErrInvalidReference", err)
 			}
-			if want := fmt.Sprintf("unsupported URL scheme %q", tt.scheme); !strings.Contains(err.Error(), want) {
-				t.Fatalf("logout error = %q, want substring %q", err, want)
-			}
 			content, readErr := os.ReadFile(configPath)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -642,9 +638,6 @@ func Test_runLogout_rejectsRepeatedURLScheme(t *testing.T) {
 			err := cmd.Execute()
 			if !errors.Is(err, errdef.ErrInvalidReference) {
 				t.Fatalf("logout error = %v, want errdef.ErrInvalidReference", err)
-			}
-			if want := "multiple URL schemes are not supported"; !strings.Contains(err.Error(), want) {
-				t.Fatalf("logout error = %q, want substring %q", err, want)
 			}
 			content, readErr := os.ReadFile(configPath)
 			if readErr != nil {

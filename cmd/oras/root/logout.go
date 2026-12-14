@@ -17,7 +17,6 @@ package root
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
@@ -64,29 +63,6 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 	ctx := cmd.Context()
 	if opts.debug {
 		logrus.SetLevel(logrus.DebugLevel)
-	}
-
-	// Reject unsupported URL schemes up front so that the error names the
-	// scheme instead of leaking a tag or digest parse error. Supported schemes
-	// are stripped.
-	if i := strings.Index(opts.hostname, "://"); i >= 0 {
-		scheme := opts.hostname[:i]
-		if !strings.ContainsAny(scheme, "/?#:") {
-			switch scheme {
-			case "oci", "http", "https":
-				rest := opts.hostname[i+3:]
-				// Reject a second scheme so concatenated schemes such as
-				// "https://https://host" are not silently accepted.
-				if j := strings.Index(rest, "://"); j >= 0 {
-					if next := rest[:j]; !strings.ContainsAny(next, "/?#:") {
-						return fmt.Errorf("%w: %q: multiple URL schemes are not supported", errdef.ErrInvalidReference, opts.hostname)
-					}
-				}
-				opts.hostname = rest
-			default:
-				return fmt.Errorf("%w: %q: unsupported URL scheme %q", errdef.ErrInvalidReference, opts.hostname, scheme)
-			}
-		}
 	}
 
 	resource, err := properties.ParseResource(opts.hostname)
