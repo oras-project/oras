@@ -472,3 +472,68 @@ func Test_attachCmd_configTitle(t *testing.T) {
 		})
 	}
 }
+
+func Test_attachCmd_configOnly(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+	if err := os.WriteFile("config.json", []byte(`{"foo":"bar"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// prepare the subject in an OCI image layout
+	layoutDir := filepath.Join(tmpDir, "layout")
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Tag(ctx, subject, "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// attach under a parent, as the usage error names the parent command
+	cmd := &cobra.Command{Use: "oras", SilenceUsage: true, SilenceErrors: true}
+	cmd.AddCommand(attachCmd())
+	cmd.SetArgs([]string{
+		"attach",
+		"--oci-layout",
+		"--artifact-type", "doc/example",
+		"--config", "config.json:application/vnd.example.config.v1+json",
+		"--export-manifest", "manifest.json",
+		layoutDir + ":v1",
+	})
+	cmd.SetContext(ctx)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	manifestBytes, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest ocispec.Manifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Subject == nil || manifest.Subject.Digest != subject.Digest {
+		t.Fatalf("subject = %v, want %s", manifest.Subject, subject.Digest)
+	}
+	if got, want := manifest.Config.MediaType, "application/vnd.example.config.v1+json"; got != want {
+		t.Errorf("config media type = %q, want %q", got, want)
+	}
+	store, err = oci.New(layoutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configBytes, err := content.FetchAll(ctx, store, manifest.Config)
+	if err != nil {
+		t.Fatalf("failed to fetch config: %v", err)
+	}
+	if got, want := string(configBytes), `{"foo":"bar"}`; got != want {
+		t.Errorf("config = %s, want %s", got, want)
+	}
+}
