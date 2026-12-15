@@ -829,6 +829,46 @@ func TestRemote_parseResolve_err(t *testing.T) {
 			name: "IPv6 address with invalid destination port",
 			opts: &Remote{resolveFlag: []string{"host:443:[::1]:port"}},
 		},
+		{
+			name: "zero source port",
+			opts: &Remote{resolveFlag: []string{"host:0:192.168.1.1"}},
+		},
+		{
+			name: "negative source port",
+			opts: &Remote{resolveFlag: []string{"host:-443:192.168.1.1"}},
+		},
+		{
+			name: "signed source port",
+			opts: &Remote{resolveFlag: []string{"host:+443:192.168.1.1"}},
+		},
+		{
+			name: "source port out of range",
+			opts: &Remote{resolveFlag: []string{"host:65536:192.168.1.1"}},
+		},
+		{
+			name: "source port with spaces",
+			opts: &Remote{resolveFlag: []string{"host: 443:192.168.1.1"}},
+		},
+		{
+			name: "zero destination port",
+			opts: &Remote{resolveFlag: []string{"host:443:192.168.1.1:0"}},
+		},
+		{
+			name: "negative destination port",
+			opts: &Remote{resolveFlag: []string{"host:443:192.168.1.1:-5000"}},
+		},
+		{
+			name: "destination port out of range",
+			opts: &Remote{resolveFlag: []string{"host:443:192.168.1.1:70000"}},
+		},
+		{
+			name: "empty destination port",
+			opts: &Remote{resolveFlag: []string{"host:443:192.168.1.1:"}},
+		},
+		{
+			name: "IPv6 address with destination port out of range",
+			opts: &Remote{resolveFlag: []string{"host:443:[::1]:70000"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -874,6 +914,11 @@ func TestRemote_parseResolve_dialAddress(t *testing.T) {
 		{"IPv6 address", "host:443:[::1]", "host:443", "[::1]:443"},
 		{"IPv6 address and port", "host:443:[fe80::1]:5000", "host:443", "[fe80::1]:5000"},
 		{"unmatched address", "host:443:[::1]:5000", "other:443", "other:443"},
+		{"unmatched port", "host:443:192.168.1.1", "host:5000", "host:5000"},
+		{"highest ports", "host:65535:192.168.1.1:65535", "host:65535", "192.168.1.1:65535"},
+		{"upper-case host", "REG.example.com:443:192.168.1.1", "reg.example.com:443", "192.168.1.1:443"},
+		{"upper-case dialed host", "reg.example.com:443:192.168.1.1", "Reg.Example.COM:443", "192.168.1.1:443"},
+		{"lowest ports", "host:1:192.168.1.1:1", "host:1", "192.168.1.1:1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

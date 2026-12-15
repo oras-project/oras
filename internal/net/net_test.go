@@ -16,6 +16,8 @@ limitations under the License.
 package net
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -34,7 +36,7 @@ func TestRemote_parseResolve_ipv4(t *testing.T) {
 		t.Fatalf("expect 1 resolve entries but got %v", d.resolve)
 	}
 	want := make(map[string]string)
-	want[host+":"+fmt.Sprint(hostPort)] = address + ":" + fmt.Sprint(addressPort)
+	want["mockedhost:"+fmt.Sprint(hostPort)] = address + ":" + fmt.Sprint(addressPort)
 	if !reflect.DeepEqual(want, d.resolve) {
 		t.Fatalf("expecting %v  but got %v", want, d.resolve)
 	}
@@ -44,8 +46,42 @@ func TestRemote_parseResolve_ipv6(t *testing.T) {
 	var d Dialer
 	d.Add("mockedHost", 443, net.ParseIP("::1"), 12345)
 
-	want := map[string]string{"mockedHost:443": "[::1]:12345"}
+	want := map[string]string{"mockedhost:443": "[::1]:12345"}
 	if !reflect.DeepEqual(want, d.resolve) {
 		t.Fatalf("expecting %v  but got %v", want, d.resolve)
+	}
+}
+
+func TestDialer_DialContext(t *testing.T) {
+	tests := []struct {
+		name string
+		from string
+		addr string
+		want string
+	}{
+		{"same case", "registry.example.com", "registry.example.com:443", "192.168.1.1:5000"},
+		{"upper-case rule", "Registry.Example.COM", "registry.example.com:443", "192.168.1.1:5000"},
+		{"upper-case dialed host", "registry.example.com", "REGISTRY.example.com:443", "192.168.1.1:5000"},
+		{"other host", "registry.example.com", "other.example.com:443", "other.example.com:443"},
+		{"other port", "registry.example.com", "registry.example.com:80", "registry.example.com:80"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			errDialed := errors.New("dialed")
+			d := Dialer{
+				BaseDialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+					got = addr
+					return nil, errDialed
+				},
+			}
+			d.Add(tt.from, 443, net.ParseIP("192.168.1.1"), 5000)
+			if _, err := d.DialContext(t.Context(), "tcp", tt.addr); !errors.Is(err, errDialed) {
+				t.Fatalf("DialContext() error = %v, want %v", err, errDialed)
+			}
+			if got != tt.want {
+				t.Errorf("dialed address = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
