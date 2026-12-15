@@ -55,7 +55,8 @@ func newFile(name string, outputDir string, desc ocispec.Descriptor, descPath st
 }
 
 // isUnpacked reports whether the file store unpacks a layer into a directory,
-// falling back to the pre-v3 annotation as the file store does.
+// falling back to the pre-v3 annotation as the file store does. It doesn't check
+// for the two disagreeing: the file store refuses such a layer before this runs.
 func isUnpacked(annotations map[string]string) bool {
 	unpack := annotations[file.AnnotationUnpack]
 	if unpack == "" {
