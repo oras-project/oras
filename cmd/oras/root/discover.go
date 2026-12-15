@@ -17,6 +17,7 @@ package root
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -145,7 +148,11 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	resolveOpts.TargetPlatform = opts.Platform.Platform
 	desc, err := oras.Resolve(ctx, repo, opts.Reference, resolveOpts)
 	if err != nil {
-		return err
+		subject, ok := findAbsentSubject(ctx, repo, opts.Reference, resolveOpts, err)
+		if !ok {
+			return err
+		}
+		desc = subject
 	}
 
 	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.verbose, opts.TTY)
@@ -153,6 +160,35 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 		return err
 	}
 	return doDiscover(ctx, repo, desc, opts.artifactType, opts.depth, handler)
+}
+
+// findAbsentSubject returns the descriptor of a subject that is not in repo
+// but has referrers there, e.g. after `oras cp --referrers-only`. The subject
+// must be referenced by digest, and its descriptor is read from the subject
+// field of a referrer. ok is false if resolveErr is not a not-found error or
+// no referrer names the subject.
+func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, reference string, resolveOpts oras.ResolveOptions, resolveErr error) (subject ocispec.Descriptor, ok bool) {
+	dgst, err := digest.Parse(reference)
+	if err != nil || resolveOpts.TargetPlatform != nil || !errors.Is(resolveErr, errdef.ErrNotFound) {
+		return ocispec.Descriptor{}, false
+	}
+	predecessors, err := repo.Predecessors(ctx, ocispec.Descriptor{Digest: dgst})
+	if err != nil {
+		return ocispec.Descriptor{}, false
+	}
+	for _, predecessor := range predecessors {
+		manifestJSON, err := content.FetchAll(ctx, repo, predecessor)
+		if err != nil {
+			continue
+		}
+		var manifest struct {
+			Subject *ocispec.Descriptor `json:"subject"`
+		}
+		if json.Unmarshal(manifestJSON, &manifest) == nil && manifest.Subject != nil && manifest.Subject.Digest == dgst {
+			return *manifest.Subject, true
+		}
+	}
+	return ocispec.Descriptor{}, false
 }
 
 func doDiscover(ctx context.Context, repo oras.ReadOnlyGraphTarget, desc ocispec.Descriptor, artifactType string, depth int, handler metadata.DiscoverHandler) error {

@@ -40,6 +40,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
@@ -2302,5 +2303,260 @@ func Test_copyCmd_invalidOCILayoutDestinationReference(t *testing.T) {
 				t.Fatalf("ref %q: expected reference to be resolvable, got %v", ref, err)
 			}
 		}
+	})
+}
+
+// pushReferrer pushes to src a manifest that refers to subject.
+func pushReferrer(t *testing.T, src content.Pusher, subject ocispec.Descriptor, artifactType string) ocispec.Descriptor {
+	t.Helper()
+	ctx := context.Background()
+	config := ocispec.DescriptorEmptyJSON
+	if err := src.Push(ctx, config, bytes.NewReader(config.Data)); err != nil && !errors.Is(err, errdef.ErrAlreadyExists) {
+		t.Fatal(err)
+	}
+	manifestBytes, err := json.Marshal(ocispec.Manifest{
+		Versioned:    specs.Versioned{SchemaVersion: 2},
+		MediaType:    ocispec.MediaTypeImageManifest,
+		ArtifactType: artifactType,
+		Config:       config,
+		Layers:       []ocispec.Descriptor{},
+		Subject:      &subject,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, manifestBytes)
+	if err := src.Push(ctx, desc, bytes.NewReader(manifestBytes)); err != nil {
+		t.Fatal(err)
+	}
+	return desc
+}
+
+// copyToLayout copies the artifact tagged "source" in src, and its referrers,
+// into a new OCI layout and returns the path of the layout.
+func copyToLayout(t *testing.T, src oras.ReadOnlyGraphTarget) string {
+	t.Helper()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "source")
+	layout, err := oci.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := src.Resolve(ctx, "source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recursiveCopy(ctx, src, layout, "source", root, oras.DefaultExtendedCopyGraphOptions); err != nil {
+		t.Fatalf("failed to prepare source layout: %v", err)
+	}
+	return path
+}
+
+// runReferrersOnlyCopy runs oras cp --referrers-only from the source layout
+// to a new destination layout and returns the destination.
+func runReferrersOnlyCopy(t *testing.T, sourcePath, destination string, args ...string) *oci.Store {
+	t.Helper()
+	destinationPath := filepath.Join(t.TempDir(), "destination")
+	cmd := copyCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs(append([]string{
+		"--from-oci-layout", "--to-oci-layout", "--referrers-only",
+		sourcePath + ":source", destinationPath + destination,
+	}, args...))
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("copy command failed: %v", err)
+	}
+	store, err := oci.New(destinationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func assertExists(t *testing.T, target content.ReadOnlyStorage, want bool, descs map[string]ocispec.Descriptor) {
+	t.Helper()
+	for name, desc := range descs {
+		exists, err := target.Exists(context.Background(), desc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exists != want {
+			t.Errorf("%s exists in the destination = %v, want %v", name, exists, want)
+		}
+	}
+}
+
+func Test_copyCmd_referrersOnly(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	push := func(mediaType string, blob []byte) ocispec.Descriptor {
+		desc := content.NewDescriptorFromBytes(mediaType, blob)
+		if err := src.Push(ctx, desc, bytes.NewReader(blob)); err != nil {
+			t.Fatal(err)
+		}
+		return desc
+	}
+	layerDesc := push(ocispec.MediaTypeImageLayer, []byte("image layer"))
+	imageConfigDesc := push(ocispec.MediaTypeImageConfig, []byte(`{"architecture":"amd64","os":"linux"}`))
+	imageBytes, err := json.Marshal(ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    imageConfigDesc,
+		Layers:    []ocispec.Descriptor{layerDesc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imageDesc := push(ocispec.MediaTypeImageManifest, imageBytes)
+	if err := src.Tag(ctx, imageDesc, "source"); err != nil {
+		t.Fatal(err)
+	}
+	sbomDesc := pushReferrer(t, src, imageDesc, "application/vnd.test.sbom")
+	signatureDesc := pushReferrer(t, src, sbomDesc, "application/vnd.test.signature")
+	sourcePath := copyToLayout(t, src)
+
+	destination := runReferrersOnlyCopy(t, sourcePath, ":v1,v2")
+	assertExists(t, destination, true, map[string]ocispec.Descriptor{
+		"sbom":                  sbomDesc,
+		"signature of the sbom": signatureDesc,
+	})
+	assertExists(t, destination, false, map[string]ocispec.Descriptor{
+		"image":        imageDesc,
+		"image config": imageConfigDesc,
+		"image layer":  layerDesc,
+	})
+	for _, tag := range []string{"v1", "v2"} {
+		if _, err := destination.Resolve(ctx, tag); !errors.Is(err, errdef.ErrNotFound) {
+			t.Errorf("Resolve(%q) error = %v, want %v", tag, err, errdef.ErrNotFound)
+		}
+	}
+	// The referrers can still be discovered although the image is absent.
+	referrers, err := registry.Referrers(ctx, destination, imageDesc, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(referrers) != 1 || !content.Equal(referrers[0], sbomDesc) {
+		t.Errorf("referrers of the image = %v, want [%v]", referrers, sbomDesc)
+	}
+}
+
+func Test_copyCmd_referrersOnlyIndex(t *testing.T) {
+	src, root, index := newMultiPlatformSource(t)
+	indexReferrer := pushReferrer(t, src, root, "application/vnd.test.signature")
+	amd64Referrer := pushReferrer(t, src, index.Manifests[0], "application/vnd.test.signature")
+	armReferrer := pushReferrer(t, src, index.Manifests[1], "application/vnd.test.signature")
+	sourcePath := copyToLayout(t, src)
+
+	for _, tt := range []struct {
+		name        string
+		args        []string
+		wantCopied  map[string]ocispec.Descriptor
+		wantSkipped map[string]ocispec.Descriptor
+	}{
+		{
+			name: "all platforms",
+			wantCopied: map[string]ocispec.Descriptor{
+				"referrer of the index": indexReferrer,
+				"referrer of amd64":     amd64Referrer,
+				"referrer of arm/v6":    armReferrer,
+			},
+			wantSkipped: map[string]ocispec.Descriptor{
+				"index":  root,
+				"amd64":  index.Manifests[0],
+				"arm/v6": index.Manifests[1],
+			},
+		},
+		{
+			name: "one platform",
+			args: []string{"--platform", "linux/amd64"},
+			wantCopied: map[string]ocispec.Descriptor{
+				"referrer of amd64": amd64Referrer,
+			},
+			wantSkipped: map[string]ocispec.Descriptor{
+				"index":                 root,
+				"amd64":                 index.Manifests[0],
+				"referrer of the index": indexReferrer,
+				"referrer of arm/v6":    armReferrer,
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			destination := runReferrersOnlyCopy(t, sourcePath, "", tt.args...)
+			assertExists(t, destination, true, tt.wantCopied)
+			assertExists(t, destination, false, tt.wantSkipped)
+		})
+	}
+}
+
+func Test_copyCmd_referrersOnlyWithoutReferrers(t *testing.T) {
+	src, root, _ := newMultiPlatformSource(t)
+	sourcePath := copyToLayout(t, src)
+
+	destination := runReferrersOnlyCopy(t, sourcePath, "")
+	assertExists(t, destination, false, map[string]ocispec.Descriptor{"index": root})
+}
+
+func Test_copyCmd_referrersOnlyInvalidFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "with --include-referrers",
+			args:    []string{"--include-referrers"},
+			wantErr: "--referrers-only, --include-referrers cannot be used at the same time",
+		},
+		{
+			name:    "with --recursive",
+			args:    []string{"-r"},
+			wantErr: "--referrers-only, --recursive cannot be used at the same time",
+		},
+		{
+			name:    "with more than one platform",
+			args:    []string{"--platform", "linux/amd64,linux/arm64"},
+			wantErr: "--referrers-only cannot be used with more than one platform",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := copyCmd()
+			cmd.SetContext(context.Background())
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(append([]string{"--referrers-only", "localhost:5000/from:v1", "localhost:5000/to"}, tt.args...))
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("copy command error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Test_copyReferrers_dropsOwnChildren covers a registry without Referrers API
+// support that reports the children of an index as its referrers.
+func Test_copyReferrers_dropsOwnChildren(t *testing.T) {
+	ctx := context.Background()
+	src, root, index := newMultiPlatformSource(t)
+	referrer := pushReferrer(t, src, root, "application/vnd.test.signature")
+
+	opts := oras.DefaultExtendedCopyGraphOptions
+	opts.FindPredecessors = func(_ context.Context, _ content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		if content.Equal(desc, root) {
+			return append([]ocispec.Descriptor{referrer}, index.Manifests...), nil
+		}
+		return nil, nil
+	}
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, opts); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"referrer": referrer})
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{
+		"index":  root,
+		"amd64":  index.Manifests[0],
+		"arm/v6": index.Manifests[1],
+		"arm/v7": index.Manifests[2],
 	})
 }

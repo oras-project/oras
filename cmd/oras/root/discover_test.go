@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -27,7 +28,10 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 )
 
@@ -156,5 +160,69 @@ func Test_doDiscover_handlerErrorSkipsRender(t *testing.T) {
 	}
 	if got, want := recorder.Snapshot(), []string{"OnDiscovered"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("handler calls = %v, want %v", got, want)
+	}
+}
+
+func Test_findAbsentSubject(t *testing.T) {
+	ctx := context.Background()
+	repo, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The subject is never pushed, only its referrer, as after
+	// oras cp --referrers-only.
+	subject := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromString("absent subject"),
+		Size:      123,
+	}
+	pushReferrer(t, repo, subject, "application/vnd.test.signature")
+	notFound := fmt.Errorf("%s: %w", subject.Digest, errdef.ErrNotFound)
+
+	tests := []struct {
+		name        string
+		reference   string
+		resolveOpts oras.ResolveOptions
+		resolveErr  error
+		want        bool
+	}{
+		{
+			name:       "absent subject with a referrer",
+			reference:  subject.Digest.String(),
+			resolveErr: notFound,
+			want:       true,
+		},
+		{
+			name:       "absent subject without referrers",
+			reference:  digest.FromString("mistyped").String(),
+			resolveErr: notFound,
+		},
+		{
+			name:       "tag reference",
+			reference:  "v1",
+			resolveErr: notFound,
+		},
+		{
+			name:        "platform selected",
+			reference:   subject.Digest.String(),
+			resolveOpts: oras.ResolveOptions{TargetPlatform: &ocispec.Platform{OS: "linux", Architecture: "amd64"}},
+			resolveErr:  notFound,
+		},
+		{
+			name:       "other resolve error",
+			reference:  subject.Digest.String(),
+			resolveErr: errors.New("connection refused"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := findAbsentSubject(ctx, repo, tt.reference, tt.resolveOpts, tt.resolveErr)
+			if ok != tt.want {
+				t.Fatalf("findAbsentSubject() ok = %v, want %v", ok, tt.want)
+			}
+			if ok && !content.Equal(got, subject) {
+				t.Errorf("findAbsentSubject() = %v, want %v", got, subject)
+			}
+		})
 	}
 }

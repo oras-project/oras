@@ -57,9 +57,10 @@ type copyOptions struct {
 	option.Terminal
 	option.Concurrency
 
-	recursive bool
-	force     bool
-	extraRefs []string
+	recursive     bool
+	referrersOnly bool
+	force         bool
+	extraRefs     []string
 	// Deprecated: verbose is deprecated and will be removed in the future.
 	verbose bool
 }
@@ -89,6 +90,9 @@ func copyCmd() *cobra.Command {
   # Copy an artifact and referrers using specific methods for the Referrers API
   oras cp --include-referrers --from-distribution-spec v1.1-referrers-api --to-distribution-spec v1.1-referrers-tag \
     localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
+
+  # Copy only the referrers of an artifact, without the artifact itself
+  oras cp --referrers-only localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy
 
   # Copy certain platform of an artifact
   oras cp --platform linux/arm/v5 localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
@@ -120,6 +124,15 @@ func copyCmd() *cobra.Command {
 			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
 				return err
 			}
+			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "referrers-only", "include-referrers", "recursive"); err != nil {
+				return err
+			}
+			if opts.referrersOnly && len(opts.Platforms.Platforms) > 1 {
+				return &oerrors.Error{
+					Err:            errors.New("--referrers-only cannot be used with more than one platform"),
+					Recommendation: "use a single --platform value to copy the referrers of a specific platform",
+				}
+			}
 			opts.DisableTTY(opts.Debug, false)
 			return nil
 		},
@@ -131,6 +144,7 @@ func copyCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.recursive, "include-referrers", false, "[Preview] copy the artifact and its referrers (e.g., attestations, SBOMs)")
 	cmd.Flags().BoolVarP(&opts.recursive, "recursive", "r", false, "copy the artifact and its referrer artifacts")
 	_ = cmd.Flags().MarkDeprecated("recursive", "use --include-referrers instead")
+	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "[Preview] copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
@@ -185,7 +199,8 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 		return err
 	}
 
-	if len(opts.extraRefs) != 0 {
+	// The subject is not copied with --referrers-only, so there is nothing to tag.
+	if len(opts.extraRefs) != 0 && !opts.referrersOnly {
 		tagNOpts := oras.DefaultTagNOptions
 		tagNOpts.Concurrency = opts.Concurrency.Concurrency
 		tagListener := listener.NewTaggedListener(opts.To.ExtraTagTarget(dst), opts.To.OnExtraTagged(metadataHandler.OnTagged))
@@ -208,6 +223,10 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 // it resolves the source with the selected platform. Every lookup is advisory:
 // a failure is logged at debug level and the copy goes on.
 func warnIfCopyReplacesIndex(ctx context.Context, logger logrus.FieldLogger, src oras.ReadOnlyTarget, dst oras.ReadOnlyTarget, opts *copyOptions) {
+	if opts.referrersOnly {
+		// No destination tag is updated.
+		return
+	}
 	var tags []string
 	if ref := opts.To.Reference; ref != "" {
 		if _, err := digest.Parse(ref); err != nil {
@@ -395,6 +414,13 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 
 	// Define the execution logic as a closure so we can retry it
 	executeCopy := func(copyOpts oras.ExtendedCopyGraphOptions) (ocispec.Descriptor, error) {
+		if opts.referrersOnly {
+			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
+			if resolveErr != nil {
+				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
+			}
+			return root, copyReferrers(ctx, src, dst, root, copyOpts)
+		}
 		if opts.recursive {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
@@ -462,6 +488,73 @@ func recursiveCopy(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.T
 				Origin: oras.CopyErrorOriginDestination,
 				Err:    err,
 			}
+		}
+	}
+	return nil
+}
+
+// copyReferrers copies the referrers of root and their referrers, recursively,
+// without root itself. If root is a manifest list or index, referrers of its
+// manifests are copied as well, but the manifests are not.
+func copyReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Target, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) error {
+	subjects := []ocispec.Descriptor{root}
+	if descriptor.IsIndex(root) {
+		fetched, err := content.FetchAll(ctx, src, root)
+		if err != nil {
+			return err
+		}
+		var index ocispec.Index
+		if err := json.Unmarshal(fetched, &index); err != nil {
+			return err
+		}
+		subjects = append(subjects, index.Manifests...)
+	}
+	isSubject := func(desc ocispec.Descriptor) bool {
+		return slices.ContainsFunc(subjects, func(subject ocispec.Descriptor) bool {
+			return content.Equal(subject, desc)
+		})
+	}
+
+	findPredecessors := opts.FindPredecessors
+	if findPredecessors == nil {
+		findPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+			return registry.Referrers(ctx, src, desc, "")
+		}
+	}
+	var referrers []ocispec.Descriptor
+	for _, subject := range subjects {
+		descs, err := findPredecessors(ctx, src, subject)
+		if err != nil {
+			return err
+		}
+		for _, desc := range descs {
+			// A registry without Referrers API support may report the children
+			// of an index as its referrers. See prepareCopyOption.
+			if isSubject(desc) || slices.ContainsFunc(referrers, func(referrer ocispec.Descriptor) bool {
+				return content.Equal(referrer, desc)
+			}) {
+				continue
+			}
+			referrers = append(referrers, desc)
+		}
+	}
+
+	// A referrer lists its subject among its successors. Leave the subjects
+	// out so that copying a referrer does not copy the artifact it refers to.
+	findSuccessors := opts.FindSuccessors
+	if findSuccessors == nil {
+		findSuccessors = content.Successors
+	}
+	opts.FindSuccessors = func(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		descs, err := findSuccessors(ctx, fetcher, desc)
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(slices.Clone(descs), isSubject), nil
+	}
+	for _, referrer := range referrers {
+		if err := oras.ExtendedCopyGraph(ctx, src, dst, referrer, opts); err != nil {
+			return err
 		}
 	}
 	return nil
