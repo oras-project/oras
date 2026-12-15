@@ -234,6 +234,11 @@ func Test_parseOCILayoutReference(t *testing.T) {
 		{"Invalid tag with space", "path:BAD TAG", "path", "BAD TAG", false},
 		{"Invalid tag with invalid character", "path:bad!tag", "path", "bad!tag", false},
 		{"Valid OCI layout reference with build metadata", "path:1.0.0+build", "path", "1.0.0+build", false},
+		{"path containing @ and tag", "dir@v1/path:tag", "dir@v1/path", "tag", false},
+		{"path containing @ and no reference", "dir@v1/path", "dir@v1/path", "", false},
+		{"path containing @ and digest", "dir@v1/path@digest", "dir@v1/path", "digest", false},
+		{"path containing @ and tag on Windows", `dir@v1\path:tag`, `dir@v1\path`, "tag", false},
+		{"tag containing @ and slash", "path:foo@bar/baz", "path", "foo@bar/baz", false},
 	}
 
 	for _, tt := range tests {

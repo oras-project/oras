@@ -39,3 +39,13 @@ func TestRemote_parseResolve_ipv4(t *testing.T) {
 		t.Fatalf("expecting %v  but got %v", want, d.resolve)
 	}
 }
+
+func TestRemote_parseResolve_ipv6(t *testing.T) {
+	var d Dialer
+	d.Add("mockedHost", 443, net.ParseIP("::1"), 12345)
+
+	want := map[string]string{"mockedHost:443": "[::1]:12345"}
+	if !reflect.DeepEqual(want, d.resolve) {
+		t.Fatalf("expecting %v  but got %v", want, d.resolve)
+	}
+}

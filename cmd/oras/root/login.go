@@ -22,7 +22,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -42,11 +44,19 @@ type loginOptions struct {
 func loginCmd() *cobra.Command {
 	var opts loginOptions
 	cmd := &cobra.Command{
-		Use:   "login [flags] <registry>",
-		Short: "Log in to a remote registry",
-		Long:  `Log in to a remote registry`,
+		Use:   "login [flags] <registry>[/<repository>]",
+		Short: "Log in to a remote registry or repository",
+		Long: `Log in to a remote registry or repository
+
+Credentials are checked against the registry host and stored for the registry, namespace, or repository given on the command line.`,
 		Example: `  # Log in with username and password from command line flags
   oras login -u username -p password localhost:5000
+
+  # Log in to a namespace or repository
+  oras login -u username -p password localhost:5000/team
+
+  # Log in to a plain HTTP registry given as a URL
+  oras login -u username -p password http://localhost:5000
 
   # Log in with username and password from stdin
   oras login -u username --password-stdin localhost:5000
@@ -62,7 +72,7 @@ func loginCmd() *cobra.Command {
 
   # Log in with username and password in an interactive terminal and no TLS check
   oras login --insecure localhost:5000`,
-		Args: oerrors.CheckArgs(argument.Exactly(1), "the registry to log in to"),
+		Args: oerrors.CheckArgs(argument.Exactly(1), "the registry or repository to log in to"),
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
 			return option.Parse(cmd, &opts)
 		},
@@ -78,6 +88,23 @@ func loginCmd() *cobra.Command {
 
 func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
+
+	// Validate the target the same way logout does, before asking for a
+	// credential. A URL scheme is not part of the credential key: http://
+	// selects plain HTTP, https:// selects TLS, and oci:// is ignored. The client
+	// connects to the registry host only; a namespace or repository becomes
+	// the credential key. Tags and digests are rejected, and docker.io has no
+	// path-scoped credential key.
+	if err := applyLoginScheme(&opts); err != nil {
+		return err
+	}
+	resource, err := properties.ParseResource(opts.Hostname)
+	if err != nil {
+		return err
+	}
+	if err := validateLoginResource(resource); err != nil {
+		return err
+	}
 
 	// prompt for credential
 	if opts.Secret == "" {
@@ -110,14 +137,61 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 	if err != nil {
 		return err
 	}
-	reg, err := opts.NewRegistry(opts.Hostname, opts.Common, logger)
+	reg, err := opts.NewRegistry(resource.Registry, opts.Common, logger)
 	if err != nil {
 		return err
 	}
+	reg.Reference.Repository = resource.Path
 	if err = remote.Login(ctx, store, reg, opts.Credential()); err != nil {
 		return err
 	}
 	_ = opts.Printer.Println("Login Succeeded")
+	return nil
+}
+
+// applyLoginScheme reads a URL scheme before ParseResource strips it.
+// http:// selects plain HTTP. https:// selects TLS, including for localhost.
+// oci:// is ignored. An explicit --plain-http flag that disagrees with
+// http:// or https:// is an error.
+func applyLoginScheme(opts *loginOptions) error {
+	enabled, explicit := opts.PlainHTTPFlag()
+	switch loginScheme(opts.Hostname) {
+	case "http":
+		if explicit && !enabled {
+			return fmt.Errorf("%w: http:// conflicts with --plain-http=false", errdef.ErrInvalidReference)
+		}
+		opts.ForcePlainHTTP()
+	case "https":
+		if explicit && enabled {
+			return fmt.Errorf("%w: https:// conflicts with --plain-http", errdef.ErrInvalidReference)
+		}
+		opts.ForceTLS()
+	}
+	return nil
+}
+
+func loginScheme(raw string) string {
+	switch {
+	case strings.HasPrefix(raw, "https://"):
+		return "https"
+	case strings.HasPrefix(raw, "http://"):
+		return "http"
+	case strings.HasPrefix(raw, "oci://"):
+		return "oci"
+	default:
+		return ""
+	}
+}
+
+// validateLoginResource rejects a scope whose credential key the store could
+// not address. remote.Login enforces the same rule when it stores the credential.
+func validateLoginResource(resource properties.Resource) error {
+	if resource.Path == "" {
+		return nil
+	}
+	if remote.ServerAddressFromRegistry(resource.Registry) != resource.Host() {
+		return fmt.Errorf("%w: registry %q does not support path-scoped credentials", errdef.ErrUnsupported, resource.Registry)
+	}
 	return nil
 }
 

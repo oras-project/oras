@@ -204,8 +204,16 @@ func (t *periodicTracker) line(now time.Time) (string, bool) {
 	if t.desc.Size > 0 && offset > t.desc.Size {
 		offset = t.desc.Size
 	}
+	// A blob streamed from stdin has no digest or size until it is uploaded.
+	text := t.manager.prompt
+	if shortDigest := descriptor.ShortDigest(t.desc); shortDigest != "" {
+		text += " " + shortDigest
+	}
 	name, _ := descriptor.GetTitleOrMediaType(t.desc)
-	text := fmt.Sprintf("%s %s %s  %s / %s", t.manager.prompt, descriptor.ShortDigest(t.desc), name, formatBytes(offset), formatBytes(t.desc.Size))
+	text += fmt.Sprintf(" %s  %s", name, formatBytes(offset))
+	if t.desc.Size >= 0 {
+		text += " / " + formatBytes(t.desc.Size)
+	}
 	if seconds := elapsed.Seconds(); seconds > 0 {
 		text += fmt.Sprintf("  %s/s", formatBytes(int64(float64(offset)/seconds)))
 	}

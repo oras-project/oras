@@ -236,7 +236,7 @@ func pushIndex(ctx context.Context, displayStatus status.ManifestIndexCreateHand
 		return err
 	}
 	if len(extraRefs) != 0 {
-		tagListener := listener.NewTaggedListener(opts.ExtraTagTarget(target), taggedHandler.OnTagged)
+		tagListener := listener.NewTaggedListener(opts.ExtraTagTarget(target), opts.OnExtraTagged(taggedHandler.OnTagged))
 		if _, err = oras.TagBytesN(ctx, tagListener, desc.MediaType, content, extraRefs, oras.DefaultTagBytesNOptions); err != nil {
 			return err
 		}

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -1444,6 +1445,36 @@ func Test_runPushRecursive_reproducible(t *testing.T) {
 	}
 }
 
+// Test_runPushRecursive_invalidSourceDateEpoch verifies that a recursive push
+// rejects an invalid SOURCE_DATE_EPOCH like the ordinary push path, instead of
+// silently pushing manifests stamped with the wall-clock time.
+func Test_runPushRecursive_invalidSourceDateEpoch(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "not-a-number")
+
+	srcDir := filepath.Join(t.TempDir(), "src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	err := runPushCmd(t,
+		"--oci-layout",
+		"--recursive",
+		"--disable-path-validation",
+		layoutDir+":v1",
+		srcDir,
+	)
+	if err == nil || !strings.Contains(err.Error(), "invalid SOURCE_DATE_EPOCH") {
+		t.Fatalf("runPushCmd() error = %v, want invalid SOURCE_DATE_EPOCH error", err)
+	}
+	if _, err := os.Stat(layoutDir); !stderrors.Is(err, os.ErrNotExist) {
+		t.Errorf("os.Stat(%q) error = %v, want the layout not to be created", layoutDir, err)
+	}
+}
+
 func runPushCmdWithStdin(t *testing.T, stdin io.Reader, args ...string) error {
 	t.Helper()
 	cmd := pushCmd()
@@ -2302,6 +2333,56 @@ func Test_runPush_configTitle(t *testing.T) {
 			}
 			if !slices.Equal(gotLayers, wantLayers) {
 				t.Errorf("layers = %v, want %v", gotLayers, wantLayers)
+			}
+		})
+	}
+}
+
+func Test_pushCmd_ociLayoutPathExtraTagsJSONOutput(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	layoutDir := filepath.Join(tempDir, "layout")
+	repo := "localhost:5000/team/app"
+
+	for _, recursive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recursive=%v", recursive), func(t *testing.T) {
+			args := []string{"--oci-layout-path", layoutDir, "--format", "json", "--disable-path-validation"}
+			if recursive {
+				args = append(args, "--recursive", repo+":r1,r2", newRecursiveTestDir(t))
+			} else {
+				args = append(args, repo+":v1,v2", filePath)
+			}
+			cmd := pushCmd()
+			var out strings.Builder
+			cmd.SetArgs(args)
+			cmd.SetOut(&out)
+			cmd.SetErr(&strings.Builder{})
+			cmd.SetContext(context.Background())
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			var doc struct {
+				ReferenceAsTags []string `json:"referenceAsTags"`
+			}
+			if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
+				t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+			}
+			tags := []string{"v1", "v2"}
+			if recursive {
+				tags = []string{"r1", "r2"}
+			}
+			var want []string
+			for _, tag := range tags {
+				want = append(want, layoutDir+":"+repo+":"+tag)
+			}
+			got := doc.ReferenceAsTags
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("referenceAsTags = %q, want %q", got, want)
 			}
 		})
 	}

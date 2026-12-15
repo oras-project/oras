@@ -248,3 +248,50 @@ func TestOCILayoutPathTagRejectsInvalidTags(t *testing.T) {
 		t.Fatalf("resolve %q = %v, want %v", malformed, err, errdef.ErrNotFound)
 	}
 }
+
+// Extra tags of a repository-qualified --oci-layout-path reference are stored
+// under that repository, and each command reports them by that stored name.
+func TestOCILayoutPathExtraTagsOutput(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	layout := filepath.Join(dir, "layout")
+	mirror := filepath.Join(dir, "mirror")
+	input := filepath.Join(dir, "app.txt")
+	manifest := filepath.Join(dir, "manifest.json")
+	app := "localhost:5000/team/app"
+	if err := os.WriteFile(input, []byte("artifact"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := New()
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatalf("oras %v: %v", args, err)
+		}
+		return out.String()
+	}
+	checkTagged := func(out string, tags ...string) {
+		t.Helper()
+		for _, tag := range tags {
+			if want := "Tagged " + app + ":" + tag + "\n"; !strings.Contains(out, want) {
+				t.Errorf("output does not report %q by its stored name:\n%s", tag, out)
+			}
+			if bare := "Tagged " + tag + "\n"; strings.Contains(out, bare) {
+				t.Errorf("output reports bare tag %q:\n%s", tag, out)
+			}
+		}
+	}
+
+	run("push", "--oci-layout-path", layout, "--disable-path-validation", app+":v1", input)
+
+	checkTagged(run("copy", "--from-oci-layout-path", layout, "--to-oci-layout-path", mirror, app+":v1", app+":v1,copied"), "copied")
+	checkTagged(run("tag", "--oci-layout-path", layout, app+":v1", "latest", "stable"), "latest", "stable")
+
+	run("manifest", "fetch", "--oci-layout-path", layout, app+":v1", "--output", manifest)
+	checkTagged(run("manifest", "push", "--oci-layout-path", layout, app+":manifest,manifest-latest", manifest), "manifest-latest")
+	checkTagged(run("manifest", "index", "create", "--oci-layout-path", layout, app+":index,index-latest", app+":v1"), "index-latest")
+}

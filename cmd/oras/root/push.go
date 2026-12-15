@@ -619,7 +619,7 @@ func doPushCommand(
 		}
 		tagBytesNOpts := oras.DefaultTagBytesNOptions
 		tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
-		dst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), metadataHandler.OnTagged)
+		dst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), opts.OnExtraTagged(metadataHandler.OnTagged))
 		if _, err = oras.TagBytesN(ctx, dst, root.MediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
 			return err
 		}
@@ -661,6 +661,12 @@ func pushArtifact(_ oras.Target, pack packFunc, copyFunc copyFunc) (ocispec.Desc
 func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 	dirPath := opts.FileRefs[0]
+
+	// Reject an invalid SOURCE_DATE_EPOCH like the ordinary push path does;
+	// ApplyReproducible below ignores it.
+	if _, err := opts.ReproducibleTime(); err != nil {
+		return err
+	}
 
 	// Walk the directory tree
 	walkOpts := dir.WalkOptions{
@@ -805,7 +811,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		tagBytesNOpts := oras.DefaultTagBytesNOptions
 		tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
-		tagDst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), metadataHandler.OnTagged)
+		tagDst := listener.NewTaggedListener(opts.ExtraTagTarget(originalDst), opts.OnExtraTagged(metadataHandler.OnTagged))
 		if _, err = oras.TagBytesN(ctx, tagDst, result.Root.MediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
 			return err
 		}

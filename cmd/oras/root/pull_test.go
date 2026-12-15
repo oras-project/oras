@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -31,6 +32,8 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	metadatajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
@@ -415,6 +418,237 @@ func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 	}
 }
 
+func TestDoPull_ReportsConfigFile(t *testing.T) {
+	t.Run("untitled config", func(t *testing.T) {
+		testDoPullReportsConfigFile(t, "")
+	})
+	t.Run("matching title", func(t *testing.T) {
+		testDoPullReportsConfigFile(t, "config.json")
+	})
+	t.Run("different title", func(t *testing.T) {
+		testDoPullReportsConfigFile(t, "original.json")
+	})
+}
+
+func testDoPullReportsConfigFile(t *testing.T, title string) {
+	t.Helper()
+	ctx := context.Background()
+	src := memory.New()
+	output := t.TempDir()
+	dst, err := file.New(output)
+	if err != nil {
+		t.Fatalf("file.New() error = %v", err)
+	}
+
+	config := []byte(`{"key":"value"}`)
+	configDesc := ocispec.Descriptor{
+		MediaType: "application/vnd.test.config",
+		Digest:    digest.FromBytes(config),
+		Size:      int64(len(config)),
+	}
+	if title != "" {
+		configDesc.Annotations = map[string]string{ocispec.AnnotationTitle: title}
+	}
+	if err := src.Push(ctx, configDesc, bytes.NewReader(config)); err != nil {
+		t.Fatalf("Push() config error = %v", err)
+	}
+	layer := []byte("test content\n")
+	layerDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(layer),
+		Size:      int64(len(layer)),
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "tool",
+		},
+	}
+	if err := src.Push(ctx, layerDesc, bytes.NewReader(layer)); err != nil {
+		t.Fatalf("Push() layer error = %v", err)
+	}
+	manifest := ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    configDesc,
+		Layers:    []ocispec.Descriptor{layerDesc},
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	manifestDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromBytes(manifestBytes),
+		Size:      int64(len(manifestBytes)),
+	}
+	if err := src.Push(ctx, manifestDesc, bytes.NewReader(manifestBytes)); err != nil {
+		t.Fatalf("Push() manifest error = %v", err)
+	}
+	if err := src.Tag(ctx, manifestDesc, "test"); err != nil {
+		t.Fatalf("Tag() error = %v", err)
+	}
+
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	var out bytes.Buffer
+	metadataHandler := metadatajson.NewPullHandler(&out, "src")
+	po := &pullOptions{
+		Target:            option.Target{Reference: "test"},
+		Output:            output,
+		ManifestConfigRef: "config.json",
+	}
+	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
+	if err != nil {
+		t.Fatalf("doPull() error = %v", err)
+	}
+	metadataHandler.OnPulled(&po.Target, desc)
+	if err := metadataHandler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	if got, err := os.ReadFile(filepath.Join(output, "config.json")); err != nil || !bytes.Equal(got, config) {
+		t.Fatalf("config.json = %q, %v, want %q", got, err, config)
+	}
+	var pulled struct {
+		Files []struct {
+			Path      string `json:"path"`
+			MediaType string `json:"mediaType"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &pulled); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v, output = %s", err, out.String())
+	}
+	got := make(map[string]string)
+	for _, f := range pulled.Files {
+		if _, ok := got[f.Path]; ok {
+			t.Fatalf("file %q reported more than once", f.Path)
+		}
+		got[f.Path] = f.MediaType
+	}
+	want := map[string]string{
+		filepath.Join(output, "config.json"): configDesc.MediaType,
+		filepath.Join(output, "tool"):        layerDesc.MediaType,
+	}
+	if title != "" {
+		configPath := filepath.Join(output, title)
+		if got, err := os.ReadFile(configPath); err != nil || !bytes.Equal(got, config) {
+			t.Fatalf("%s = %q, %v, want %q", title, got, err, config)
+		}
+		want[configPath] = configDesc.MediaType
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pulled files = %v, want %v", got, want)
+	}
+}
+
+// A file referenced by more than one pulled manifest is written once, so it
+// is reported once. A different name with the same content is still reported.
+func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	output := t.TempDir()
+	dst, err := file.New(output)
+	if err != nil {
+		t.Fatalf("file.New() error = %v", err)
+	}
+
+	push := func(desc ocispec.Descriptor, content []byte) {
+		t.Helper()
+		if err := src.Push(ctx, desc, bytes.NewReader(content)); err != nil {
+			t.Fatalf("Push() error = %v", err)
+		}
+	}
+	layer := []byte("test content\n")
+	newLayer := func(name string) ocispec.Descriptor {
+		return ocispec.Descriptor{
+			MediaType:   ocispec.MediaTypeImageLayer,
+			Digest:      digest.FromBytes(layer),
+			Size:        int64(len(layer)),
+			Annotations: map[string]string{ocispec.AnnotationTitle: name},
+		}
+	}
+	tool, toolCopy := newLayer("tool"), newLayer("tool-copy")
+	push(tool, layer)
+	push(ocispec.DescriptorEmptyJSON, ocispec.DescriptorEmptyJSON.Data)
+
+	var manifests []ocispec.Descriptor
+	for _, layers := range [][]ocispec.Descriptor{{tool}, {tool, toolCopy}} {
+		manifestBytes, err := json.Marshal(ocispec.Manifest{
+			Versioned:    specs.Versioned{SchemaVersion: 2},
+			MediaType:    ocispec.MediaTypeImageManifest,
+			ArtifactType: "application/vnd.test",
+			Config:       ocispec.DescriptorEmptyJSON,
+			Layers:       layers,
+		})
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		manifestDesc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromBytes(manifestBytes),
+			Size:      int64(len(manifestBytes)),
+		}
+		push(manifestDesc, manifestBytes)
+		manifests = append(manifests, manifestDesc)
+	}
+	indexBytes, err := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: manifests,
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	indexDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageIndex,
+		Digest:    digest.FromBytes(indexBytes),
+		Size:      int64(len(indexBytes)),
+	}
+	push(indexDesc, indexBytes)
+	if err := src.Tag(ctx, indexDesc, "test"); err != nil {
+		t.Fatalf("Tag() error = %v", err)
+	}
+
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	var out bytes.Buffer
+	metadataHandler := metadatajson.NewPullHandler(&out, "src")
+	po := &pullOptions{
+		Target: option.Target{Reference: "test"},
+		Output: output,
+	}
+	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
+	if err != nil {
+		t.Fatalf("doPull() error = %v", err)
+	}
+	metadataHandler.OnPulled(&po.Target, desc)
+	if err := metadataHandler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	var pulled struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &pulled); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v, output = %s", err, out.String())
+	}
+	got := make(map[string]int)
+	for _, f := range pulled.Files {
+		got[f.Path]++
+	}
+	want := map[string]int{
+		filepath.Join(output, "tool"):      1,
+		filepath.Join(output, "tool-copy"): 1,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pulled files = %v, want %v", got, want)
+	}
+}
+
 func TestPullCleanup_PreservesExistingFile(t *testing.T) {
 	output := t.TempDir()
 	filePath := "tool"
@@ -547,4 +781,140 @@ func Test_restoreDirectory_relativeOutputInternalSymlink(t *testing.T) {
 	if err != nil || !info.IsDir() {
 		t.Fatalf("expected empty directory restored through internal symlink: %v", err)
 	}
+}
+
+// pushUnpackableLayout pushes a directory as one layer annotated for unpacking.
+// The file is zeros, so the gzip layer is far smaller than the unpacked tree.
+func pushUnpackableLayout(t *testing.T) (layout string, payload []byte) {
+	t.Helper()
+	work := t.TempDir()
+	if err := os.Mkdir(filepath.Join(work, "payload"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload = bytes.Repeat([]byte{0}, 64<<10)
+	if err := os.WriteFile(filepath.Join(work, "payload", "file"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	layout = filepath.Join(work, "layout")
+	t.Chdir(work)
+	if err := runPushCmd(t, "--oci-layout", layout+":v1", "payload"); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	return layout, payload
+}
+
+// TestPull_unrelatedSizeLimitDoesNotNameUnpackFlag checks that a size failure
+// from another cap is not reported as --max-unpack-size. The manifest is
+// larger than the file store's 4 MiB fallback limit, which uses the same
+// ErrSizeExceedsLimit sentinel as unpacking. The check covers the default
+// and a flag that is actually set.
+func TestPull_unrelatedSizeLimitDoesNotNameUnpackFlag(t *testing.T) {
+	ctx := context.Background()
+	layout := t.TempDir()
+	store, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+		ManifestAnnotations: map[string]string{
+			"big": strings.Repeat("a", 4<<20),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desc.Size <= 4<<20 {
+		t.Fatalf("manifest size = %d, want it over the 4 MiB fallback limit", desc.Size)
+	}
+	if err := store.Tag(ctx, desc, "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		limit string
+	}{
+		{name: "flag unset"},
+		{name: "flag set", limit: "10GiB"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"--oci-layout", layout + ":v1", "-o", t.TempDir()}
+			if tt.limit != "" {
+				args = append([]string{"--max-unpack-size", tt.limit}, args...)
+			}
+			err := runPullCmd(t, args...)
+			if err == nil || !errors.Is(err, errdef.ErrSizeExceedsLimit) {
+				t.Fatalf("got %v, want %v", err, errdef.ErrSizeExceedsLimit)
+			}
+			if strings.Contains(err.Error(), "--max-unpack-size") {
+				t.Fatalf("unrelated size error names --max-unpack-size: %v", err)
+			}
+		})
+	}
+}
+
+func TestPullCmd_invalidMaxUnpackSize(t *testing.T) {
+	err := runPullCmd(t, "--max-unpack-size", "nope", "--oci-layout", "layout:v1")
+	if err == nil || !strings.Contains(err.Error(), "--max-unpack-size") {
+		t.Fatalf("got %v, want an error that names --max-unpack-size", err)
+	}
+}
+
+func TestPull_maxUnpackSize(t *testing.T) {
+	layout, payload := pushUnpackableLayout(t)
+
+	pull := func(t *testing.T, limit string) (string, error) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "out")
+		args := []string{"--oci-layout", layout + ":v1", "-o", out}
+		if limit != "" {
+			args = append([]string{"--max-unpack-size", limit}, args...)
+		}
+		return out, runPullCmd(t, args...)
+	}
+
+	t.Run("over the limit", func(t *testing.T) {
+		out, err := pull(t, "1KiB")
+		if err == nil || !errors.Is(err, errdef.ErrSizeExceedsLimit) {
+			t.Fatalf("got %v, want %v", err, errdef.ErrSizeExceedsLimit)
+		}
+		if !strings.Contains(err.Error(), "--max-unpack-size") {
+			t.Fatalf("error %q does not name --max-unpack-size", err)
+		}
+		entries, readErr := os.ReadDir(out)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("partial output remains: %v", entries)
+		}
+	})
+
+	t.Run("under the limit", func(t *testing.T) {
+		out, err := pull(t, "1MiB")
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "payload", "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("unpacked %d bytes, want %d", len(got), len(payload))
+		}
+	})
+
+	t.Run("default unlimited", func(t *testing.T) {
+		out, err := pull(t, "")
+		if err != nil {
+			t.Fatalf("pull: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(out, "payload", "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("unpacked %d bytes, want %d", len(got), len(payload))
+		}
+	})
 }

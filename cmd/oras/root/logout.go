@@ -16,12 +16,16 @@ limitations under the License.
 package root
 
 import (
+	"fmt"
+
+	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/credential"
 )
 
@@ -61,13 +65,67 @@ func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 		logrus.SetLevel(logrus.DebugLevel)
 	}
 
-	store, err := credential.NewStore(opts.configs...)
-	if err != nil {
-		return err
-	}
 	resource, err := properties.ParseResource(opts.hostname)
 	if err != nil {
 		return err
 	}
-	return remote.Logout(ctx, store, resource)
+
+	// Open every --registry-config so a bad fallback path still fails. Delete
+	// uses only the first file. A credential that is also in a later file stays
+	// usable, so logout fails instead of reporting success.
+	if len(opts.configs) > 1 {
+		if _, err := credential.NewStore(opts.configs...); err != nil {
+			return err
+		}
+	}
+	configs := opts.configs
+	if len(configs) > 1 {
+		configs = configs[:1]
+	}
+	store, err := credential.NewStore(configs...)
+	if err != nil {
+		return err
+	}
+
+	// Require the exact requested credential to exist. Get on a plain file
+	// store uses exact-key matching (after normalization), so a host-level
+	// lookup does not fall back to a scoped entry and vice versa. The key is
+	// derived the same way as remote.Logout, including its rejection of
+	// path-scoped credentials for registries that do not support them.
+	key := remote.ServerAddressFromRegistry(resource.Registry)
+	if resource.Path != "" {
+		if key != resource.Host() {
+			return fmt.Errorf("%w: registry %q does not support path-scoped credentials", errdef.ErrUnsupported, resource.Registry)
+		}
+		key = key + "/" + resource.Path
+	}
+	cred, err := store.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if cred.IsEmpty() {
+		return fmt.Errorf("not logged into %s", key)
+	}
+	for i := 1; i < len(opts.configs); i++ {
+		path := opts.configs[i]
+		fallback, err := credential.NewStore(path)
+		if err != nil {
+			return err
+		}
+		fallbackCred, err := fallback.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if !fallbackCred.IsEmpty() {
+			return fmt.Errorf("credential for %s is in fallback registry config %s, which logout does not modify", key, path)
+		}
+	}
+
+	if err := remote.Logout(ctx, store, resource); err != nil {
+		return err
+	}
+	// Same as "Login Succeeded": a printer error must not fail a logout that already deleted.
+	printer := output.NewPrinter(cmd.OutOrStdout(), cmd.OutOrStderr())
+	_ = printer.Println("Removed login credentials for " + key)
+	return nil
 }

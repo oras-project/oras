@@ -747,6 +747,22 @@ func TestRemote_isPlainHTTP_localhost(t *testing.T) {
 	}
 }
 
+func TestRemote_isPlainHTTP_explicitHTTPS(t *testing.T) {
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	opts.ForceTLS()
+	for _, registry := range []string{"localhost", "localhost:9090", "registry.example"} {
+		if opts.isPlainHTTP(registry) {
+			t.Errorf("isPlainHTTP(%q) = true, want TLS for an explicit https:// scheme", registry)
+		}
+	}
+
+	// --insecure does not select plain HTTP. The TLS decision stays false.
+	opts.Insecure = true
+	if opts.isPlainHTTP("localhost") {
+		t.Fatal("isPlainHTTP(localhost) = true with --insecure, want TLS")
+	}
+}
+
 func TestRemote_isHTTPS_localhost(t *testing.T) {
 	opts := Remote{plainHTTP: HTTPSEnabled}
 	got := opts.isPlainHTTP("localhost")
@@ -797,6 +813,22 @@ func TestRemote_parseResolve_err(t *testing.T) {
 			name: "no source port",
 			opts: &Remote{resolveFlag: []string{"host::address"}},
 		},
+		{
+			name: "IPv6 address without brackets",
+			opts: &Remote{resolveFlag: []string{"host:443:::1"}},
+		},
+		{
+			name: "IPv6 address without closing bracket",
+			opts: &Remote{resolveFlag: []string{"host:443:[::1"}},
+		},
+		{
+			name: "IPv6 address with trailing characters",
+			opts: &Remote{resolveFlag: []string{"host:443:[::1]5000"}},
+		},
+		{
+			name: "IPv6 address with invalid destination port",
+			opts: &Remote{resolveFlag: []string{"host:443:[::1]:port"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -825,6 +857,42 @@ func TestRemote_parseResolve(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := tt.opts.parseResolve(nil); err != nil {
 				t.Errorf("Remote.parseResolve() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestRemote_parseResolve_dialAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		resolve string
+		addr    string
+		want    string
+	}{
+		{"IPv4 address", "host:443:192.168.1.1", "host:443", "192.168.1.1:443"},
+		{"IPv4 address and port", "host:443:192.168.1.1:5000", "host:443", "192.168.1.1:5000"},
+		{"IPv6 address", "host:443:[::1]", "host:443", "[::1]:443"},
+		{"IPv6 address and port", "host:443:[fe80::1]:5000", "host:443", "[fe80::1]:5000"},
+		{"unmatched address", "host:443:[::1]:5000", "other:443", "other:443"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got string
+			errDialed := errors.New("dialed")
+			baseDial := func(_ context.Context, _, addr string) (net.Conn, error) {
+				got = addr
+				return nil, errDialed
+			}
+			opts := &Remote{resolveFlag: []string{tt.resolve}}
+			dial, err := opts.parseResolve(baseDial)
+			if err != nil {
+				t.Fatalf("Remote.parseResolve() error = %v", err)
+			}
+			if _, err := dial(t.Context(), "tcp", tt.addr); !errors.Is(err, errDialed) {
+				t.Fatalf("dial error = %v, want %v", err, errDialed)
+			}
+			if got != tt.want {
+				t.Errorf("dialed address = %q, want %q", got, tt.want)
 			}
 		})
 	}

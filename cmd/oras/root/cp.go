@@ -188,7 +188,7 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 	if len(opts.extraRefs) != 0 {
 		tagNOpts := oras.DefaultTagNOptions
 		tagNOpts.Concurrency = opts.Concurrency.Concurrency
-		tagListener := listener.NewTaggedListener(opts.To.ExtraTagTarget(dst), metadataHandler.OnTagged)
+		tagListener := listener.NewTaggedListener(opts.To.ExtraTagTarget(dst), opts.To.OnExtraTagged(metadataHandler.OnTagged))
 		// Without a destination tag the content was copied untagged, so tag it by digest.
 		srcReference := opts.To.Reference
 		if srcReference == "" {

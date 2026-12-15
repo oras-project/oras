@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package manifest
+package output
 
 import (
 	"crypto/rand"
@@ -25,7 +25,7 @@ import (
 	"path/filepath"
 )
 
-// writeOutputFile writes the content produced by write to the file at path.
+// WriteFile writes the content produced by write to the file at path.
 //
 //   - A symbolic link is resolved and the content is written to its target,
 //     so the link itself is kept.
@@ -37,8 +37,9 @@ import (
 //     interrupted write never leaves a partially written file behind. The
 //     permission bits of an existing file are preserved; a new file gets
 //     0666 filtered by the process umask. If no temporary file can be created
-//     (e.g. the directory is not writable), the content is written in place.
-func writeOutputFile(path string, write func(io.Writer) error) error {
+//     (e.g. the directory is not writable), the error is returned and the
+//     file is left untouched.
+func WriteFile(path string, write func(io.Writer) error) error {
 	target := path
 	info, err := os.Lstat(path)
 	switch {
@@ -67,7 +68,7 @@ func writeOutputFile(path string, write func(io.Writer) error) error {
 	// the kernel applies the umask to the requested 0666 mode
 	file, err := createTempFile(filepath.Dir(target))
 	if err != nil {
-		return writeInPlace(target, write)
+		return err
 	}
 	committed := false
 	defer func() {

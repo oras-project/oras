@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -145,7 +146,7 @@ func (opts *Packer) parseAnnotations(cmd *cobra.Command) error {
 		if err := decodeJSON(opts.AnnotationFilePath, &opts.Annotations); err != nil {
 			return &oerrors.Error{
 				Err:            fmt.Errorf(`invalid annotation json file: failed to load annotations from %s`, opts.AnnotationFilePath),
-				Recommendation: `Annotation file doesn't match the required format. Please refer to the document at https://oras.land/docs/how_to_guides/manifest_annotations`,
+				Recommendation: `The annotation file must be a JSON object that maps "$manifest", "$config" or a file name to key-value pairs, for example: {"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`,
 			}
 		}
 	}
@@ -167,5 +168,17 @@ func decodeJSON(filename string, v any) (err error) {
 			err = closeErr
 		}
 	}()
-	return json.NewDecoder(file).Decode(v)
+	decoder := json.NewDecoder(file)
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	// reject trailing data after the JSON value, e.g. a second object
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing data after JSON value")
+		}
+		return err
+	}
+	return nil
 }
