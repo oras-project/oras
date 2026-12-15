@@ -252,9 +252,9 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 			return nil, formatError(r, "expecting host:port:address[:address_port]")
 		}
 		host := parts[0]
-		hostPort, err := strconv.Atoi(parts[1])
+		hostPort, err := parseResolvePort(parts[1])
 		if err != nil {
-			return nil, formatError(r, "expecting uint64 host port")
+			return nil, formatError(r, "expecting a host port from 1 to 65535")
 		}
 		// An IPv6 address contains colons, so it must be enclosed in brackets,
 		// e.g. host:443:[::1]:5000. The ipv6 zone is not parsed.
@@ -276,15 +276,28 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 		}
 		addressPort := hostPort
 		if hasAddressPort {
-			addressPort, err = strconv.Atoi(rawAddressPort)
+			addressPort, err = parseResolvePort(rawAddressPort)
 			if err != nil {
-				return nil, formatError(r, "expecting uint64 address port")
+				return nil, formatError(r, "expecting an address port from 1 to 65535")
 			}
 		}
 		dialer.Add(host, hostPort, address, addressPort)
 	}
 	dialer.BaseDialContext = baseDial
 	return dialer.DialContext, nil
+}
+
+// parseResolvePort parses a TCP port of a resolve flag. A port out of range
+// would never match a request, or fail only when dialing.
+func parseResolvePort(s string) (int, error) {
+	port, err := strconv.ParseUint(s, 10, 16)
+	if err != nil {
+		return 0, err
+	}
+	if port == 0 {
+		return 0, errors.New("port 0 is not allowed")
+	}
+	return int(port), nil
 }
 
 // tlsConfig assembles the tls config. Settings from transport, resolved from

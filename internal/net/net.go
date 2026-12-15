@@ -19,6 +19,7 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"strings"
 )
 
 // DialFunc is the function type for http.DialContext.
@@ -30,18 +31,19 @@ type Dialer struct {
 	resolve         map[string]string
 }
 
-// Add adds an entry for DNS resolve.
+// Add adds an entry for DNS resolve. Host names are case-insensitive, so from
+// matches the dialed host regardless of case.
 func (d *Dialer) Add(from string, fromPort int, to net.IP, toPort int) {
 	if d.resolve == nil {
 		d.resolve = make(map[string]string)
 	}
-	d.resolve[net.JoinHostPort(from, strconv.Itoa(fromPort))] = net.JoinHostPort(to.String(), strconv.Itoa(toPort))
+	d.resolve[net.JoinHostPort(strings.ToLower(from), strconv.Itoa(fromPort))] = net.JoinHostPort(to.String(), strconv.Itoa(toPort))
 }
 
 // DialContext connects to the addr on the named network using the provided
 // context.
 func (d *Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if resolved, ok := d.resolve[addr]; ok {
+	if resolved, ok := d.resolve[strings.ToLower(addr)]; ok {
 		addr = resolved
 	}
 	return d.BaseDialContext(ctx, network, addr)
