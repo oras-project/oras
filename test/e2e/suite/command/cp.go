@@ -255,8 +255,9 @@ var _ = Describe("1.1 registry users:", func() {
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
 			dstRepo := cpTestRepo("referrers-only")
 			dst := RegistryRef(ZOTHost, dstRepo, "copied")
-			ORAS("cp", "--referrers-only", src, dst).MatchKeyWords("Digest: " + foobar.Digest).Exec()
+			out := ORAS("cp", "--referrers-only", src, dst).MatchKeyWords("Digest: " + foobar.Digest).Exec().Out.Contents()
 			// validate
+			Expect(string(out)).To(ContainSubstring("=> [registry] " + RegistryRef(ZOTHost, dstRepo, "") + "\n"))
 			ORAS("manifest", "fetch", RegistryRef(ZOTHost, dstRepo, foobar.Digest)).
 				WithDescription("check that the image is not copied").ExpectFailure().Exec()
 			ORAS("resolve", dst).WithDescription("check that the destination is not tagged").ExpectFailure().Exec()
@@ -535,9 +536,9 @@ var _ = Describe("OCI spec 1.0 registry users:", func() {
 			// validate
 			ORAS("manifest", "fetch", RegistryRef(FallbackHost, repo, foobar.Digest)).
 				WithDescription("check that the image is not copied").ExpectFailure().Exec()
-			ORAS("repo", "tags", RegistryRef(FallbackHost, repo, "")).
-				WithDescription("check that only the referrers tags of the image and the SBOM are created").
-				MatchContent(strings.Replace(foobar.SBOMImageReferrer.Digest.String(), ":", "-", 1) + "\n" + strings.Replace(foobar.Digest, ":", "-", 1) + "\n").Exec()
+			tags := ORAS("repo", "tags", RegistryRef(FallbackHost, repo, "")).
+				WithDescription("check that only the referrers tags of the image and the SBOM are created").Exec().Out.Contents()
+			Expect(strings.Fields(string(tags))).To(ConsistOf(strings.Replace(foobar.SBOMImageReferrer.Digest.String(), ":", "-", 1), strings.Replace(foobar.Digest, ":", "-", 1)))
 			ORAS("discover", "--format", "tree", RegistryRef(FallbackHost, repo, foobar.Digest)).
 				WithDescription("discover referrers via the absent subject").
 				MatchKeyWords(foobar.SBOMImageReferrer.Digest.String(), foobar.SignatureImageReferrer.Digest.String()).Exec()

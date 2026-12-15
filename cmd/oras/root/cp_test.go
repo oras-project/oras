@@ -2353,13 +2353,14 @@ func copyToLayout(t *testing.T, src oras.ReadOnlyGraphTarget) string {
 }
 
 // runReferrersOnlyCopy runs oras cp --referrers-only from the source layout
-// to a new destination layout and returns the destination.
-func runReferrersOnlyCopy(t *testing.T, sourcePath, destination string, args ...string) *oci.Store {
+// to a new destination layout and returns the destination and the output.
+func runReferrersOnlyCopy(t *testing.T, sourcePath, destination string, args ...string) (*oci.Store, string) {
 	t.Helper()
 	destinationPath := filepath.Join(t.TempDir(), "destination")
 	cmd := copyCmd()
 	cmd.SetContext(context.Background())
-	cmd.SetOut(io.Discard)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs(append([]string{
 		"--from-oci-layout", "--to-oci-layout", "--referrers-only",
@@ -2372,7 +2373,7 @@ func runReferrersOnlyCopy(t *testing.T, sourcePath, destination string, args ...
 	if err != nil {
 		t.Fatal(err)
 	}
-	return store
+	return store, out.String()
 }
 
 func assertExists(t *testing.T, target content.ReadOnlyStorage, want bool, descs map[string]ocispec.Descriptor) {
@@ -2417,7 +2418,7 @@ func Test_copyCmd_referrersOnly(t *testing.T) {
 	signatureDesc := pushReferrer(t, src, sbomDesc, "application/vnd.test.signature")
 	sourcePath := copyToLayout(t, src)
 
-	destination := runReferrersOnlyCopy(t, sourcePath, ":v1,v2")
+	destination, out := runReferrersOnlyCopy(t, sourcePath, ":v1,v2")
 	assertExists(t, destination, true, map[string]ocispec.Descriptor{
 		"sbom":                  sbomDesc,
 		"signature of the sbom": signatureDesc,
@@ -2431,6 +2432,9 @@ func Test_copyCmd_referrersOnly(t *testing.T) {
 		if _, err := destination.Resolve(ctx, tag); !errors.Is(err, errdef.ErrNotFound) {
 			t.Errorf("Resolve(%q) error = %v, want %v", tag, err, errdef.ErrNotFound)
 		}
+	}
+	if !strings.Contains(out, "Copied ") || strings.Contains(out, ":v1") {
+		t.Errorf("output = %q, want the destination displayed without the tag", out)
 	}
 	// The referrers can still be discovered although the image is absent.
 	referrers, err := registry.Referrers(ctx, destination, imageDesc, "")
@@ -2483,7 +2487,7 @@ func Test_copyCmd_referrersOnlyIndex(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			destination := runReferrersOnlyCopy(t, sourcePath, "", tt.args...)
+			destination, _ := runReferrersOnlyCopy(t, sourcePath, "", tt.args...)
 			assertExists(t, destination, true, tt.wantCopied)
 			assertExists(t, destination, false, tt.wantSkipped)
 		})
@@ -2494,7 +2498,7 @@ func Test_copyCmd_referrersOnlyWithoutReferrers(t *testing.T) {
 	src, root, _ := newMultiPlatformSource(t)
 	sourcePath := copyToLayout(t, src)
 
-	destination := runReferrersOnlyCopy(t, sourcePath, "")
+	destination, _ := runReferrersOnlyCopy(t, sourcePath, "")
 	assertExists(t, destination, false, map[string]ocispec.Descriptor{"index": root})
 }
 
@@ -2531,6 +2535,35 @@ func Test_copyCmd_referrersOnlyInvalidFlags(t *testing.T) {
 				t.Fatalf("copy command error = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func Test_copyCmd_recursiveWithIncludeReferrers(t *testing.T) {
+	src, _, _ := newMultiPlatformSource(t)
+	sourcePath := copyToLayout(t, src)
+
+	// -r is a deprecated alias of --include-referrers, so both can be given.
+	cmd := copyCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--from-oci-layout", "--to-oci-layout", "-r", "--include-referrers", sourcePath + ":source", filepath.Join(t.TempDir(), "destination") + ":copied"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("copy command failed: %v", err)
+	}
+}
+
+func Test_copyCmd_referrersOnlySourceNotFound(t *testing.T) {
+	src, _, _ := newMultiPlatformSource(t)
+	sourcePath := copyToLayout(t, src)
+
+	cmd := copyCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--from-oci-layout", "--to-oci-layout", "--referrers-only", sourcePath + ":missing", filepath.Join(t.TempDir(), "destination")})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "failed to resolve missing") {
+		t.Fatalf("copy command error = %v, want a resolve error", err)
 	}
 }
 

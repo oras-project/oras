@@ -124,7 +124,10 @@ func copyCmd() *cobra.Command {
 			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
 				return err
 			}
-			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "referrers-only", "include-referrers", "recursive"); err != nil {
+			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "referrers-only", "include-referrers"); err != nil {
+				return err
+			}
+			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "referrers-only", "recursive"); err != nil {
 				return err
 			}
 			if opts.referrersOnly && len(opts.Platforms.Platforms) > 1 {
@@ -193,6 +196,10 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 	if from, err := digest.Parse(opts.From.Reference); rootInSource && err == nil && from != desc.Digest {
 		// correct source digest
 		opts.From.RawReference = fmt.Sprintf("%s@%s", opts.From.Path, desc.Digest.String())
+	}
+	if opts.referrersOnly {
+		// The destination is not tagged, so do not display the tag.
+		opts.To.RawReference = opts.To.Path
 	}
 
 	if err := metadataHandler.OnCopied(&opts.BinaryTarget, desc); err != nil {
