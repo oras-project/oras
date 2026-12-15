@@ -157,11 +157,12 @@ func buildAttachPackOpts(opts *attachOptions, subject ocispec.Descriptor, descs 
 
 func runAttach(cmd *cobra.Command, opts *attachOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	if len(opts.FileRefs) == 0 && len(opts.Annotations[option.AnnotationManifest]) == 0 {
+	// A config file given with --config is content too, as it is for oras push.
+	if len(opts.FileRefs) == 0 && opts.manifestConfigRef == "" && len(opts.Annotations[option.AnnotationManifest]) == 0 {
 		return &oerrors.Error{
 			Err:            errors.New(`neither file nor annotation provided in the command`),
 			Usage:          fmt.Sprintf("%s %s", cmd.Parent().CommandPath(), cmd.Use),
-			Recommendation: `To attach to an existing artifact, please provide files via argument or annotations via flag "--annotation". Run "oras attach -h" for more options and examples`,
+			Recommendation: `To attach to an existing artifact, please provide files via argument, a config file via flag "--config" or annotations via flag "--annotation". Run "oras attach -h" for more options and examples`,
 		}
 	}
 
