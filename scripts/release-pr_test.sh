@@ -95,7 +95,7 @@ assert_contains "$out" "### Changes since v1.4.0"
 assert_contains "$out" $'#### New features\n\n- feat(check): add --format (#11)'
 assert_contains "$out" $'#### Bug fixes\n\n- fix(push): keep the tag (#10)'
 assert_contains "$out" $'#### Other\n\n- docs: fix a typo (#12)'
-assert_contains "$out" 'Dry run: would open "release: v1.5.0" against main from chore/release-v1.5.0.'
+assert_contains "$out" 'Dry run: would open "release: ORAS CLI v1.5.0" against main from chore/release-v1.5.0.'
 assert_contains "$(cat internal/version/version.go)" 'Version = "1.4.0"'
 
 new_repo fix-only
@@ -116,7 +116,7 @@ assert_contains "$out" "version=v1.5.0"
 assert_contains "$out" "reason=minor: 0 feat and 1 breaking commit(s) since v1.4.0"
 assert_contains "$out" $'#### Breaking changes\n\n- feat(restore)!: restore to a namespace (#31)'
 assert_not_contains "$out" "#### New features"
-assert_contains "$out" '"release: v1.5.0"'
+assert_contains "$out" '"release: ORAS CLI v1.5.0"'
 
 new_repo breaking-footer
 git commit -q --allow-empty -m "fix: drop the old flag (#40)" -m "BREAKING CHANGE: --old is gone"
@@ -151,7 +151,7 @@ assert_contains "$out" "skip=true"
 assert_contains "$out" "reason=no commits on main since v1.4.0"
 
 new_repo release-commit-only
-commit "release: v1.4.0 (#60)"
+commit "release: ORAS CLI v1.4.0 (#60)"
 run --dry-run
 assert_status 0
 assert_contains "$out" "skip=true"

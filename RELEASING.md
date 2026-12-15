@@ -24,7 +24,7 @@ On the 15th of each month at 14:00 UTC, two weeks after oras-go releases on the 
 
 - Skips the month if `main` has no commits since the latest stable tag, or if a pull request with the `release` label and a `release:` title is already open. Dependency updates count as changes, so most months get a release.
 - Picks the next version from the latest stable `vX.Y.Z` tag, ignoring release candidates and other tags. Any `feat` commit or breaking change (`!:` or a `BREAKING CHANGE:` footer) since then gives a minor release, anything else a patch release. A breaking change does not block the release or change the title. It is listed first in the notes.
-- Sets the version in `internal/version/version.go` and opens `release: vX.Y.Z` from `chore/release-vX.Y.Z` with the `release` label, as the `oras-project-release-bot` GitHub App. The commit is signed and signed off.
+- Sets the version in `internal/version/version.go` and opens `release: ORAS CLI vX.Y.Z` from `chore/release-vX.Y.Z` with the `release` label, as the `oras-project-release-bot` GitHub App. The commit is signed and signed off.
 - Writes draft release notes into the pull request description, grouped by commit type. Commits without a pull request, such as security fixes merged from an advisory fork, are listed as TODOs to replace with advisory links. A comment on the pull request lists the commits that decided the version.
 
 Before approving, check the version, since a pushed tag cannot be deleted. Then edit the notes into their final form: fill in Highlights, and move entries under Experimental, Behavior changes or Release and packaging where they fit. The bot is not a maintainer, so its pull request needs the full number of approvals.
@@ -84,7 +84,7 @@ The tag starts [`release-github`](.github/workflows/release-github.yml). Its `bu
 The `validate` job checks that copy with [`scripts/release-verify.sh`](scripts/release-verify.sh). It has read-only permissions and:
 
 - Checks that the tag is `vX.Y.Z` or `vX.Y.Z-<pre-release>`.
-- For a stable release, runs the maintainer approval check from `release-tag` again, so a tag pushed by hand needs the votes too. A tag without a merged `release: vVERSION` pull request fails here. Pre-releases are not checked.
+- For a stable release, runs the maintainer approval check from `release-tag` again, so a tag pushed by hand needs the votes too. A tag without a merged `release: ORAS CLI vVERSION` pull request fails here. Pre-releases are not checked.
 - Waits for the tag's own `release-ghcr` run to pass. The `main` run builds the same commit and does not count.
 - Checks every file in the checksums file, the `.asc` signature of every archive and of the checksums file against the ORAS project release key from [`KEYS`](KEYS), and that the linux/amd64 binary reports exactly `Version: VERSION` and `Git commit:` the tagged commit.
 - Verifies the build provenance attestations of every archive and the checksums file, made by `release-github.yml` for `refs/tags/vVERSION` on a GitHub-hosted runner.

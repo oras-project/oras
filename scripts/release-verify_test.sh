@@ -134,16 +134,16 @@ current="approvals: no release PR"
 echo '[]' | fixture "commits/${sha}/pulls"
 run approvals 1.4.1 "$sha"
 assert_status 1
-assert_contains "$out" "no merged 'release: v1.4.1' PR"
+assert_contains "$out" "no merged 'release: ORAS CLI v1.4.1' PR"
 
 current="approvals: title for another version"
-release_pr "release: v1.4.2" "oras-project-release-bot[bot]"
+release_pr "release: ORAS CLI v1.4.2" "oras-project-release-bot[bot]"
 run approvals 1.4.1 "$sha"
 assert_status 1
-assert_contains "$out" "no merged 'release: v1.4.1' PR"
+assert_contains "$out" "no merged 'release: ORAS CLI v1.4.1' PR"
 
 current="approvals: bot patch with 2 maintainers"
-release_pr "release: v1.4.1" "oras-project-release-bot[bot]"
+release_pr "release: ORAS CLI v1.4.1" "oras-project-release-bot[bot]"
 reviews "alice:APPROVED:$head" "bob:APPROVED:$head"
 run approvals 1.4.1 "$sha"
 assert_status 0
@@ -162,14 +162,14 @@ assert_status 1
 assert_contains "$out" "found 1"
 
 current="approvals: maintainer author counts as one vote"
-release_pr "release: v1.4.1" "Carol"
+release_pr "release: ORAS CLI v1.4.1" "Carol"
 reviews "alice:APPROVED:$head"
 run approvals 1.4.1 "$sha"
 assert_status 0
 assert_contains "$out" "2 of 2 required"
 
 current="approvals: minor needs 4"
-release_pr "release: v1.5.0" "carol"
+release_pr "release: ORAS CLI v1.5.0" "carol"
 reviews "alice:APPROVED:$head" "bob:APPROVED:$head"
 run approvals 1.5.0 "$sha"
 assert_status 1

@@ -96,7 +96,7 @@ prev_major=${BASH_REMATCH[1]} prev_minor=${BASH_REMATCH[2]} prev_patch=${BASH_RE
 # First parent: squash merges plus one "Merge commit from fork" per advisory.
 # Tab-separated sha, author, subject. A release commit alone needs no release.
 log=$(git log --first-parent --format='%H%x09%an%x09%s' "${prev}..${head}" |
-  grep -Ev $'^[0-9a-f]+\t[^\t]*\trelease: v[0-9]' || true)
+  grep -Ev $'^[0-9a-f]+\t[^\t]*\trelease: ORAS CLI v[0-9]' || true)
 [[ -n $log ]] || skip "no commits on main since $prev"
 
 short() { git rev-parse --short "$1"; }
@@ -203,7 +203,7 @@ echo "$notes"
 summary "## ${next}" "" "${reason}" "" "$decision" "" "<details><summary>Draft notes</summary>" "" "$notes" "" "</details>"
 
 if $dry_run; then
-  echo "Dry run: would open \"release: ${next}\" against main from chore/release-${next}."
+  echo "Dry run: would open \"release: ORAS CLI ${next}\" against main from chore/release-${next}."
   exit 0
 fi
 

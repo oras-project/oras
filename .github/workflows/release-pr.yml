@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Opens the monthly "release: vX.Y.Z" PR for main. Review, the vote and the
+# Opens the monthly "release: ORAS CLI vX.Y.Z" PR for main. Review, the vote and the
 # tag still go through RELEASING.md and release-tag.yml.
 name: release-pr
 
@@ -109,12 +109,12 @@ jobs:
           base: main
           branch: chore/release-${{ needs.plan.outputs.version }}
           add-paths: internal/version/version.go
-          commit-message: 'release: ${{ needs.plan.outputs.version }}'
+          commit-message: 'release: ORAS CLI ${{ needs.plan.outputs.version }}'
           author: oras-project-release-bot[bot] <362079208+oras-project-release-bot[bot]@users.noreply.github.com>
           committer: oras-project-release-bot[bot] <362079208+oras-project-release-bot[bot]@users.noreply.github.com>
           sign-commits: true
           signoff: true
-          title: 'release: ${{ needs.plan.outputs.version }}'
+          title: 'release: ORAS CLI ${{ needs.plan.outputs.version }}'
           # Commit titles are in the body, so it is passed as a file, never through an expression.
           body-path: ${{ runner.temp }}/release-notes.md
           labels: release
