@@ -439,6 +439,67 @@ func Test_fetchIndex_mediaType(t *testing.T) {
 	}
 }
 
+func Test_setAnnotations(t *testing.T) {
+	tests := []struct {
+		name        string
+		mediaType   string
+		existing    map[string]string
+		annotations map[string]string
+		want        map[string]string
+		wantErr     bool
+	}{
+		{
+			name:        "index without annotations",
+			mediaType:   ocispec.MediaTypeImageIndex,
+			annotations: map[string]string{"version": "v2"},
+			want:        map[string]string{"version": "v2"},
+		},
+		{
+			name:        "overwrite, add and preserve",
+			mediaType:   ocispec.MediaTypeImageIndex,
+			existing:    map[string]string{"version": "v1", "source": "ci"},
+			annotations: map[string]string{"version": "v2", "channel": "stable"},
+			want:        map[string]string{"version": "v2", "source": "ci", "channel": "stable"},
+		},
+		{
+			name:        "empty value is kept",
+			mediaType:   ocispec.MediaTypeImageIndex,
+			existing:    map[string]string{"version": "v1"},
+			annotations: map[string]string{"version": ""},
+			want:        map[string]string{"version": ""},
+		},
+		{
+			name:        "no annotations requested",
+			mediaType:   ocispec.MediaTypeImageIndex,
+			existing:    map[string]string{"version": "v1"},
+			annotations: map[string]string{},
+			want:        map[string]string{"version": "v1"},
+		},
+		{
+			name:        "docker manifest list without annotations requested",
+			mediaType:   docker.MediaTypeManifestList,
+			annotations: map[string]string{},
+		},
+		{
+			name:        "docker manifest list",
+			mediaType:   docker.MediaTypeManifestList,
+			annotations: map[string]string{"version": "v2"},
+			wantErr:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			index := ocispec.Index{MediaType: tt.mediaType, Annotations: tt.existing}
+			if err := setAnnotations(&index, tt.annotations); (err != nil) != tt.wantErr {
+				t.Fatalf("setAnnotations() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(index.Annotations, tt.want) {
+				t.Errorf("setAnnotations() annotations = %v, want %v", index.Annotations, tt.want)
+			}
+		})
+	}
+}
+
 func Test_updateCmd_invalidHeader(t *testing.T) {
 	cmd := updateCmd()
 	cmd.SetArgs([]string{

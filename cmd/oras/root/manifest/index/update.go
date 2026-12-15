@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -40,6 +41,7 @@ type updateOptions struct {
 	option.Common
 	option.Target
 	option.Pretty
+	option.Annotation
 
 	artifactType    string
 	addArguments    []string
@@ -54,7 +56,12 @@ func updateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update <index>{:<tag>|@<digest>} [{--add|--merge|--remove} <manifest>{<tag>|<digest>}] [...]",
 		Short: "[Experimental] Update and push an image index",
-		Long:  `[Experimental] Update and push an image index. All manifests should be in the same repository`,
+		Long: `[Experimental] Update and push an image index. All manifests should be in the same repository
+
+Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Annotations are only supported on OCI image indexes
+
+When using --merge, only the manifests of the merged index are added. Its annotations are not merged
+`,
 		Example: `  # Remove a manifest and add two manifests from an index tagged 'v1'. The tag will point to the updated index
   oras manifest index update localhost:5000/hello:v1 --add linux-amd64 --add linux-arm64 --remove sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9
 
@@ -80,7 +87,10 @@ func updateCmd() *cobra.Command {
   oras manifest index update localhost:5000/hello:v1 --artifact-type="application/vnd.example+type"
 
   # Update an index to remove any existing artifact type
-  oras manifest index update localhost:5000/hello:v1 --artifact-type=""`,
+  oras manifest index update localhost:5000/hello:v1 --artifact-type=""
+
+  # Update an index to set or overwrite an annotation
+  oras manifest index update localhost:5000/hello:v1 --annotation "key=val"`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target index to update"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "tag", "output"); err != nil {
@@ -137,6 +147,9 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	}
 	if cmd.Flags().Changed("artifact-type") {
 		index.ArtifactType = opts.artifactType
+	}
+	if err := setAnnotations(&index, opts.Annotations[option.AnnotationManifest]); err != nil {
+		return err
 	}
 	manifests, err := removeManifests(displayStatus, index.Manifests, target, opts)
 	if err != nil {
@@ -197,6 +210,22 @@ func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, 
 		index.MediaType = desc.MediaType
 	}
 	return index, nil
+}
+
+// setAnnotations sets the given annotations on the index, overwriting existing
+// values and preserving annotations that are not mentioned.
+func setAnnotations(index *ocispec.Index, annotations map[string]string) error {
+	if len(annotations) == 0 {
+		return nil
+	}
+	if index.MediaType != ocispec.MediaTypeImageIndex {
+		return fmt.Errorf("cannot set annotations: media type %s does not support annotations", index.MediaType)
+	}
+	if index.Annotations == nil {
+		index.Annotations = make(map[string]string, len(annotations))
+	}
+	maps.Copy(index.Annotations, annotations)
+	return nil
 }
 
 func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, target oras.ReadOnlyTarget, addArguments []string) ([]ocispec.Descriptor, error) {
@@ -296,7 +325,7 @@ func doRemoveManifests(originalManifests []ocispec.Descriptor, digestsToRemove [
 }
 
 func updateFlagsUsed(flags *pflag.FlagSet) bool {
-	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type")
+	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type") || flags.Changed("annotation")
 }
 
 func getPushPath(rawReference string, targetType string, reference string, path string) string {

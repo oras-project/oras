@@ -94,6 +94,7 @@ The proposed CLI commands for managing a multi-platform artifact are listed belo
 - Create a multi-platform artifact: `oras manifest index create`
   - Add annotations to a multi-platform artifact during creation: `oras manifest index create --annotation`
 - Update a multi-platform artifact: `oras manifest index update`
+  - Set or overwrite annotations of an existing multi-platform artifact: `oras manifest index update --annotation`
   
 The proposal creates a multi-platform artifact using an OCI image index in an OCI image layout as a local storage, then push the multi-platform artifact to the registry with ORAS. 
 
@@ -291,7 +292,18 @@ oras manifest index update localhost:5000/hello:v1 --artifact-type="application/
 
 # Update an index to remove any existing artifact type:
 oras manifest index update localhost:5000/hello:v1 --artifact-type=""
+
+# Update an index to set or overwrite an annotation:
+oras manifest index update localhost:5000/hello:v1 --annotation "key=val"
 ```
+
+The `--annotation` option changes the top-level annotations of the index:
+
+- Each `--annotation key=value` sets or overwrites that annotation. Annotations that are not specified are preserved.
+- `--annotation key=` sets the annotation to an empty value. It does not remove the annotation, unlike `--artifact-type=""`, which removes the `artifactType` property.
+- An error is returned if the target is not an OCI image index. For example, the Docker manifest list format does not define annotations.
+
+The `--merge` option adds only the manifests of the merged index. The top-level annotations of the merged index are not carried over.
 
 ### View a multi-platform artifact
 

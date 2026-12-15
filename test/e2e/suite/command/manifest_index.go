@@ -19,9 +19,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/test/e2e/internal/testdata/multi_arch"
 	"oras.land/oras/test/e2e/internal/testdata/nonjson_config"
@@ -317,6 +319,76 @@ var _ = Describe("1.1 registry users:", func() {
 			var index ocispec.Index
 			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
 			Expect(index.ArtifactType).To(BeEmpty())
+		})
+
+		It("should set, overwrite and preserve annotations", func() {
+			testRepo := indexTestRepo("update", "annotations")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// source index
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "index"),
+				"--annotation", "version=v1", "--annotation", "source=ci",
+				string(multi_arch.LinuxAMD64.Digest), string(multi_arch.LinuxARM64.Digest)).Exec()
+			// update index with annotations
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "index"),
+				"--annotation", "version=v2", "--annotation", "channel=stable").Exec()
+			// verify
+			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "index")).Exec().Out.Contents()
+			ValidateIndex(content, []ocispec.Descriptor{multi_arch.LinuxAMD64, multi_arch.LinuxARM64})
+			var index ocispec.Index
+			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
+			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2", "source": "ci", "channel": "stable"}))
+		})
+
+		It("should update annotations by index digest and tag the updated index", func() {
+			testRepo := indexTestRepo("update", "annotations-by-digest")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// source index
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "source"),
+				"--annotation", "version=v1",
+				string(multi_arch.LinuxAMD64.Digest), string(multi_arch.LinuxARM64.Digest)).Exec()
+			source := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "source")).Exec().Out.Contents()
+			// update index with annotations
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, digest.FromBytes(source).String()),
+				"--annotation", "version=v2", "--tag", "release").Exec()
+			// verify
+			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "release")).Exec().Out.Contents()
+			ValidateIndex(content, []ocispec.Descriptor{multi_arch.LinuxAMD64, multi_arch.LinuxARM64})
+			var index ocispec.Index
+			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
+			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2"}))
+			// the source index is unchanged
+			Expect(ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "source")).Exec().Out.Contents()).To(Equal(source))
+		})
+
+		It("should update annotations together with add and merge flags", func() {
+			testRepo := indexTestRepo("update", "annotations-add-merge")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// create indexes for testing purpose
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "index01"),
+				"--annotation", "version=v1", string(multi_arch.LinuxAMD64.Digest)).Exec()
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "index02"),
+				"--annotation", "merged=true", string(multi_arch.LinuxARM64.Digest)).Exec()
+			// update index with annotation, add and merge flags
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "index01"),
+				"--annotation", "version=v2", "--add", string(multi_arch.LinuxARMV7.Digest), "--merge", "index02").Exec()
+			// verify
+			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "index01")).Exec().Out.Contents()
+			ValidateIndex(content, []ocispec.Descriptor{multi_arch.LinuxAMD64, multi_arch.LinuxARMV7, multi_arch.LinuxARM64})
+			var index ocispec.Index
+			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
+			// annotations of the merged index are not carried over
+			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2"}))
+		})
+
+		It("should fail if given annotation input of wrong format", func() {
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, ImageRepo, "multi"), "--annotation", "foo:bar").
+				ExpectFailure().MatchErrKeyWords("Error", "annotation value doesn't match the required format").Exec()
+		})
+
+		It("should fail if duplicate annotation keys are given", func() {
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, ImageRepo, "multi"),
+				"--annotation", "version=v1", "--annotation", "version=v2").
+				ExpectFailure().MatchErrKeyWords("Error", "duplicate annotation key", "version").Exec()
 		})
 
 		It("should update and tag the updated index by --tag flag", func() {
@@ -677,6 +749,32 @@ var _ = Describe("OCI image layout users:", func() {
 			var index ocispec.Index
 			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
 			Expect(index.ArtifactType).To(BeEmpty())
+		})
+
+		It("should set, overwrite and preserve annotations", func() {
+			root := PrepareTempOCI(ImageRepo)
+			// source index
+			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(root, "index"),
+				"--annotation", "version=v1", "--annotation", "source=ci",
+				string(multi_arch.LinuxAMD64.Digest), string(multi_arch.LinuxARM64.Digest)).Exec()
+			// update index with annotations
+			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "index"),
+				"--annotation", "version=v2", "--annotation", "channel=stable").Exec()
+			// verify
+			content := ORAS("manifest", "fetch", Flags.Layout, LayoutRef(root, "index")).Exec().Out.Contents()
+			ValidateIndex(content, []ocispec.Descriptor{multi_arch.LinuxAMD64, multi_arch.LinuxARM64})
+			var index ocispec.Index
+			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
+			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2", "source": "ci", "channel": "stable"}))
+		})
+
+		It("should fail to set annotations on a docker manifest list", func() {
+			root := PrepareTempOCI(ImageRepo)
+			manifestList := `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.list.v2+json","manifests":[]}`
+			ORAS("manifest", "push", Flags.Layout, LayoutRef(root, "docker-list"), "-").
+				WithInput(strings.NewReader(manifestList)).Exec()
+			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "docker-list"), "--annotation", "version=v1").
+				ExpectFailure().MatchErrKeyWords("Error", "does not support annotations").Exec()
 		})
 
 		It("should preserve artifactType when not overridden", func() {
