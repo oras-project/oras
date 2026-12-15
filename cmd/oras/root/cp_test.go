@@ -43,6 +43,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/status"
@@ -183,6 +184,45 @@ func Test_copyAndFinalize_handlerCalls(t *testing.T) {
 	}
 	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopied", "Render"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
+	}
+}
+
+func Test_copyAndFinalize_referrersOnlyWarnsIgnoredTags(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		reference string
+		extraRefs []string
+		wantWarn  bool
+	}{
+		{name: "tag", reference: "v1", wantWarn: true},
+		{name: "extra tags", extraRefs: []string{"v2", "v3"}, wantWarn: true},
+		{name: "no tag"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src, _, _ := newMultiPlatformSource(t)
+			var opts copyOptions
+			opts.referrersOnly = true
+			opts.From.Reference = "source"
+			opts.To.Reference = tt.reference
+			opts.extraRefs = tt.extraRefs
+			recorder := &displaytest.CallRecorder{}
+			statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
+			metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
+			logger, hook := logrustest.NewNullLogger()
+
+			if err := copyAndFinalize(context.Background(), logger, statusHandler, metadataHandler, src, memory.New(), &opts, true); err != nil {
+				t.Fatalf("copyAndFinalize() error = %v", err)
+			}
+			var warned bool
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, "the tags in the destination reference are ignored") {
+					warned = true
+				}
+			}
+			if warned != tt.wantWarn {
+				t.Errorf("warned = %v, want %v", warned, tt.wantWarn)
+			}
+		})
 	}
 }
 

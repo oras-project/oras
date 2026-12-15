@@ -198,6 +198,9 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 		opts.From.RawReference = fmt.Sprintf("%s@%s", opts.From.Path, desc.Digest.String())
 	}
 	if opts.referrersOnly {
+		if opts.To.Reference != "" || len(opts.extraRefs) != 0 {
+			logger.Warn("the destination is not tagged with --referrers-only; the tags in the destination reference are ignored")
+		}
 		// The destination is not tagged, so do not display the tag.
 		opts.To.RawReference = opts.To.Path
 	}
