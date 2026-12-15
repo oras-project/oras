@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/onsi/ginkgo/v2 v2.36.0
-	github.com/onsi/gomega v1.44.0
+	github.com/onsi/gomega v1.45.0
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/oras-project/oras-go/v3 v3.1.1-0.20261209101034-f1076c84b4f7
