@@ -1049,3 +1049,61 @@ func TestPull_maxUnpackSize(t *testing.T) {
 		}
 	})
 }
+
+// TestPull_formattedPathOfLegacyDirectory pulls a directory whose layer carries
+// only the unpack annotations written by ORAS CLI 1.3 and earlier. The file
+// store unpacks it, so the formatted output must report it as a directory,
+// with a trailing separator, as it does for a directory pushed today.
+func TestPull_formattedPathOfLegacyDirectory(t *testing.T) {
+	layout, _ := pushUnpackableLayout(t)
+	ctx := context.Background()
+	store, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, content, err := oras.FetchBytes(ctx, store, "v1", oras.DefaultFetchBytesOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest ocispec.Manifest
+	if err := json.Unmarshal(content, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, layer := range manifest.Layers {
+		delete(layer.Annotations, file.AnnotationUnpack)
+		delete(layer.Annotations, file.AnnotationDigest)
+		if layer.Annotations[file.AnnotationUnpackLegacy] != "true" { //nolint:staticcheck
+			t.Fatalf("layer annotations = %v, want the legacy unpack annotation", layer.Annotations)
+		}
+	}
+	legacy, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oras.TagBytes(ctx, store, desc.MediaType, legacy, "legacy"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tag := range []string{"v1", "legacy"} {
+		t.Run(tag, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out")
+			var stdout strings.Builder
+			cmd := pullCmd()
+			cmd.SetArgs([]string{"--oci-layout", layout + ":" + tag, "-o", out,
+				"--format", "go-template={{range .files}}{{.path}}{{println}}{{end}}"})
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&strings.Builder{})
+			cmd.SetContext(ctx)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("pull: %v", err)
+			}
+			if info, err := os.Stat(filepath.Join(out, "payload")); err != nil || !info.IsDir() {
+				t.Fatalf("payload was not unpacked into a directory: %v", err)
+			}
+			want := filepath.Join(out, "payload") + string(filepath.Separator) + "\n"
+			if got := stdout.String(); got != want {
+				t.Fatalf("pulled paths = %q, want %q", got, want)
+			}
+		})
+	}
+}

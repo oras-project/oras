@@ -121,6 +121,20 @@ func TestNewFile_unpackAnnotation(t *testing.T) {
 		{"no annotations", nil, false},
 		{"unpack true", map[string]string{file.AnnotationUnpack: "true"}, true},
 		{"unpack false", map[string]string{file.AnnotationUnpack: "false"}, false},
+		// directories pushed by an ORAS CLI built on oras-go v2 carry only the
+		// legacy keys, and the file store still unpacks them
+		{"legacy unpack true",
+			map[string]string{file.AnnotationUnpackLegacy: "true"}, true}, //nolint:staticcheck
+		{"legacy unpack false",
+			map[string]string{file.AnnotationUnpackLegacy: "false"}, false}, //nolint:staticcheck
+		{"both unpack true", map[string]string{
+			file.AnnotationUnpack:       "true",
+			file.AnnotationUnpackLegacy: "true", //nolint:staticcheck
+		}, true},
+		{"empty unpack falls back to legacy", map[string]string{
+			file.AnnotationUnpack:       "",
+			file.AnnotationUnpackLegacy: "true", //nolint:staticcheck
+		}, true},
 		{"unrelated annotation",
 			map[string]string{ocispec.AnnotationTitle: "file.txt"}, false},
 	}
