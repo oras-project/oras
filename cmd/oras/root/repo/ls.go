@@ -60,6 +60,17 @@ func emitRepositories(repos []string, namespace string, handler metadata.RepoLis
 	return nil
 }
 
+// scopeLast returns last as a full repository name. The text output lists the
+// repositories under a namespace without the namespace prefix, so a last value
+// in that form is resolved under the namespace. A full repository name, as
+// listed in the JSON output, is returned unchanged.
+func scopeLast(last, namespace string) string {
+	if last == "" || namespace == "" || strings.HasPrefix(last, namespace) {
+		return last
+	}
+	return namespace + last
+}
+
 func listCmd() *cobra.Command {
 	var opts repositoryOptions
 	cmd := &cobra.Command{
@@ -133,7 +144,7 @@ func listRepository(cmd *cobra.Command, opts *repositoryOptions) error {
 }
 
 func doListRepository(ctx context.Context, reg *remote.Registry, last, namespace string, handler metadata.RepoListHandler) error {
-	err := reg.Repositories(ctx, last, func(repos []string) error {
+	err := reg.Repositories(ctx, scopeLast(last, namespace), func(repos []string) error {
 		return emitRepositories(repos, namespace, handler)
 	})
 
@@ -198,7 +209,7 @@ func doListLayoutRepository(ctx context.Context, lister registry.TagLister, host
 		return err
 	}
 	repos := slices.Sorted(maps.Keys(set))
-	if last != "" {
+	if last = scopeLast(last, namespace); last != "" {
 		repos = slices.DeleteFunc(repos, func(repo string) bool { return repo <= last })
 	}
 	if err := emitRepositories(repos, namespace, handler); err != nil {
