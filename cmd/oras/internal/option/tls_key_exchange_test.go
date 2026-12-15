@@ -50,12 +50,13 @@ func negotiate(t *testing.T, remo *Remote, serverCurves []tls.CurveID) (tls.Curv
 		t.Fatalf("tlsConfig() error = %v", err)
 	}
 	config.InsecureSkipVerify = true //nolint:gosec // test server certificate
-	conn, err := tls.Dial("tcp", ts.Listener.Addr().String(), config)
+	dialer := &tls.Dialer{Config: config}
+	conn, err := dialer.DialContext(context.Background(), "tcp", ts.Listener.Addr().String())
 	if err != nil {
 		return 0, err
 	}
 	defer conn.Close()
-	return conn.ConnectionState().CurveID, nil
+	return conn.(*tls.Conn).ConnectionState().CurveID, nil
 }
 
 func TestRemote_tlsKeyExchange_default(t *testing.T) {
@@ -172,7 +173,10 @@ func TestRemote_tlsKeyExchange_experimentalClients(t *testing.T) {
 		name  string
 		setup func(t *testing.T)
 	}{
-		{"containers configuration", func(t *testing.T) { useContainersConfig(t, "") }},
+		{"containers configuration", func(t *testing.T) {
+			t.Helper()
+			useContainersConfig(t, "")
+		}},
 		{"client builder", useClientBuilder},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
