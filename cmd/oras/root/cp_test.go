@@ -2560,3 +2560,90 @@ func Test_copyReferrers_dropsOwnChildren(t *testing.T) {
 		"arm/v7": index.Manifests[2],
 	})
 }
+
+func Test_copyReferrers_defaultOptions(t *testing.T) {
+	ctx := context.Background()
+	src, root, index := newMultiPlatformSource(t)
+	referrer := pushReferrer(t, src, index.Manifests[0], "application/vnd.test.signature")
+
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, oras.ExtendedCopyGraphOptions{}); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"referrer": referrer})
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{"index": root, "amd64": index.Manifests[0]})
+}
+
+func Test_copyReferrers_errors(t *testing.T) {
+	ctx := context.Background()
+	src, root, index := newMultiPlatformSource(t)
+	pushReferrer(t, src, index.Manifests[0], "application/vnd.test.signature")
+	// An OCI layout stores blobs by digest, so a blob that is not JSON can be
+	// fetched as an index. The store rejects pushing it as one.
+	invalidSrc, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidIndex := []byte("not json")
+	invalidIndexDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, invalidIndex)
+	if err := invalidSrc.Push(ctx, invalidIndexDesc, bytes.NewReader(invalidIndex)); err != nil {
+		t.Fatal(err)
+	}
+	invalidIndexDesc.MediaType = ocispec.MediaTypeImageIndex
+	errFind := errors.New("find failed")
+	var syntaxErr *json.SyntaxError
+
+	tests := []struct {
+		name    string
+		src     oras.ReadOnlyGraphTarget
+		root    ocispec.Descriptor
+		opts    oras.ExtendedCopyGraphOptions
+		wantErr func(error) bool
+	}{
+		{
+			name:    "index not found",
+			src:     src,
+			root:    content.NewDescriptorFromBytes(ocispec.MediaTypeImageIndex, []byte("absent")),
+			opts:    oras.DefaultExtendedCopyGraphOptions,
+			wantErr: func(err error) bool { return errors.Is(err, errdef.ErrNotFound) },
+		},
+		{
+			name:    "invalid index",
+			src:     invalidSrc,
+			root:    invalidIndexDesc,
+			opts:    oras.DefaultExtendedCopyGraphOptions,
+			wantErr: func(err error) bool { return errors.As(err, &syntaxErr) },
+		},
+		{
+			name: "referrers lookup fails",
+			src:  src,
+			root: root,
+			opts: oras.ExtendedCopyGraphOptions{
+				FindPredecessors: func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+					return nil, errFind
+				},
+			},
+			wantErr: func(err error) bool { return errors.Is(err, errFind) },
+		},
+		{
+			name: "successors lookup fails",
+			src:  src,
+			root: root,
+			opts: oras.ExtendedCopyGraphOptions{
+				CopyGraphOptions: oras.CopyGraphOptions{
+					FindSuccessors: func(context.Context, content.Fetcher, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+						return nil, errFind
+					},
+				},
+			},
+			wantErr: func(err error) bool { return errors.Is(err, errFind) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := copyReferrers(ctx, tt.src, memory.New(), tt.root, tt.opts); !tt.wantErr(err) {
+				t.Errorf("copyReferrers() error = %v, want the %s error", err, tt.name)
+			}
+		})
+	}
+}

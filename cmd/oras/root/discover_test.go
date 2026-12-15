@@ -226,3 +226,42 @@ func Test_findAbsentSubject(t *testing.T) {
 		})
 	}
 }
+
+// predecessorsTarget is a memory store that reports fixed predecessors, or
+// fails to find them.
+type predecessorsTarget struct {
+	*memory.Store
+	predecessors []ocispec.Descriptor
+	err          error
+}
+
+func (t *predecessorsTarget) Predecessors(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return t.predecessors, t.err
+}
+
+func Test_findAbsentSubject_lookupFailures(t *testing.T) {
+	ctx := context.Background()
+	dgst := digest.FromString("absent subject")
+	notFound := fmt.Errorf("%s: %w", dgst, errdef.ErrNotFound)
+	for _, tt := range []struct {
+		name string
+		repo *predecessorsTarget
+	}{
+		{
+			name: "predecessors lookup fails",
+			repo: &predecessorsTarget{Store: memory.New(), err: errors.New("lookup failed")},
+		},
+		{
+			name: "predecessor cannot be fetched",
+			repo: &predecessorsTarget{Store: memory.New(), predecessors: []ocispec.Descriptor{
+				content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("absent referrer")),
+			}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, ok := findAbsentSubject(ctx, tt.repo, dgst.String(), oras.DefaultResolveOptions, notFound); ok {
+				t.Error("findAbsentSubject() ok = true, want false")
+			}
+		})
+	}
+}
