@@ -261,3 +261,36 @@ func TestRemote_ModifyError_keyExchangeHandshakeFailure(t *testing.T) {
 		t.Error("ModifyError() modified the error without --tls-key-exchange")
 	}
 }
+
+func TestRemote_Parse_tlsKeyExchangeFlag(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		args   []string
+		want   []tls.CurveID
+	}{
+		{name: "flag with trailing empty entry", args: []string{"--tls-key-exchange=mlkem1024,"}, want: []tls.CurveID{tls.MLKEM1024}},
+		{name: "prefixed flag", prefix: "from-", args: []string{"--from-tls-key-exchange", "secp384r1mlkem1024,mlkem1024"}, want: []tls.CurveID{tls.SecP384r1MLKEM1024, tls.MLKEM1024}},
+		{name: "no flag", args: nil, want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			var remo Remote
+			remo.ApplyFlagsWithPrefix(cmd.Flags(), tt.prefix, "")
+			if err := cmd.Flags().Parse(tt.args); err != nil {
+				t.Fatalf("parsing flags: %v", err)
+			}
+			if err := remo.Parse(cmd); err != nil {
+				t.Fatalf("Remote.Parse() error = %v", err)
+			}
+			config, err := remo.tlsConfig(nil)
+			if err != nil {
+				t.Fatalf("tlsConfig() error = %v", err)
+			}
+			if !slices.Equal(config.CurvePreferences, tt.want) {
+				t.Fatalf("CurvePreferences = %v, want %v", config.CurvePreferences, tt.want)
+			}
+		})
+	}
+}
