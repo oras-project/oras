@@ -16,6 +16,7 @@ limitations under the License.
 package option
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -381,6 +382,33 @@ func TestPacker_decodeJSON_duplicateKeys(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("decodeJSON() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func Test_checkDuplicateJSONKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		data    string
+		wantDup bool
+		wantErr bool
+	}{
+		{"scalar", `"value"`, false, false},
+		{"array without duplicates", `[{"k":"1"},{"k":"2"}]`, false, false},
+		{"duplicate inside an array", `[{"k":"1","k":"2"}]`, true, true},
+		{"empty input", ``, false, true},
+		{"invalid key", `{1:"2"}`, false, true},
+		{"unterminated object", `{"k":"1"`, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkDuplicateJSONKeys(json.NewDecoder(strings.NewReader(tt.data)), "")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkDuplicateJSONKeys() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got := errors.Is(err, errDuplicateJSONKey); got != tt.wantDup {
+				t.Fatalf("checkDuplicateJSONKeys() error = %v, want errDuplicateJSONKey %v", err, tt.wantDup)
 			}
 		})
 	}
