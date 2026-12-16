@@ -89,6 +89,14 @@ func pushCmd() *cobra.Command {
   oras blob push --oci-layout layout-dir hi.txt`,
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the destination to push to and the file to read blob content from"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			// A negative size would otherwise be taken as an unknown size:
+			// ignored for a file, and a streamed upload for stdin.
+			if cmd.Flags().Changed("size") && opts.size < 0 {
+				return &oerrors.Error{
+					Err:            fmt.Errorf("invalid --size %d: the blob size must not be negative", opts.size),
+					Recommendation: "omit --size and the size is computed from the content",
+				}
+			}
 			opts.RawReference = args[0]
 			opts.fileRef = args[1]
 			if opts.fileRef == "-" {

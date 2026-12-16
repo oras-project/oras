@@ -273,3 +273,26 @@ func Test_reportStreamed(t *testing.T) {
 		}
 	}
 }
+
+func Test_pushCmd_negativeSize(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"stdin", []string{"--size=-5", "localhost:5000/hello", "-"}},
+		{"file", []string{"--size=-5", "localhost:5000/hello", "hi.txt"}},
+		{"explicit -1", []string{"--size=-1", "localhost:5000/hello", "-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := pushCmd()
+			cmd.SetArgs(tc.args)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			err := cmd.Execute()
+			var oerr *oerrors.Error
+			if !errors.As(err, &oerr) || !strings.Contains(err.Error(), "invalid --size") {
+				t.Fatalf("Execute() error = %v, want an invalid --size error", err)
+			}
+		})
+	}
+}
