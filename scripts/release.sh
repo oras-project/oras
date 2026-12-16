@@ -484,7 +484,7 @@ do_validate() {
 ###############################################################################
 # Phase 4: Verify & Publish
 ###############################################################################
-do_publish() {
+verify_publish_artifacts() {
     local version="$1"
     validate_version "$version"
     info "Publishing release v${version}"
@@ -532,28 +532,48 @@ do_publish() {
         exit 1
     fi
     success "All ${sig_count} signatures verified"
+}
 
-    # Record the signing key in the release notes
-    local existing_notes
-    if [ "$DRY_RUN" = true ]; then
-        info "[DRY-RUN] Would append signing info to release notes"
-    else
-        existing_notes=$(gh release view "v${version}" --repo "$REPO" --json body --jq '.body')
-        if [[ "$existing_notes" == *"## Verification"* ]]; then
-            info "Release notes already carry a Verification section, leaving them as they are"
-        else
-            info "Adding verification info to release notes..."
-            # Shared with release-github.yml so both add the same text.
-            local note
-            note=$(scripts/release-verify.sh notes "$version")
-            gh release edit "v${version}" --repo "$REPO" --notes "$(printf '%s\n\n%s' "$existing_notes" "$note")"
-            success "Release notes updated with verification info"
-        fi
+publish_draft() {
+    local version=$1 tag="v$1" releases id body note latest make_latest prerelease published
+    releases=$(gh api --paginate "repos/${REPO}/releases" --jq '.[]' | jq -s .)
+    if jq -e --arg tag "$tag" 'any(.[]; (.draft | not) and .tag_name == $tag)' <<<"$releases" > /dev/null; then
+        info "${tag} is already published"
+        exit 0
     fi
-
+    id=$(scripts/release-verify.sh draft-id "$tag" <<<"$releases")
+    # Record the signing key in the release notes
+    body=$(gh api "repos/${REPO}/releases/${id}" --jq '.body // ""')
+    if ! grep -q '^## Verification' <<<"$body"; then
+        info "Adding verification info to release notes..."
+        # Shared with release-github.yml so both add the same text.
+        note=$(scripts/release-verify.sh notes "$version")
+        body+=$'\n\n'"$note"
+    fi
     # Publish release
-    run gh release edit "v${version}" --repo "$REPO" --draft=false
-    success "Release v${version} published!"
+    latest=$(gh api "repos/${REPO}/releases/latest" --jq .tag_name)
+    make_latest=$(scripts/release-verify.sh make-latest "$version" "$latest")
+    prerelease=false
+    if [[ "$version" == *-* ]]; then prerelease=true; fi
+    info "Publishing ${tag} (release ${id}), prerelease=${prerelease}, make_latest=${make_latest} (latest is ${latest})"
+    gh api -X PATCH "repos/${REPO}/releases/${id}" -f tag_name="$tag" \
+        -F draft=false -F prerelease="$prerelease" -f make_latest="$make_latest" -f body="$body" > /dev/null
+    published=$(gh api "repos/${REPO}/releases/tags/${tag}" --jq '"\(.id) \(.draft)"')
+    if [[ "$published" != "${id} false" ]]; then
+        error "${tag} resolves to '${published}', want release ${id} published"
+        exit 1
+    fi
+    success "Release ${tag} published!"
+}
+
+do_publish() {
+    local version="${1:-}"
+    verify_publish_artifacts "$version"
+    if [ "$DRY_RUN" = true ]; then
+        info "[DRY-RUN] Would append signing info to release notes and publish v${version}"
+    else
+        publish_draft "$version"
+    fi
 
     # Trigger snap workflow
     info "Triggering snap workflow..."

@@ -406,6 +406,41 @@ assert_status 0
 assert_contains "$out" "## Verification"
 assert_contains "$out" "gh attestation verify oras_1.4.1_linux_amd64.tar.gz --repo oras-project/oras"
 
+manual=$work/manual
+scripts=${script%/*}
+mkdir -p "$manual/scripts"
+git init -q "$manual"
+cp -p "$scripts"/{version-file,release-verify}.sh "$manual/scripts/"
+sed "s/^RELEASE_SIGNING_KEY=.*/RELEASE_SIGNING_KEY=$key/" \
+  "$scripts/release.sh" >"$manual/scripts/release.sh"
+cp -r "$work/good" "$manual/_dist"
+fixture releases <<<'[{"id":2,"tag_name":"v1.4.1","draft":true}]'
+fixture releases/2 <<<'{"id":2,"body":"Old notes"}'
+fixture releases/latest <<<'{"tag_name":"v1.5.0"}'
+run_publish() {
+  current=$1
+  fixture releases/tags/v1.4.1 <<<"$2"
+  : >"$GH_LOG"
+  status=0
+  out=$(cd "$manual" && bash scripts/release.sh publish 1.4.1 2>&1) || status=$?
+  log=$(<"$GH_LOG")
+  assert_contains "$log" releases/tags/v1.4.1
+}
+run_publish publish-wrong-id '{"id":99,"draft":false}'
+assert_status 1
+[[ $log != *"workflow run"* ]] || fail "unexpected workflow"
+run_publish publish-backport '{"id":2,"draft":false}'
+assert_status 0
+[[ $(grep -c PATCH <<<"$log" || true) -eq 1 ]] || fail "expected 1 PATCH"
+patch=$(awk '/^gh /{p=/PATCH/} p' <<<"$log")
+for field in releases/2 "-f tag_name=v1.4.1" "-F draft=false" \
+  "-F prerelease=false" "-f make_latest=false" "-f body=Old notes" \
+  "## Verification"
+do
+  assert_contains "$patch" "$field"
+done
+assert_contains "$log" "gh workflow run release-snap.yml"
+
 current="usage"
 run assets 1.4.1
 assert_status 2
