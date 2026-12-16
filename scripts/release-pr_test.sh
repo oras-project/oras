@@ -22,16 +22,20 @@ script="$(cd "$(dirname "$0")" && pwd)/release-pr.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY RELEASE_PR_HEAD RELEASE_NOTES_FILE RELEASE_COMMENT_FILE \
-  RELEASE_PR_AUTHORS_FILE GITHUB_REPOSITORY GH_GRAPHQL_RESPONSE
+  RELEASE_PR_AUTHORS_FILE GITHUB_REPOSITORY GH_GRAPHQL_RESPONSE GH_GRAPHQL_EXIT GH_GRAPHQL_STDERR
 # The lookup is optional. Tests that don't set RELEASE_PR_AUTHORS_FILE or
 # GH_GRAPHQL_RESPONSE stay offline even when the developer has an authenticated gh.
 mkdir -p "$work/bin"
 cat >"$work/bin/gh" <<'EOF'
 #!/bin/sh
 # GH_GRAPHQL_RESPONSE is a canned "gh api graphql" body for one test.
+# GH_GRAPHQL_EXIT is its status (default 0). GH_GRAPHQL_STDERR is extra stderr.
 if [ "$1" = "api" ] && [ "$2" = "graphql" ] && [ -n "${GH_GRAPHQL_RESPONSE:-}" ]; then
   cat "$GH_GRAPHQL_RESPONSE"
-  exit 0
+  if [ -n "${GH_GRAPHQL_STDERR:-}" ]; then
+    cat "$GH_GRAPHQL_STDERR" >&2
+  fi
+  exit "${GH_GRAPHQL_EXIT:-0}"
 fi
 echo "gh: offline" >&2
 exit 1
@@ -335,13 +339,13 @@ commit "fix: missing (#24)"
 commit "feat(restore)!: restore to a namespace (#31)"
 cat >"$work/graphql.json" <<'EOF'
 {"data":{"repository":{
-  "pr10":{"author":{"login":"alice"}},
-  "pr11":{"author":{"login":"bob-b"}},
-  "pr12":{"author":{"login":"carol"}},
-  "pr21":{"author":{"login":"oras-project-release-bot[bot]"}},
+  "pr10":{"author":{"login":"alice","__typename":"User"}},
+  "pr11":{"author":{"login":"bob-b","__typename":"User"}},
+  "pr12":{"author":{"login":"carol","__typename":"User"}},
+  "pr21":{"author":{"login":"oras-project-release-bot","__typename":"Bot"}},
   "pr22":{"author":null},
   "pr24":null,
-  "pr31":{"author":{"login":"dave"}}
+  "pr31":{"author":{"login":"dave","__typename":"User"}}
 }}}
 EOF
 GH_GRAPHQL_RESPONSE=$work/graphql.json run --dry-run
@@ -379,6 +383,36 @@ GH_GRAPHQL_RESPONSE=$work/gql-bad.json run --dry-run
 assert_status 0
 assert_contains "$out" "could not read pull request authors"
 assert_contains "$out" "parse error"
+assert_not_contains "$out" "by @"
+
+# gh exits 1 when any alias fails, and still returns the authors it resolved.
+new_repo authors-graphql-partial
+commit "fix: human (#10)"
+commit "fix: not a pull request (#999999)"
+cat >"$work/graphql-partial.json" <<'EOF'
+{"data":{"repository":{
+  "pr10":{"author":{"login":"alice","__typename":"User"}},
+  "pr999999":null
+}},"errors":[{"message":"Could not resolve to a PullRequest with the number of 999999."}]}
+EOF
+printf '%s\n' "gh: Could not resolve to a PullRequest with the number of 999999." >"$work/graphql-partial.err"
+GH_GRAPHQL_RESPONSE=$work/graphql-partial.json GH_GRAPHQL_EXIT=1 \
+  GH_GRAPHQL_STDERR=$work/graphql-partial.err run --dry-run
+assert_status 0
+assert_contains "$out" "- fix: human (#10) by @alice"
+assert_not_contains "$out" "fix: not a pull request (#999999) by @"
+assert_contains "$out" "some pull request authors could not be looked up"
+assert_contains "$out" "Could not resolve to a PullRequest"
+assert_not_contains "$out" "omitting credits"
+
+new_repo authors-graphql-fatal
+commit "fix: one (#190)"
+printf '%s\n' '{"errors":[{"message":"Something went wrong"}]}' >"$work/gql-fatal.json"
+GH_GRAPHQL_RESPONSE=$work/gql-fatal.json GH_GRAPHQL_EXIT=1 run --dry-run
+assert_status 0
+assert_contains "$out" "could not look up pull request authors"
+assert_contains "$out" "omitting credits"
+assert_not_contains "$out" "some pull request authors could not be looked up"
 assert_not_contains "$out" "by @"
 
 new_repo bad-args

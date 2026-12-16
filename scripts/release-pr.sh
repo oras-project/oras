@@ -98,7 +98,8 @@ warn_credits() {
   [[ -z $stderr_file || ! -s $stderr_file ]] || cat "$stderr_file" >&2
 }
 
-# Fills pr_authors. A failed lookup omits credits; it does not fail the release.
+# Fills pr_authors. A failed lookup omits the credits it could not resolve;
+# it does not fail the release.
 load_pr_authors() {
   local numbers
   numbers=$(
@@ -138,21 +139,26 @@ load_pr_authors() {
   query="query { repository(owner: \"${owner}\", name: \"${name}\") {"
   while IFS= read -r n; do
     [[ $n =~ ^[0-9]+$ ]] || continue
-    query+=" pr${n}: pullRequest(number: ${n}) { author { login } }"
+    query+=" pr${n}: pullRequest(number: ${n}) { author { login __typename } }"
   done <<<"$numbers"
   query+=" } }"
 
   err_file=$(mktemp)
   if ! resp=$(gh api graphql -f query="$query" 2>"$err_file"); then
-    warn_credits "could not look up pull request authors" "$err_file"
-    rm -f "$err_file"
-    return 0
+    # A number that is not a pull request fails the call but keeps the others.
+    if ! jq -e '.data.repository | type == "object"' <<<"$resp" >/dev/null 2>&1; then
+      warn_credits "could not look up pull request authors" "$err_file"
+      rm -f "$err_file"
+      return 0
+    fi
+    echo "warning: some pull request authors could not be looked up" >&2
+    cat "$err_file" >&2
   fi
   if ! pr_authors=$(jq -r '
     .data.repository // {}
     | to_entries[]
     | select(.key | startswith("pr"))
-    | "\(.key[2:])\t\(.value | if type == "object" then (.author.login // "") else "" end)"
+    | "\(.key[2:])\t\(.value | if type == "object" then (.author // {} | if .__typename == "Bot" then "" else (.login // "") end) else "" end)"
   ' <<<"$resp" 2>"$err_file"); then
     warn_credits "could not read pull request authors" "$err_file"
     rm -f "$err_file"
