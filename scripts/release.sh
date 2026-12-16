@@ -538,6 +538,10 @@ publish_draft() {
     local version=$1 tag="v$1" releases id body note latest make_latest prerelease published
     releases=$(gh api --paginate "repos/${REPO}/releases" --jq '.[]' | jq -s .)
     if jq -e --arg tag "$tag" 'any(.[]; (.draft | not) and .tag_name == $tag)' <<<"$releases" > /dev/null; then
+        if jq -e --arg tag "$tag" 'any(.[]; .draft and .tag_name == $tag)' <<<"$releases" > /dev/null; then
+            error "${tag} is published, but a draft for it is left; check which release is real"
+            exit 1
+        fi
         info "${tag} is already published"
         return 0
     fi
