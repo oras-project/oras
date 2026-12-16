@@ -20,17 +20,22 @@
 # decided it, and drafts release notes from the commit history. Without
 # --dry-run it also sets that version in internal/version/version.go, which
 # must be checked out at the planned commit. The release-pr workflow opens the
-# PR; this script only reads git, so it needs no token.
+# PR. The version comes from git. Author credits come from the pull request
+# author, looked up with gh when it is authenticated. Without gh, jq, or a
+# token, the notes omit the credits and the run still succeeds.
 #
 # Environment:
-#   RELEASE_PR_HEAD      commit to release (default origin/main, or main if
-#                        there is no remote-tracking ref)
-#   RELEASE_NOTES_FILE   if set, the draft notes (the PR body) are written to it
-#   RELEASE_COMMENT_FILE if set, the version decision (a PR comment) is written to it
-#   GITHUB_OUTPUT        if set, skip, version, sha and reason are written to it
-#   GITHUB_STEP_SUMMARY  if set, the decision and notes are appended to it
+#   RELEASE_PR_HEAD         commit to release (default origin/main, or main if
+#                           there is no remote-tracking ref)
+#   RELEASE_NOTES_FILE      if set, the draft notes (the PR body) are written to it
+#   RELEASE_COMMENT_FILE    if set, the version decision (a PR comment) is written to it
+#   RELEASE_PR_AUTHORS_FILE if set, "<number> <login>" lines replace the gh lookup
+#   GITHUB_REPOSITORY       owner/repo for the lookup (default oras-project/oras)
+#   GITHUB_OUTPUT           if set, skip, version, sha and reason are written to it
+#   GITHUB_STEP_SUMMARY     if set, the decision and notes are appended to it
 #
-# Requires bash and git. The clone needs full history and tags.
+# Requires bash and git. The clone needs full history and tags. Crediting
+# authors also needs gh and jq, unless RELEASE_PR_AUTHORS_FILE is set.
 
 set -euo pipefail
 
@@ -59,6 +64,104 @@ output() {
 summary() {
   if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     printf '%s\n' "$@" >>"$GITHUB_STEP_SUMMARY"
+  fi
+}
+
+# "<number>\t<login>" lines. Empty until load_pr_authors runs.
+pr_authors=""
+
+# Login for PR number, or empty when it was not looked up.
+author_of() {
+  local number=$1 n login
+  while IFS=$'\t' read -r n login; do
+    [[ $n == "$number" ]] || continue
+    printf '%s' "$login"
+    return 0
+  done <<<"$pr_authors"
+  return 0
+}
+
+# " by @login", or nothing for a bot, a deleted account, or a login that is
+# not safe to mention. The GitHub contributors list is built from these mentions.
+mention() {
+  local login=$1
+  [[ -n $login && $login != ghost && $login != *'[bot]' ]] || return 0
+  [[ $login =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || return 0
+  printf ' by @%s' "$login"
+}
+
+# A failed lookup omits credits; it does not fail the release. stderr_file, when
+# given and non-empty, is the gh or jq error that explains the failure.
+warn_credits() {
+  local stderr_file="${2:-}"
+  echo "warning: $1; omitting credits" >&2
+  [[ -z $stderr_file || ! -s $stderr_file ]] || cat "$stderr_file" >&2
+}
+
+# Fills pr_authors. A failed lookup omits credits; it does not fail the release.
+load_pr_authors() {
+  local numbers
+  numbers=$(
+    while IFS=$'\t' read -r _ _ subject; do
+      [[ $subject =~ \(#([0-9]+)\)$ ]] || continue
+      printf '%s\n' "${BASH_REMATCH[1]}"
+    done <<<"$log" | sort -u
+  )
+  [[ -n $numbers ]] || return 0
+
+  if [[ -n ${RELEASE_PR_AUTHORS_FILE:-} ]]; then
+    [[ -f $RELEASE_PR_AUTHORS_FILE ]] || die "RELEASE_PR_AUTHORS_FILE not found: ${RELEASE_PR_AUTHORS_FILE}"
+    local line n login
+    while IFS= read -r line || [[ -n $line ]]; do
+      line=${line%$'\r'}
+      [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+      read -r n login <<<"$line"
+      [[ $n =~ ^[0-9]+$ ]] || die "RELEASE_PR_AUTHORS_FILE: want '<number> <login>', got: ${line}"
+      pr_authors+="${n}"$'\t'"${login}"$'\n'
+    done <"$RELEASE_PR_AUTHORS_FILE"
+    return 0
+  fi
+
+  if ! command -v gh >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    echo "warning: gh and jq are required to credit pull request authors; omitting credits" >&2
+    return 0
+  fi
+
+  local repo_slug owner name query n resp err_file
+  repo_slug=${GITHUB_REPOSITORY:-oras-project/oras}
+  [[ $repo_slug =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || {
+    echo "warning: GITHUB_REPOSITORY '${repo_slug}' is not owner/repo; omitting credits" >&2
+    return 0
+  }
+  owner=${repo_slug%%/*}
+  name=${repo_slug#*/}
+  query="query { repository(owner: \"${owner}\", name: \"${name}\") {"
+  while IFS= read -r n; do
+    [[ $n =~ ^[0-9]+$ ]] || continue
+    query+=" pr${n}: pullRequest(number: ${n}) { author { login } }"
+  done <<<"$numbers"
+  query+=" } }"
+
+  err_file=$(mktemp)
+  if ! resp=$(gh api graphql -f query="$query" 2>"$err_file"); then
+    warn_credits "could not look up pull request authors" "$err_file"
+    rm -f "$err_file"
+    return 0
+  fi
+  if ! pr_authors=$(jq -r '
+    .data.repository // {}
+    | to_entries[]
+    | select(.key | startswith("pr"))
+    | "\(.key[2:])\t\(.value | if type == "object" then (.author.login // "") else "" end)"
+  ' <<<"$resp" 2>"$err_file"); then
+    warn_credits "could not read pull request authors" "$err_file"
+    rm -f "$err_file"
+    pr_authors=""
+    return 0
+  fi
+  rm -f "$err_file"
+  if [[ -z $pr_authors ]]; then
+    warn_credits "pull request author lookup returned nothing"
   fi
 }
 
@@ -144,6 +247,8 @@ fi
 
 # Draft notes grouped by conventional-commit prefix. Commits without "(#N)"
 # have no PR: today these are the security fixes merged from advisory forks.
+# %an groups Dependabot. The @mention is the pull request author's login.
+load_pr_authors
 breaking_notes="" features="" fixes="" security="" others="" deps=""
 while IFS=$'\t' read -r sha author subject; do
   [[ -n $sha ]] || continue
@@ -154,14 +259,17 @@ while IFS=$'\t' read -r sha author subject; do
   title=${BASH_REMATCH[1]} number=${BASH_REMATCH[2]}
   if [[ $author == "dependabot[bot]" ]]; then
     deps+="${number}"$'\n'
-  elif [[ $title =~ $breaking_re ]] || grep -qx "$sha" <<<"$footer_shas"; then
-    breaking_notes+="- ${title} (#${number})"$'\n'
+    continue
+  fi
+  line="- ${title} (#${number})$(mention "$(author_of "$number")")"
+  if [[ $title =~ $breaking_re ]] || grep -qx "$sha" <<<"$footer_shas"; then
+    breaking_notes+="${line}"$'\n'
   elif [[ $title =~ $feat_re ]]; then
-    features+="- ${title} (#${number})"$'\n'
+    features+="${line}"$'\n'
   elif [[ $title =~ $fix_re ]]; then
-    fixes+="- ${title} (#${number})"$'\n'
+    fixes+="${line}"$'\n'
   else
-    others+="- ${title} (#${number})"$'\n'
+    others+="${line}"$'\n'
   fi
 done <<<"$log"
 if [[ -n $deps ]]; then

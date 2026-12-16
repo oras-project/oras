@@ -66,6 +66,9 @@ jobs:
       - name: Plan the release
         id: plan
         if: steps.open.outputs.skip != 'true'
+        env:
+          # Public pull-request reads, so the draft notes can credit authors.
+          GH_TOKEN: ${{ github.token }}
         run: scripts/release-pr.sh --dry-run
 
   open-pr:
@@ -73,7 +76,12 @@ jobs:
     if: needs.plan.outputs.skip == 'false' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-latest
     environment: release
-    permissions: {}
+    # The App token below opens the PR. This token cannot write: contents is
+    # read for the checkout, and pull-requests is read so the notes can
+    # credit authors.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,6 +92,7 @@ jobs:
 
       - name: Set the version and write the notes
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_PR_HEAD: ${{ needs.plan.outputs.sha }}
           RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
           RELEASE_COMMENT_FILE: ${{ runner.temp }}/release-comment.md
