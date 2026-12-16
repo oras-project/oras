@@ -539,7 +539,7 @@ publish_draft() {
     releases=$(gh api --paginate "repos/${REPO}/releases" --jq '.[]' | jq -s .)
     if jq -e --arg tag "$tag" 'any(.[]; (.draft | not) and .tag_name == $tag)' <<<"$releases" > /dev/null; then
         info "${tag} is already published"
-        exit 0
+        return 0
     fi
     id=$(scripts/release-verify.sh draft-id "$tag" <<<"$releases")
     # Record the signing key in the release notes

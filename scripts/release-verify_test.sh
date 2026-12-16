@@ -441,6 +441,18 @@ do
 done
 assert_contains "$log" "gh workflow run release-snap.yml"
 
+current="publish-rerun"
+cp -r "$work/good" "$manual/_dist"
+fixture releases <<<'[{"id":2,"tag_name":"v1.4.1","draft":false}]'
+: >"$GH_LOG"
+status=0
+out=$(cd "$manual" && bash scripts/release.sh publish 1.4.1 2>&1) || status=$?
+log=$(<"$GH_LOG")
+assert_status 0
+[[ $log != *PATCH* ]] || fail "unexpected PATCH"
+[[ $(grep -Fc "gh workflow run release-snap.yml" <<<"$log" || true) -eq 1 ]] || fail "expected 1 workflow run"
+[[ ! -e "$manual/_dist" ]] || fail "_dist not cleaned"
+
 current="usage"
 run assets 1.4.1
 assert_status 2
