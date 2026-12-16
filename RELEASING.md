@@ -27,7 +27,7 @@ On the 15th of each month at 14:00 UTC, two weeks after oras-go releases on the 
 - Sets the version in `internal/version/version.go` and opens `release: ORAS CLI vX.Y.Z` from `chore/release-vX.Y.Z` with the `release` label, as the `oras-project-release-bot` GitHub App. The commit is signed and signed off.
 - Writes draft release notes into the pull request description, grouped by commit type. Each pull request entry ends with `by @login` for that pull request's author when `gh` can look the login up. Bots, including Dependabot, are not mentioned; Dependabot updates stay as one Dependencies entry. Commits without a pull request, such as security fixes merged from an advisory fork, are listed as TODOs to replace with advisory links. A comment on the pull request lists the commits that decided the version.
 
-Before approving, check the version, since a pushed tag cannot be deleted. Then edit the notes into their final form: fill in Highlights, and move entries under Experimental, Behavior changes or Release and packaging where they fit. The bot is not a maintainer, so its pull request needs the full number of approvals.
+Before approving, check the version, since a pushed tag cannot be deleted. Then edit the notes into their final form: fill in Highlights, and move entries under Experimental, Behavior changes or Release and packaging where they fit. Just before merging, compare the previous release tag with `main` again and add anything new: the draft is written when the pull request opens, so pull requests merged later are missing from it. The bot is not a maintainer, so its pull request needs the full number of approvals.
 
 To preview a run, start the workflow by hand with `dry_run` checked (the default), or run `scripts/release-pr.sh --dry-run` in a clone with full history and tags. `scripts/release-pr_test.sh` tests the script.
 
@@ -45,7 +45,7 @@ Releases for the current series and new minor versions are prepared from `main`.
 
 ### 2. Tag the release
 
-Merging the labelled pull request into `main` tags the release. The [`release-tag`](.github/workflows/release-tag.yml) workflow finds the merged pull request, checks that its title and `internal/version/version.go` agree on the version, that `BuildMetadata` is empty, and, for a stable release, that enough maintainers approved the pull request's head commit, and pushes a `vVERSION` tag signed with the ORAS project release key. The tag is pushed with the `oras-project-release-bot` GitHub App token from the `release` Environment, since only the App can bypass the tag ruleset and a tag pushed with `GITHUB_TOKEN` would not start the release workflows.
+Merging the labelled pull request into `main` tags the release. The [`release-tag`](.github/workflows/release-tag.yml) workflow finds the merged pull request, checks that its title and `internal/version/version.go` agree on the version, that `BuildMetadata` is empty, and, for a stable release, that enough maintainers approved the pull request's head commit, and pushes a `vVERSION` tag signed with the ORAS project release key. The tag is pushed with the `oras-project-release-bot` GitHub App token from the `release` Environment, since, of the workflow tokens, only the App can bypass the tag ruleset, and a tag pushed with `GITHUB_TOKEN` would not start the release workflows. Organization admins and repository maintainers and admins can also bypass the tag ruleset, so run the manual fallback as someone with one of those roles.
 
 A merged pull request cannot be replayed, so if the workflow fails, or the release was merged into a `release-X.Y` branch, tag the merged commit by hand:
 
@@ -142,7 +142,10 @@ scripts/release.sh --dry-run tag VERSION COMMIT_SHA
   - Link the pull request from the release-vote or announcement thread.
   - The release is not finished until this pull request is open.
 - Announce the release in Slack `#oras`.
-- Publish applicable security advisories after the release has shipped.
+- Publish applicable security advisories after the release has shipped. Publish an advisory only after the release is out, because publishing requests the CVE. For the `go` ecosystem, set `package` to `oras.land/oras` (the Go module path that OSV and govulncheck match), use a bounded `vulnerable_version_range` such as `>= X, < VERSION`, and set `patched_versions` to `VERSION`. Security fixes merged from an advisory fork appear as TODOs in the draft notes; replace them with the advisory links. Update an existing advisory with:
+  ```sh
+  gh api -X PATCH repos/oras-project/oras/security-advisories/<GHSA-ID> --input advisory.json
+  ```
 
 ## Verifying release artifacts
 
