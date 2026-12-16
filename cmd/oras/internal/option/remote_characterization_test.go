@@ -740,8 +740,8 @@ func parseBasic(authorization string) (user, password string, ok bool) {
 
 func TestCharacterization_containersConfigUserAgentHeaderPrimaryOnly(t *testing.T) {
 	var primaryLog, mirrorLog requestLog
-	primary := newManifestServer(t, true, "primary-user", &primaryLog)
-	mirror := newManifestServer(t, false, "primary-user", &mirrorLog)
+	primary := newManifestServer(t, true, "", &primaryLog)
+	mirror := newManifestServer(t, false, "", &mirrorLog)
 	primaryHost, mirrorHost := serverHost(t, primary), serverHost(t, mirror)
 	useContainersConfig(t, fmt.Sprintf(`
 [[registry]]
@@ -753,8 +753,6 @@ insecure = true
 `, primaryHost, mirrorHost))
 
 	opts := clientCertificateFlags(t)
-	opts.Username = "primary-user"
-	opts.Secret = "primary-password"
 	opts.headerFlags = []string{"user-agent: custom/1.0"}
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
