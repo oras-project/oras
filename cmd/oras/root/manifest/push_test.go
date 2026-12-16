@@ -297,3 +297,43 @@ func Test_pushManifestCmd_invalidOCILayoutReference(t *testing.T) {
 		}
 	})
 }
+
+func Test_pushManifestCmd_mediaTypeMismatch(t *testing.T) {
+	indexBytes := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`)
+	indexFile := filepath.Join(t.TempDir(), "index.json")
+	if err := os.WriteFile(indexFile, indexBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dstDir := filepath.Join(t.TempDir(), "dst")
+
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--oci-layout", dstDir + ":v1", "--media-type", ocispec.MediaTypeImageManifest, indexFile})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `does not match the media type "application/vnd.oci.image.index.v1+json"`) {
+		t.Fatalf("got error %v, want media type mismatch error", err)
+	}
+	store, err := oci.New(dstDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resolve(t.Context(), "v1"); !errors.Is(err, errdef.ErrNotFound) {
+		t.Fatalf("manifest should not be pushed on media type mismatch, Resolve() error = %v", err)
+	}
+
+	// a matching --media-type is still accepted
+	cmd = pushCmd()
+	cmd.SetArgs([]string{"--oci-layout", dstDir + ":v1", "--media-type", ocispec.MediaTypeImageIndex, indexFile})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error with a matching --media-type: %v", err)
+	}
+	if store, err = oci.New(dstDir); err != nil {
+		t.Fatal(err)
+	}
+	desc, err := store.Resolve(t.Context(), "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desc.MediaType != ocispec.MediaTypeImageIndex {
+		t.Fatalf("pushed media type = %q, want %q", desc.MediaType, ocispec.MediaTypeImageIndex)
+	}
+}

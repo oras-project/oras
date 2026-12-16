@@ -158,6 +158,12 @@ func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 			}
 			return err
 		}
+	} else if contentMediaType, err := manifest.ExtractMediaType(contentBytes); err == nil && contentMediaType != mediaType {
+		// the descriptor must describe the manifest's own media type
+		return &oerrors.Error{
+			Err:            fmt.Errorf(`the media type %q given by the flag "--media-type" does not match the media type %q in %q`, mediaType, contentMediaType, opts.fileRef),
+			Recommendation: `Remove the "--media-type" flag or set it to the media type in the manifest JSON`,
+		}
 	}
 
 	// prepare manifest descriptor
