@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -144,6 +145,12 @@ func (opts *Packer) parseAnnotations(cmd *cobra.Command) error {
 	}
 	if opts.AnnotationFilePath != "" {
 		if err := decodeJSON(opts.AnnotationFilePath, &opts.Annotations); err != nil {
+			// A file that cannot be read, e.g. a mistyped path, is not a
+			// malformed annotation file.
+			var pathErr *fs.PathError
+			if errors.As(err, &pathErr) {
+				return fmt.Errorf("failed to read the annotation file: %w", pathErr)
+			}
 			return &oerrors.Error{
 				Err:            fmt.Errorf(`invalid annotation json file: failed to load annotations from %s`, opts.AnnotationFilePath),
 				Recommendation: `The annotation file must be a JSON object that maps "$manifest", "$config" or a file name to key-value pairs, for example: {"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`,

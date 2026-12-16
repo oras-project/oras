@@ -162,6 +162,40 @@ func TestPacker_parseAnnotations_trailingDataInAnnotationFile(t *testing.T) {
 	}
 }
 
+func TestPacker_parseAnnotations_unreadableAnnotationFile(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name string
+		path string
+		want error
+	}{
+		{"missing file", filepath.Join(dir, "missing.json"), fs.ErrNotExist},
+		{"directory", dir, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := Packer{
+				AnnotationFilePath: tt.path,
+			}
+			err := opts.parseAnnotations(nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			var oerr *oerrors.Error
+			if errors.As(err, &oerr) {
+				t.Fatalf("an unreadable file is reported as a malformed annotation file: %v", err)
+			}
+			var pathErr *fs.PathError
+			if !errors.As(err, &pathErr) {
+				t.Fatalf("error does not report the path: %v", err)
+			}
+			if tt.want != nil && !errors.Is(err, tt.want) {
+				t.Fatalf("error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestPacker_parseAnnotations_annotationFlag(t *testing.T) {
 	// Item do not contains '='
 	invalidFlag0 := []string{
