@@ -53,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          # release-tag.yml tags the commit a "release: vX.Y.Z"
+          # release-tag.yml tags the commit a "release: ORAS CLI vX.Y.Z"
           # PR was squash-merged as. That PR's description is the release notes.
           # A hand-pushed tag without such a PR, or an empty description, keeps
           # GoReleaser's default changelog.
@@ -62,7 +62,7 @@ jobs:
           notes="${RUNNER_TEMP}/release-notes.md"
           gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" | jq -r \
             --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" \
-            --arg title "release: ${TAG}" '
+            --arg title "release: ORAS CLI ${TAG}" '
             [.[] | select(
               .merged_at != null and
               .merge_commit_sha == $sha and

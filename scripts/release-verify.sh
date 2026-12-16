@@ -75,7 +75,7 @@ cmd_approvals() {
   fi
   local pr number required parent maintainers head_sha approvers author count
   pr=$(gh api "repos/${repo}/commits/${sha}/pulls" | jq -c \
-    --arg sha "$sha" --arg repo "$repo" --arg title "release: v${version}" '
+    --arg sha "$sha" --arg repo "$repo" --arg title "release: ORAS CLI v${version}" '
     [.[] | select(
       .merged_at != null and
       .merge_commit_sha == $sha and
@@ -83,7 +83,7 @@ cmd_approvals() {
       .title == $title and
       any(.labels[]; .name == "release")
     )] | first // empty')
-  [[ -n $pr ]] || die "no merged 'release: v${version}' PR for ${sha}; release it by hand with scripts/release.sh"
+  [[ -n $pr ]] || die "no merged 'release: ORAS CLI v${version}' PR for ${sha}; release it by hand with scripts/release.sh"
   number=$(jq -r .number <<<"$pr")
 
   # 2 approvals for a patch, 4 for a minor or major.

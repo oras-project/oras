@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Tags a release when a "release: vX.Y.Z" PR with the
+# Tags a release when a "release: ORAS CLI vX.Y.Z" PR with the
 # "release" label is merged into main. The tag is pushed with the release
 # GitHub App token, since a tag pushed with GITHUB_TOKEN does not start
 # release-github.yml / release-ghcr.yml and cannot bypass the tag ruleset.
@@ -69,7 +69,7 @@ jobs:
           subject=${MESSAGE%%$'\n'*}
           subject=${subject%$'\r'}
           if [[ "$(jq length <<<"$prs")" -eq 0 ]]; then
-            if [[ "$subject" =~ ^release:\ v${semver}\ \(#[0-9]+\)$ ]]; then
+            if [[ "$subject" =~ ^release:\ ORAS\ CLI\ v${semver}\ \(#[0-9]+\)$ ]]; then
               echo "Error: no PR associated with ${SHA} after retries; re-run this workflow."
               exit 1
             fi
@@ -91,8 +91,8 @@ jobs:
 
           number=$(jq -r .number <<<"$pr")
           title=$(jq -r .title <<<"$pr")
-          if [[ ! "$title" =~ ^release:\ v(${semver})$ ]]; then
-            echo "Error: PR #${number} is labelled 'release' but its title is not 'release: vX.Y.Z'"
+          if [[ ! "$title" =~ ^release:\ ORAS\ CLI\ v(${semver})$ ]]; then
+            echo "Error: PR #${number} is labelled 'release' but its title is not 'release: ORAS CLI vX.Y.Z'"
             echo "Title was: $title"
             exit 1
           fi
