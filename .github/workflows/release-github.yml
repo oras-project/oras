@@ -176,8 +176,11 @@ jobs:
   publish:
     needs: validate
     runs-on: ubuntu-latest
-    # Required reviewers give the final go. The Environment holds no secrets.
-    environment: publish
+    # A stable release was voted on in its release PR, and validate checked
+    # the votes again, so it publishes without waiting. A pre-release has no
+    # vote, so it waits for a maintainer in the publish Environment. Neither
+    # Environment holds secrets.
+    environment: ${{ contains(needs.validate.outputs.version, '-') && 'publish' || 'publish-stable' }}
     permissions:
       contents: write
       actions: write
