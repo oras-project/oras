@@ -49,6 +49,8 @@ import (
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
+
+	"oras.land/oras/internal/version"
 )
 
 // registryClientModes lists the ways the CLI builds a registry client. Every
@@ -734,4 +736,54 @@ func parseBasic(authorization string) (user, password string, ok bool) {
 	}
 	user, password, ok = strings.Cut(string(raw), ":")
 	return user, password, ok
+}
+
+func TestCharacterization_containersConfigUserAgentHeaderPrimaryOnly(t *testing.T) {
+	var primaryLog, mirrorLog requestLog
+	primary := newManifestServer(t, true, "primary-user", &primaryLog)
+	mirror := newManifestServer(t, false, "primary-user", &mirrorLog)
+	primaryHost, mirrorHost := serverHost(t, primary), serverHost(t, mirror)
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+
+[[registry.mirror]]
+location = %q
+insecure = true
+`, primaryHost, mirrorHost))
+
+	opts := clientCertificateFlags(t)
+	opts.Username = "primary-user"
+	opts.Secret = "primary-password"
+	opts.headerFlags = []string{"user-agent: custom/1.0"}
+	if err := opts.parseCustomHeaders(); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := opts.NewRepository(primaryHost+"/repo", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if _, err := repo.Resolve(context.Background(), "tag"); err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+
+	mirrored := mirrorLog.all()
+	if len(mirrored) == 0 {
+		t.Fatal("the mirror was not tried")
+	}
+	wantDefault := "oras/" + version.GetVersion()
+	for _, r := range mirrored {
+		if got := r.header.Values("User-Agent"); len(got) != 1 || got[0] != wantDefault {
+			t.Errorf("mirror User-Agent = %q, want only %q", got, wantDefault)
+		}
+	}
+	primaryRequests := primaryLog.all()
+	if len(primaryRequests) == 0 {
+		t.Fatal("the primary registry was not reached after the mirror missed")
+	}
+	for _, r := range primaryRequests {
+		if got := r.header.Values("User-Agent"); len(got) != 1 || got[0] != "custom/1.0" {
+			t.Errorf("primary User-Agent = %q, want only %q", got, "custom/1.0")
+		}
+	}
 }
