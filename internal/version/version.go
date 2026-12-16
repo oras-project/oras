@@ -17,7 +17,7 @@ package version
 
 var (
 	// Version is the current version of the oras.
-	Version = "1.4.0"
+	Version = "1.5.0"
 	// BuildMetadata is the extra build time data
 	BuildMetadata = ""
 	// GitCommit is the git sha1
