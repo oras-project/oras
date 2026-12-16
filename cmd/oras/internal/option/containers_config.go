@@ -207,9 +207,9 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 //
 // CacheFactory returns this invocation's auth cache. CredentialStore is the
 // oras store, followed by fallbackStore when that is set. WarningLogger logs
-// registry warnings. UserAgent is oras/<version>. With --debug, Logger and
-// SensitiveHeaders carry this client's --header names, so the source and
-// destination of oras cp keep their own names.
+// registry warnings. UserAgent is oras/<version>, unless --header sets one.
+// With --debug, Logger and SensitiveHeaders carry this client's --header
+// names, so the source and destination of oras cp keep their own names.
 //
 // A non-empty CLI credential is written onto props and applies only to this
 // registry. fallbackStore is containers auth.json. The ClientBuilderEnv path
@@ -222,7 +222,11 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 	}
 
 	builder := remote.NewClientBuilder()
-	builder.UserAgent = "oras/" + version.GetVersion()
+	if !remo.hasCustomUserAgent() {
+		// buildHeader adds --header values after UserAgent, so setting both
+		// would send two User-Agent values.
+		builder.UserAgent = "oras/" + version.GetVersion()
+	}
 	builder.WarningLogger = logutil.NewSlogLogger(logger)
 	if common.Debug {
 		builder.Logger = debugSlogLogger(logger)
