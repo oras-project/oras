@@ -39,6 +39,7 @@ ORAS already works with referrers in other commands:
 
 - `oras discover` lists them and filters them with `--artifact-type`.
 - `oras cp --include-referrers` copies an artifact together with its referrers, recursively.
+- `oras cp --referrers-only` copies the referrers without the artifact, and filters them with `--artifact-type`.
 - `oras pull --include-subject` follows the link in the other direction, from an artifact to its subject.
 
 ## Scenarios
@@ -50,7 +51,7 @@ ORAS already works with referrers in other commands:
 ## Existing Solutions or Expectations
 
 - **`oras discover` plus `oras pull <digest>`**: works, but takes one command per referrer and leaves layout and collisions to the user.
-- **`oras cp --include-referrers --to-oci-layout`**: copies the subject and its referrers into an OCI image layout. It always copies the subject (including all image layers), and the result is content-addressed blobs, not named files. It is the right tool when the consumer reads OCI layouts, for example `notation verify --oci-layout`, and remains so after this proposal.
+- **`oras cp --to-oci-layout` with `--include-referrers` or `--referrers-only`**: copies the referrers, with or without the subject, into an OCI image layout. The result is content-addressed blobs, not named files, so a user still has to read the manifests to find an SBOM. It is the right tool when the consumer reads OCI layouts, for example `notation verify --oci-layout`, and remains so after this proposal.
 
 ## Proposal
 
@@ -74,9 +75,13 @@ New flags:
 
 | Flag | Description |
 |---|---|
-| `--include-referrers` | Pull the artifact's files and the files of its referrers. Same name and meaning as in `oras cp`. |
-| `--referrers-only` | Pull the files of the referrers only. The artifact's manifest is resolved, but its layers are not downloaded. Implies `--include-referrers`. |
-| `--artifact-type <type>` | Pull only referrers of this artifact type. Requires `--include-referrers` or `--referrers-only`. Same meaning as in `oras discover`. |
+| `--include-referrers` | [Preview] Pull the artifact's files and the files of its referrers. Same name and meaning as in `oras cp`. |
+| `--referrers-only` | [Preview] Pull the files of the referrers only. The artifact's manifest is resolved, but its layers are not downloaded. Cannot be combined with `--include-referrers`, as in `oras cp`. |
+| `--artifact-type <type>` | [Preview] Pull only referrers of this artifact type. Requires `--include-referrers` or `--referrers-only`. Same meaning as in `oras discover`. |
+
+`oras cp` accepts `--artifact-type` only with `--referrers-only`. `oras pull` also accepts it with `--include-referrers`, so that a user can pull an artifact together with, for example, only its SBOMs in one command.
+
+The new flags are marked `[Preview]` in the first release, as `--include-referrers` and `--referrers-only` are in `oras cp`.
 
 `--platform` resolves the reference to a platform-specific manifest first, then pulls the referrers of that manifest. This is the same rule `oras discover --platform` uses.
 
@@ -92,8 +97,10 @@ out/
     │   └── sbom.json
     ├── sha256-81c2…/               # CycloneDX SBOM, also named sbom.json
     │   └── sbom.json
-    └── sha256-a07e…/               # signature of the SPDX SBOM (a referrer of a referrer)
-        └── signature.sig
+    ├── sha256-a07e…/               # signature of the SPDX SBOM (a referrer of a referrer)
+    │   └── signature.sig
+    └── sha256-c5d4…/               # signature whose layer has no title
+        └── sha256-e19b…
 ```
 
 Rules:
@@ -101,7 +108,8 @@ Rules:
 - **Directory name.** The digest is written as `<algorithm>-<encoded>`, for example `sha256-3f9a…`. This is the same digest-to-name conversion as the [referrers tag schema](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#unavailable-referrers-api), without the 64-character truncation, which only exists because of the tag length limit. A `:` is not used because it is not allowed in Windows file names.
 - **Referrers of referrers.** Referrers are pulled recursively, as `oras cp --include-referrers` copies them. They are placed flat under `referrers/`, not nested under their subject, so paths stay short on Windows. The parent of each referrer is reported in the formatted output.
 - **`--artifact-type`.** The filter applies to every level. A referrer of a filtered-out referrer is not pulled.
-- **Files inside a referrer** follow the existing `oras pull` rules: layers are named by `org.opencontainers.image.title`, unnamed layers are skipped, and directories pushed with `oras push` are unpacked.
+- **Named layers of a referrer** follow the existing `oras pull` rules: they are named by `org.opencontainers.image.title`, and directories pushed with `oras push` are unpacked.
+- **Unnamed layers of a referrer** are written as `<algorithm>-<encoded>`, the layer's own digest in the same form as the directory name. Signatures and attestations are often pushed without a title, so skipping these layers, as `oras pull` does for the subject, could leave nothing on disk. The empty descriptor (`application/vnd.oci.empty.v1+json`) and unnamed configs are still skipped. Unnamed layers of the subject are skipped as today.
 - **Index referrers.** A referrer that is an image index is pulled into its own directory. The manifests it lists are pulled into the same directory, as `oras pull` does today for an index.
 
 ### Why the Digest
@@ -173,10 +181,9 @@ Anyone who can push to a repository can attach referrers to any manifest in it. 
 - `--include-subject` and `--include-referrers` can be combined. The subject of the pulled artifact is pulled as today, and referrers are pulled for the artifact named in the reference only.
 - `--keep-old-files` applies to every file written, including referrer files.
 
-### Open Questions
+### Future Work
 
-1. Should the flags be marked `[Preview]` in the first release, as `oras cp --include-referrers` is?
-2. Should there be a `--depth` option to stop after direct referrers, or is the `--artifact-type` filter enough?
+- A `--depth` option to stop after direct referrers, as in `oras discover`. It can be added later without changing the layout, if the `--artifact-type` filter turns out not to be enough.
 
 ## Implementation
 
@@ -185,4 +192,4 @@ If this proposal is accepted, the implementation will be tracked in new issues, 
 1. `--include-referrers` and `--referrers-only` with the digest directory layout and the security rules above.
 2. `--artifact-type` filtering.
 3. The `referrers` field in the JSON, go-template and text output, plus documentation.
-4. E2E tests: two referrers with the same file name, `--platform`, `--artifact-type`, `--referrers-only`, path traversal from a referrer, and a registry without the Referrers API.
+4. E2E tests: two referrers with the same file name, a referrer with an unnamed layer, `--platform`, `--artifact-type`, `--referrers-only`, path traversal from a referrer, and a registry without the Referrers API.
