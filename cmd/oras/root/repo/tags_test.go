@@ -638,6 +638,28 @@ func Test_doShowTags_plainListingSkipsResolve(t *testing.T) {
 	}
 }
 
+func Test_doShowTags_plainListingExcludesDigestTags(t *testing.T) {
+	digestTag := "sha256-" + strings.Repeat("a", 64)
+	finder := &fakeTagFinder{
+		pages: [][]string{{"v1", digestTag}, {"v2"}},
+		resolve: func(_ context.Context, ref string) (ocispec.Descriptor, error) {
+			t.Errorf("unexpected Resolve(%q) during plain listing", ref)
+			return ocispec.Descriptor{}, nil
+		},
+	}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{
+		Concurrency:      option.Concurrency{Concurrency: 1},
+		excludeDigestTag: true,
+	}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"v1", "v2"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+}
+
 func Test_doShowTags_canceledContextBeforeResolve(t *testing.T) {
 	matchDigest := digest.FromString("match")
 	ctx, cancel := context.WithCancel(t.Context())
