@@ -47,6 +47,7 @@ var _ = Describe("ORAS beginners:", func() {
 	When("running cp command", func() {
 		It("should show help doc with feature flags", func() {
 			out := ORAS("cp", "--help").MatchKeyWords("Copy", ExampleDesc).Exec().Out
+			Expect(out).Should(gbytes.Say("--artifact-type string\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
 			Expect(out).Should(gbytes.Say("--from-distribution-spec string\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
 			Expect(out).Should(gbytes.Say("--from-oci-layout-path string\\s+%s", regexp.QuoteMeta(feature.Experimental.Mark)))
 			Expect(out).Should(gbytes.Say("--include-referrers(\\[=true\\|false\\])?\\s+%s", regexp.QuoteMeta(feature.Preview.Mark)))
@@ -267,6 +268,19 @@ var _ = Describe("1.1 registry users:", func() {
 			ORAS("discover", "--format", "tree", RegistryRef(ZOTHost, dstRepo, foobar.Digest)).
 				WithDescription("discover referrers via the absent subject").
 				MatchKeyWords(foobar.SBOMImageReferrer.Digest.String(), foobar.SignatureImageReferrer.Digest.String()).Exec()
+		})
+
+		It("should copy only the referrers of an artifact type to a new repository", func() {
+			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+			dstRepo := cpTestRepo("referrers-only-artifact-type")
+			ORAS("cp", "--referrers-only", "--artifact-type", foobar.SBOMImageReferrer.ArtifactType, src, RegistryRef(ZOTHost, dstRepo, "")).
+				MatchKeyWords("Digest: " + foobar.Digest).Exec()
+			// validate
+			CompareRef(RegistryRef(ZOTHost, ArtifactRepo, foobar.SBOMImageReferrer.Digest.String()), RegistryRef(ZOTHost, dstRepo, foobar.SBOMImageReferrer.Digest.String()))
+			ORAS("manifest", "fetch", RegistryRef(ZOTHost, dstRepo, foobar.SignatureImageReferrer.Digest.String())).
+				WithDescription("check that the referrer of another artifact type is not copied").ExpectFailure().Exec()
+			ORAS("manifest", "fetch", RegistryRef(ZOTHost, dstRepo, foobar.Digest)).
+				WithDescription("check that the image is not copied").ExpectFailure().Exec()
 		})
 
 		It("should copy a multi-arch image and its referrers to a new repository via tag", func() {
@@ -726,6 +740,24 @@ var _ = Describe("OCI layout users:", func() {
 			ORAS("discover", "--format", "tree", LayoutRef(toDir, foobar.Digest), Flags.Layout).
 				WithDescription("discover referrers via the absent subject").
 				MatchKeyWords(foobar.SBOMImageReferrer.Digest.String(), foobar.SignatureImageReferrer.Digest.String()).Exec()
+		})
+
+		It("should copy only the referrers of an artifact type from a fallback registry to an OCI image layout", func() {
+			toDir := GinkgoT().TempDir()
+			src := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
+			// test
+			ORAS("cp", "--referrers-only", "--artifact-type", foobar.SBOMImageReferrer.ArtifactType, src, toDir, Flags.ToLayout).
+				MatchKeyWords("Digest: " + foobar.Digest).Exec()
+			// validate
+			srcManifest := ORAS("manifest", "fetch", RegistryRef(FallbackHost, ArtifactRepo, foobar.SBOMImageReferrer.Digest.String())).
+				WithDescription("fetch from source to validate").Exec().Out.Contents()
+			dstManifest := ORAS("manifest", "fetch", LayoutRef(toDir, foobar.SBOMImageReferrer.Digest.String()), Flags.Layout).
+				WithDescription("fetch from destination to validate").Exec().Out.Contents()
+			Expect(srcManifest).To(Equal(dstManifest))
+			ORAS("manifest", "fetch", LayoutRef(toDir, foobar.SignatureImageReferrer.Digest.String()), Flags.Layout).
+				WithDescription("check that the referrer of another artifact type is not copied").ExpectFailure().Exec()
+			ORAS("manifest", "fetch", LayoutRef(toDir, foobar.Digest), Flags.Layout).
+				WithDescription("check that the image is not copied").ExpectFailure().Exec()
 		})
 
 		It("should copy a image and its referrers from a registry to an OCI image layout via digest", func() {

@@ -59,6 +59,7 @@ type copyOptions struct {
 
 	recursive     bool
 	referrersOnly bool
+	artifactType  string
 	force         bool
 	extraRefs     []string
 	// Deprecated: verbose is deprecated and will be removed in the future.
@@ -93,6 +94,9 @@ func copyCmd() *cobra.Command {
 
   # Copy only the referrers of an artifact, without the artifact itself
   oras cp --referrers-only localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy
+
+  # Copy only the referrers of a certain artifact type, without the artifact itself
+  oras cp --referrers-only --artifact-type application/vnd.cncf.notary.signature localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy
 
   # Copy certain platform of an artifact
   oras cp --platform linux/arm/v5 localhost:5000/net-monitor:v1 localhost:6000/net-monitor-copy:v1
@@ -136,6 +140,9 @@ func copyCmd() *cobra.Command {
 					Recommendation: "use a single --platform value to copy the referrers of a specific platform",
 				}
 			}
+			if opts.artifactType != "" && !opts.referrersOnly {
+				return errors.New("--artifact-type must be used in conjunction with --referrers-only")
+			}
 			opts.DisableTTY(opts.Debug, false)
 			return nil
 		},
@@ -148,6 +155,7 @@ func copyCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&opts.recursive, "recursive", "r", false, "copy the artifact and its referrer artifacts")
 	_ = cmd.Flags().MarkDeprecated("recursive", "use --include-referrers instead")
 	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "[Preview] copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
+	cmd.Flags().StringVar(&opts.artifactType, "artifact-type", "", "[Preview] copy only referrers of this artifact type; requires --referrers-only")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
@@ -382,7 +390,7 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 	extendedCopyGraphOptions := oras.DefaultExtendedCopyGraphOptions
 	extendedCopyGraphOptions.Concurrency = opts.Concurrency.Concurrency
 	extendedCopyGraphOptions.FindPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-		return registry.Referrers(ctx, src, desc, "")
+		return registry.Referrers(ctx, src, desc, opts.artifactType)
 	}
 
 	if mountRepo, canMount := getMountPoint(src, dst, opts); canMount {

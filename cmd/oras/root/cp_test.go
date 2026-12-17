@@ -2720,3 +2720,60 @@ func Test_copyReferrers_errors(t *testing.T) {
 		})
 	}
 }
+
+func Test_copyCmd_referrersOnlyArtifactType(t *testing.T) {
+	const (
+		sbomType      = "application/vnd.test.sbom"
+		signatureType = "application/vnd.test.signature"
+	)
+	src, root, _ := newMultiPlatformSource(t)
+	sbom := pushReferrer(t, src, root, sbomType)
+	signature := pushReferrer(t, src, root, signatureType)
+	sbomSignature := pushReferrer(t, src, sbom, signatureType)
+	sourcePath := copyToLayout(t, src)
+
+	for _, tt := range []struct {
+		name         string
+		artifactType string
+		wantCopied   map[string]ocispec.Descriptor
+		wantSkipped  map[string]ocispec.Descriptor
+	}{
+		{
+			name:         "signatures",
+			artifactType: signatureType,
+			wantCopied:   map[string]ocispec.Descriptor{"signature": signature},
+			// The signature of the SBOM is filtered in, but not reached
+			// because the SBOM is filtered out.
+			wantSkipped: map[string]ocispec.Descriptor{"index": root, "sbom": sbom, "signature of the sbom": sbomSignature},
+		},
+		{
+			name:         "sboms",
+			artifactType: sbomType,
+			wantCopied:   map[string]ocispec.Descriptor{"sbom": sbom},
+			wantSkipped:  map[string]ocispec.Descriptor{"index": root, "signature": signature, "signature of the sbom": sbomSignature},
+		},
+		{
+			name:         "no match",
+			artifactType: "application/vnd.test.unknown",
+			wantSkipped:  map[string]ocispec.Descriptor{"index": root, "sbom": sbom, "signature": signature, "signature of the sbom": sbomSignature},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			destination, _ := runReferrersOnlyCopy(t, sourcePath, "", "--artifact-type", tt.artifactType)
+			assertExists(t, destination, true, tt.wantCopied)
+			assertExists(t, destination, false, tt.wantSkipped)
+		})
+	}
+}
+
+func Test_copyCmd_artifactTypeRequiresReferrersOnly(t *testing.T) {
+	cmd := copyCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--artifact-type", "application/vnd.test.signature", "localhost:5000/from:v1", "localhost:5000/to"})
+	wantErr := "--artifact-type must be used in conjunction with --referrers-only"
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("copy command error = %v, want %q", err, wantErr)
+	}
+}
