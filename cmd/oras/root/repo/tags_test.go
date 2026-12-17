@@ -223,6 +223,48 @@ func Test_showTags_ociLayoutPathWithMissingDigest(t *testing.T) {
 	}
 }
 
+func Test_showTags_excludeDigestTagsWithFullReferences(t *testing.T) {
+	ctx := context.Background()
+	root, dgst := newScopedTagsTestLayout(t)
+	store, err := oci.New(root)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	desc, err := store.Resolve(ctx, dgst)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// oras backup --include-referrers stores referrers tags this way.
+	if err := store.Tag(ctx, desc, "example.com/repo:sha256-"+desc.Digest.Encoded()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out, err := runShowTags(t, "--oci-layout", root, "--exclude-digest-tags")
+	if err != nil {
+		t.Fatalf("repo tags error = %v", err)
+	}
+	if want := "example.com/repo:v1\nexample.com/repo:v2\nother.com/other:v9\n"; out != want {
+		t.Errorf("repo tags output = %q, want %q", out, want)
+	}
+}
+
+func Test_isDigestTag(t *testing.T) {
+	digestTag := "sha256-" + strings.Repeat("a", 64)
+	tests := []struct {
+		tag  string
+		want bool
+	}{
+		{digestTag, true},
+		{"localhost:5000/hello:" + digestTag, true},
+		{"localhost:5000/hello:v1", false},
+		{"localhost:5000/" + digestTag + ":v1", false},
+	}
+	for _, tt := range tests {
+		if got := isDigestTag(tt.tag); got != tt.want {
+			t.Errorf("isDigestTag(%q) = %v, want %v", tt.tag, got, tt.want)
+		}
+	}
+}
+
 type fakeTagFinder struct {
 	option.ReadOnlyGraphTagFinderTarget
 	pages   [][]string
@@ -593,6 +635,28 @@ func Test_doShowTags_plainListingSkipsResolve(t *testing.T) {
 	}
 	if !handler.rendered {
 		t.Fatal("expected Render to be called")
+	}
+}
+
+func Test_doShowTags_plainListingExcludesDigestTags(t *testing.T) {
+	digestTag := "sha256-" + strings.Repeat("a", 64)
+	finder := &fakeTagFinder{
+		pages: [][]string{{"v1", digestTag}, {"v2"}},
+		resolve: func(_ context.Context, ref string) (ocispec.Descriptor, error) {
+			t.Errorf("unexpected Resolve(%q) during plain listing", ref)
+			return ocispec.Descriptor{}, nil
+		},
+	}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{
+		Concurrency:      option.Concurrency{Concurrency: 1},
+		excludeDigestTag: true,
+	}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"v1", "v2"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
 	}
 }
 
