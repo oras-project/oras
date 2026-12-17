@@ -142,10 +142,13 @@ scripts/release.sh --dry-run tag VERSION COMMIT_SHA
   - Link the pull request from the release-vote or announcement thread.
   - The release is not finished until this pull request is open.
 - Announce the release in Slack `#oras`.
-- Publish applicable security advisories after the release has shipped. Publish an advisory only after the release is out, because publishing discloses the vulnerability. Publishing does not request a CVE; request one separately with **Request CVE** on the advisory. For the `go` ecosystem, set `package` to `oras.land/oras` (the Go module path that OSV and govulncheck match), use a bounded `vulnerable_version_range` such as `>= X, < VERSION`, and set `patched_versions` to `VERSION`. Update an existing advisory with:
-  ```sh
-  gh api -X PATCH repos/oras-project/oras/security-advisories/<GHSA-ID> --input advisory.json
-  ```
+- Publish applicable security advisories only after the release has shipped, because publishing discloses the vulnerability.
+  - For the `go` ecosystem, set `package` to `oras.land/oras` (the Go module path that OSV and govulncheck match), use a bounded `vulnerable_version_range` such as `>= X, < VERSION`, and set `patched_versions` to `VERSION`.
+  - Publishing does not request a CVE; request one separately with **Request CVE** on the advisory.
+  - Update an existing advisory with:
+    ```sh
+    gh api -X PATCH repos/oras-project/oras/security-advisories/<GHSA-ID> --input advisory.json
+    ```
 
 ## Verifying release artifacts
 
