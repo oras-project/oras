@@ -258,6 +258,11 @@ func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget,
 }
 
 func isDigestTag(tag string) bool {
+	// Tags in an OCI layout can be full references, such as
+	// localhost:5000/hello:sha256-aaaa... written by oras backup.
+	if ref, err := properties.NewReference(tag); err == nil && ref.Tag != "" {
+		tag = ref.Tag
+	}
 	dgst := strings.Replace(tag, "-", ":", 1)
 	_, err := digest.Parse(dgst)
 	return err == nil
