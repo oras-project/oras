@@ -207,9 +207,10 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 //
 // CacheFactory returns this invocation's auth cache. CredentialStore is the
 // oras store, followed by fallbackStore when that is set. WarningLogger logs
-// registry warnings. UserAgent is oras/<version>. With --debug, Logger and
-// SensitiveHeaders carry this client's --header names, so the source and
-// destination of oras cp keep their own names.
+// registry warnings. UserAgent is oras/<version>. A --header User-Agent
+// replaces it for the primary registry only; mirrors keep it. With --debug,
+// Logger and SensitiveHeaders carry this client's --header names, so the
+// source and destination of oras cp keep their own names.
 //
 // A non-empty CLI credential is written onto props and applies only to this
 // registry. fallbackStore is containers auth.json. The ClientBuilderEnv path
@@ -223,6 +224,16 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 
 	builder := remote.NewClientBuilder()
 	builder.UserAgent = "oras/" + version.GetVersion()
+	if values := props.Transport.Header[userAgentHeader]; len(values) != 0 {
+		// Mirrors share this builder but do not get --header values, so they
+		// keep the default. HeaderFlags replaces it for the primary registry,
+		// while Header would add a second User-Agent value.
+		delete(props.Transport.Header, userAgentHeader)
+		if props.Transport.HeaderFlags == nil { //nolint:staticcheck // SA1019: Header cannot replace UserAgent
+			props.Transport.HeaderFlags = map[string]string{} //nolint:staticcheck // SA1019: see above
+		}
+		props.Transport.HeaderFlags[userAgentHeader] = values[0] //nolint:staticcheck // SA1019: see above
+	}
 	builder.WarningLogger = logutil.NewSlogLogger(logger)
 	if common.Debug {
 		builder.Logger = debugSlogLogger(logger)

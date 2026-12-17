@@ -2235,3 +2235,42 @@ func TestRemote_authClient_DeferredStoreError(t *testing.T) {
 		}
 	})
 }
+
+func TestRemote_headerSetsUserAgent(t *testing.T) {
+	for _, clientBuilder := range []string{"", "true"} {
+		for _, flag := range []string{"User-Agent: custom/1.0", "user-agent: custom/1.0"} {
+			t.Run(fmt.Sprintf("%s/ClientBuilder=%q", flag, clientBuilder), func(t *testing.T) {
+				t.Setenv(ClientBuilderEnv, clientBuilder)
+				t.Setenv(ContainersConfigEnv, "")
+				received := make(chan []string, 1)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case received <- r.Header.Values("User-Agent"):
+					default:
+					}
+					w.WriteHeader(http.StatusOK)
+				}))
+				defer server.Close()
+				serverURL, err := url.Parse(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				opts := Remote{plainHTTP: plainHTTPEnabled, headerFlags: []string{flag}}
+				if err := opts.parseCustomHeaders(); err != nil {
+					t.Fatal(err)
+				}
+				reg, err := opts.NewRegistry(serverURL.Host, Common{}, logrus.New())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := reg.Ping(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := <-received, "custom/1.0"; len(got) != 1 || got[0] != want {
+					t.Errorf("User-Agent = %q, want only %q", got, want)
+				}
+			})
+		}
+	}
+}

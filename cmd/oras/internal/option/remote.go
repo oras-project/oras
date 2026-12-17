@@ -88,6 +88,9 @@ const (
 	identityTokenFromStdinFlag = "identity-token-stdin"
 )
 
+// userAgentHeader is the canonical name of the User-Agent header.
+const userAgentHeader = "User-Agent"
+
 // Remote options struct contains flags and arguments specifying one registry.
 // Remote implements oerrors.Handler and interface.
 type Remote struct {
@@ -561,7 +564,9 @@ func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug b
 		Cache:  cache,
 		Header: remo.headers.Clone(),
 	}
-	client.SetUserAgent("oras/" + version.GetVersion())
+	if !remo.hasCustomUserAgent() {
+		client.SetUserAgent("oras/" + version.GetVersion())
+	}
 	// oras-go v3 defaults to the OAuth2 password grant for username/password
 	// credentials. Keep the v2 behavior of the distribution-spec token flow,
 	// which is the only flow some registries implement. Set after SetUserAgent
@@ -639,11 +644,23 @@ func (remo *Remote) parseCustomHeaders() error {
 				// Reference: https://www.rfc-editor.org/rfc/rfc2616#section-4.2
 				return fmt.Errorf("invalid header: %q", h)
 			}
+			if strings.EqualFold(name, userAgentHeader) {
+				// The HTTP client looks up User-Agent by its canonical name.
+				// Any other spelling would be sent next to the default one.
+				name = userAgentHeader
+			}
 			headers[name] = append(headers[name], value)
 		}
 		remo.headers = headers
 	}
 	return nil
+}
+
+// hasCustomUserAgent reports whether --header sets the User-Agent, which then
+// replaces the default oras/<version> user agent.
+func (remo *Remote) hasCustomUserAgent() bool {
+	_, ok := remo.headers[userAgentHeader]
+	return ok
 }
 
 // Credential returns a credential based on the remote options.
