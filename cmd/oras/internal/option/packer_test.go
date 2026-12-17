@@ -16,6 +16,7 @@ limitations under the License.
 package option
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -157,6 +158,40 @@ func TestPacker_parseAnnotations_trailingDataInAnnotationFile(t *testing.T) {
 			}
 			if !strings.Contains(oerr.Recommendation, `{"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`) {
 				t.Errorf("recommendation should show the expected format: %q", oerr.Recommendation)
+			}
+		})
+	}
+}
+
+func TestPacker_parseAnnotations_duplicateKeyInAnnotationFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"repeated annotation key", `{"$manifest":{"k":"first","k":"second"}}`, `duplicate key "k" in "$manifest"`},
+		{"repeated target", `{"$manifest":{"a":"1"},"$manifest":{"b":"2"}}`, `duplicate key "$manifest"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testFile := filepath.Join(t.TempDir(), "testAnnotationFile")
+			if err := os.WriteFile(testFile, []byte(tt.content), fs.ModePerm); err != nil {
+				t.Fatalf("Error writing %s: %v", testFile, err)
+			}
+			opts := Packer{
+				AnnotationFilePath: testFile,
+			}
+
+			err := opts.parseAnnotations(nil)
+			var oerr *oerrors.Error
+			if !errors.As(err, &oerr) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !errors.Is(oerr.Err, errDuplicateJSONKey) {
+				t.Errorf("error should wrap errDuplicateJSONKey: %v", oerr.Err)
+			}
+			if !strings.HasPrefix(oerr.Err.Error(), "invalid annotation json file") || !strings.HasSuffix(oerr.Err.Error(), tt.wantErr) {
+				t.Errorf("unexpected error message: %q", oerr.Err.Error())
 			}
 		})
 	}
@@ -314,6 +349,66 @@ func TestPacker_decodeJSON_trailingData(t *testing.T) {
 			err := decodeJSON(path, &annotations)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("decodeJSON() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPacker_decodeJSON_duplicateKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		data    string
+		wantErr bool
+	}{
+		{"no duplicates", testContent, false},
+		{"same key in different objects", `{"$manifest":{"k":"1"},"$config":{"k":"2"}}`, false},
+		{"keys differing in case", `{"$manifest":{"k":"1","K":"2"}}`, false},
+		{"repeated annotation key", `{"$manifest":{"k":"1","k":"2"}}`, true},
+		{"repeated annotation key with the same value", `{"$manifest":{"k":"1","k":"1"}}`, true},
+		{"repeated escaped annotation key", `{"$manifest":{"k":"1","\u006b":"2"}}`, true},
+		{"repeated target", `{"$manifest":{"a":"1"},"$manifest":{"b":"2"}}`, true},
+		{"repeated file target", `{"a.txt":{"a":"1"},"b.txt":{},"a.txt":{"b":"2"}}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var annotations map[string]map[string]string
+			path := givenTestFile(t, tt.data)
+			err := decodeJSON(path, &annotations)
+			if tt.wantErr {
+				if !errors.Is(err, errDuplicateJSONKey) {
+					t.Fatalf("decodeJSON() error = %v, want errDuplicateJSONKey", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decodeJSON() error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+func Test_checkDuplicateJSONKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		data    string
+		wantDup bool
+		wantErr bool
+	}{
+		{"scalar", `"value"`, false, false},
+		{"array without duplicates", `[{"k":"1"},{"k":"2"}]`, false, false},
+		{"duplicate inside an array", `[{"k":"1","k":"2"}]`, true, true},
+		{"empty input", ``, false, true},
+		{"invalid key", `{1:"2"}`, false, true},
+		{"unterminated object", `{"k":"1"`, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkDuplicateJSONKeys(json.NewDecoder(strings.NewReader(tt.data)), "")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkDuplicateJSONKeys() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if got := errors.Is(err, errDuplicateJSONKey); got != tt.wantDup {
+				t.Fatalf("checkDuplicateJSONKeys() error = %v, want errDuplicateJSONKey %v", err, tt.wantDup)
 			}
 		})
 	}
