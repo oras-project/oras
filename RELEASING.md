@@ -94,7 +94,7 @@ Every check fails when it finds nothing to check.
 
 ### 4. Publish the release
 
-The `publish` job runs in the `publish` Environment, so it waits for one maintainer to approve the deployment. The vote on the release pull request is the real gate, and this approval is the final go or no-go. Review the draft release notes before approving. After approval, the job:
+A stable release publishes as soon as `validate` passes: the vote on the release pull request is the gate, and `validate` has checked it again. A pre-release has no vote, so its `publish` job waits for one maintainer to approve the deployment in the `publish` Environment. Review the draft release notes before approving. The job:
 
 - Finds the one draft release for `vVERSION` by ID. It fails if there is none or more than one, for example when a re-run of `build` left a second draft.
 - Checks that the draft's assets are exactly the validated files, by name and SHA-256 digest.
@@ -102,7 +102,7 @@ The `publish` job runs in the `publish` Environment, so it waits for one maintai
 - Publishes the release. A pre-release is marked as a pre-release. A stable release becomes the latest release only if it sorts at or above the current latest release, so a backport to an older series does not.
 - Checks that `vVERSION` resolves to the published release, then starts [`release-snap`](.github/workflows/release-snap.yml) for the tag (with `isStable=false` for pre-releases).
 
-The `publish` Environment has the maintainers as required reviewers, a deployment rule for `v*` tags, and no secrets. Prevent self-review is off.
+Stable releases run in the `publish-stable` Environment, which has a deployment rule for `v*` tags, no required reviewers and no secrets. Pre-releases run in the `publish` Environment, which has the maintainers as required reviewers, a deployment rule for `v*` tags, and no secrets. Prevent self-review is off.
 
 A failed job can be re-run. A re-run of `publish` after the release went out only starts the Snap workflow again.
 
