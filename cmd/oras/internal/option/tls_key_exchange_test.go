@@ -32,12 +32,16 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
-// negotiate runs a TLS handshake from the remote's TLS config against a test
-// server that accepts serverCurves (nil: Go's defaults) and returns the
-// negotiated key exchange.
+// negotiate pings a test registry that accepts serverCurves (nil: Go's
+// defaults) with the client NewRegistry builds from remo, and returns the key
+// exchange the registry negotiated.
 func negotiate(t *testing.T, remo *Remote, serverCurves []tls.CurveID) (tls.CurveID, error) {
 	t.Helper()
-	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	useClientBuilder(t)
+	var negotiated tls.CurveID
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		negotiated = r.TLS.CurveID
+	}))
 	ts.TLS = &tls.Config{CurvePreferences: serverCurves}
 	ts.StartTLS()
 	defer ts.Close()
@@ -45,18 +49,16 @@ func negotiate(t *testing.T, remo *Remote, serverCurves []tls.CurveID) (tls.Curv
 	if err := remo.parseKeyExchanges(); err != nil {
 		t.Fatalf("parseKeyExchanges() error = %v", err)
 	}
-	config, err := remo.tlsConfig(nil)
+	remo.Insecure = true // test server certificate
+	remo.plainHTTP = plainHTTPNotSpecified
+	reg, err := remo.NewRegistry(serverHost(t, ts), Common{}, logrus.New())
 	if err != nil {
-		t.Fatalf("tlsConfig() error = %v", err)
+		t.Fatalf("NewRegistry() error = %v", err)
 	}
-	config.InsecureSkipVerify = true //nolint:gosec // test server certificate
-	dialer := &tls.Dialer{Config: config}
-	conn, err := dialer.DialContext(context.Background(), "tcp", ts.Listener.Addr().String())
-	if err != nil {
+	if err := reg.Ping(context.Background()); err != nil {
 		return 0, err
 	}
-	defer conn.Close()
-	return conn.(*tls.Conn).ConnectionState().CurveID, nil
+	return negotiated, nil
 }
 
 func TestRemote_tlsKeyExchange_default(t *testing.T) {
@@ -113,30 +115,6 @@ func Test_parseTLSKeyExchanges(t *testing.T) {
 	}
 }
 
-func TestRemote_tlsConfig_transportKeyExchanges(t *testing.T) {
-	transport := &properties.Transport{CurvePreferences: []tls.CurveID{tls.MLKEM1024}}
-
-	config, err := (&Remote{}).tlsConfig(transport)
-	if err != nil {
-		t.Fatalf("tlsConfig() error = %v", err)
-	}
-	if !slices.Equal(config.CurvePreferences, []tls.CurveID{tls.MLKEM1024}) {
-		t.Errorf("CurvePreferences = %v, want the registry configuration's [MLKEM1024]", config.CurvePreferences)
-	}
-
-	remo := &Remote{KeyExchanges: []string{"secp384r1mlkem1024"}}
-	if err := remo.parseKeyExchanges(); err != nil {
-		t.Fatalf("parseKeyExchanges() error = %v", err)
-	}
-	config, err = remo.tlsConfig(transport)
-	if err != nil {
-		t.Fatalf("tlsConfig() error = %v", err)
-	}
-	if !slices.Equal(config.CurvePreferences, []tls.CurveID{tls.SecP384r1MLKEM1024}) {
-		t.Errorf("CurvePreferences = %v, want the flag's [SecP384r1MLKEM1024]", config.CurvePreferences)
-	}
-}
-
 // newKeyExchangeServer serves characterizationBlob over TLS and accepts only
 // the given key exchanges.
 func newKeyExchangeServer(t *testing.T, curves []tls.CurveID) *httptest.Server {
@@ -168,7 +146,7 @@ func fetchBlobError(opts *Remote, reference string) error {
 	return rc.Close()
 }
 
-func TestRemote_tlsKeyExchange_experimentalClients(t *testing.T) {
+func TestRemote_tlsKeyExchange_clients(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
 		setup func(t *testing.T)
@@ -288,12 +266,10 @@ func TestRemote_Parse_tlsKeyExchangeFlag(t *testing.T) {
 			if err := remo.Parse(cmd); err != nil {
 				t.Fatalf("Remote.Parse() error = %v", err)
 			}
-			config, err := remo.tlsConfig(nil)
-			if err != nil {
-				t.Fatalf("tlsConfig() error = %v", err)
-			}
-			if !slices.Equal(config.CurvePreferences, tt.want) {
-				t.Fatalf("CurvePreferences = %v, want %v", config.CurvePreferences, tt.want)
+			var transport properties.Transport
+			remo.applyPrimaryTransportFlags(&transport)
+			if !slices.Equal(transport.CurvePreferences, tt.want) {
+				t.Fatalf("CurvePreferences = %v, want %v", transport.CurvePreferences, tt.want)
 			}
 		})
 	}

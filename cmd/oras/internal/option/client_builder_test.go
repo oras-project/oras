@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -40,40 +41,15 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// useClientBuilder enables ClientBuilder for the default registry path and
-// leaves the containers configuration disabled.
+// useClientBuilder selects the default ClientBuilder path by leaving the
+// containers configuration disabled.
 func useClientBuilder(t *testing.T) {
 	t.Helper()
-	t.Setenv(ClientBuilderEnv, "true")
 	t.Setenv(ContainersConfigEnv, "")
-}
-
-func TestClientBuilderEnabled(t *testing.T) {
-	tests := []struct {
-		value string
-		want  bool
-	}{
-		{"", false},
-		{"0", false},
-		{"false", false},
-		{"not-a-bool", false},
-		{"1", true},
-		{"true", true},
-		{"TRUE", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.value, func(t *testing.T) {
-			t.Setenv(ClientBuilderEnv, tt.value)
-			if got := clientBuilderEnabled(); got != tt.want {
-				t.Errorf("clientBuilderEnabled() = %v, want %v", got, tt.want)
-			}
-		})
-	}
 }
 
 func TestRemote_containersConfigWinsOverClientBuilder(t *testing.T) {
 	useContainersConfig(t, rewriteRegistriesConf)
-	t.Setenv(ClientBuilderEnv, "true")
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
 	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
 	if err != nil {
@@ -487,10 +463,9 @@ func assertCrossOriginRedirect(t *testing.T, registryLog, redirectLog *requestLo
 	}
 }
 
-// assertOriginScopedTransport fails when the client was built by
-// authClientWithProperties. That path wraps the transport in
-// registryCredentialTransport. ClientBuilder's scopeToRegistryOrigin uses
-// originScopedTransport, which is unexported, so the type name is the check.
+// assertOriginScopedTransport fails when the client was not built by
+// ClientBuilder. Its scopeToRegistryOrigin uses originScopedTransport, which
+// is unexported, so the type name is the check.
 func assertOriginScopedTransport(t *testing.T, raw any) {
 	t.Helper()
 	client, ok := raw.(*auth.Client)
@@ -601,8 +576,6 @@ func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
 	})
 
 	t.Run("containers-config", func(t *testing.T) {
-		t.Setenv(ClientBuilderEnv, "")
-
 		run := func(t *testing.T, registry *httptest.Server, fetch func(*testing.T, *Remote, *httptest.Server)) {
 			t.Helper()
 			host := serverHost(t, registry)
@@ -633,24 +606,95 @@ func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
 func TestRemote_clientBuilderDigestReference(t *testing.T) {
 	reference := "localhost:5000/repo@" + digest.FromString("client-builder").String()
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	logger := logrus.New()
-
-	t.Setenv(ClientBuilderEnv, "")
-	t.Setenv(ContainersConfigEnv, "")
-	_, wantErr := opts.NewRepository(reference, Common{}, logger)
-	if wantErr == nil {
-		t.Fatal("NewRepository() error = nil, want an invalid reference")
-	}
 
 	useClientBuilder(t)
-	_, gotErr := opts.NewRepository(reference, Common{}, logger)
+	_, gotErr := opts.NewRepository(reference, Common{}, logrus.New())
 	if gotErr == nil {
 		t.Fatal("NewRepository() error = nil, want an invalid reference")
 	}
 	if !errors.Is(gotErr, errdef.ErrInvalidReference) {
 		t.Errorf("NewRepository() error = %v, want %v", gotErr, errdef.ErrInvalidReference)
 	}
-	if gotErr.Error() != wantErr.Error() {
-		t.Errorf("NewRepository() error = %q, want %q", gotErr, wantErr)
+	// The reference is quoted in front of the parse error.
+	if prefix := fmt.Sprintf("%q: ", reference); !strings.HasPrefix(gotErr.Error(), prefix) {
+		t.Errorf("NewRepository() error = %q, want prefix %q", gotErr, prefix)
+	}
+}
+
+// The default client uploads blob content over HTTP/1.1, even to a registry
+// that negotiates HTTP/2, so that pushes do not stall on HTTP/2 flow control
+// (#989). Requests without content may still use HTTP/2.
+func TestRemote_blobUploadUsesHTTP11(t *testing.T) {
+	tests := []struct {
+		name string
+		// maxChunkSize > 0 pushes the blob in PATCH requests of that size.
+		maxChunkSize int64
+		// method is the request that carries the blob content.
+		method string
+	}{
+		{name: "monolithic PUT", method: http.MethodPut},
+		{name: "chunked PATCH", maxChunkSize: 8, method: http.MethodPatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				mu     sync.Mutex
+				protos = map[string][]string{}
+			)
+			const uploadPath = "/v2/repo/blobs/uploads/session"
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				mu.Lock()
+				protos[r.Method] = append(protos[r.Method], r.Proto)
+				mu.Unlock()
+				switch {
+				case r.URL.Path == "/v2/":
+					w.WriteHeader(http.StatusOK)
+				case r.Method == http.MethodPost && r.URL.Path == "/v2/repo/blobs/uploads/",
+					r.Method == http.MethodPatch && r.URL.Path == uploadPath:
+					w.Header().Set("Location", uploadPath)
+					w.WriteHeader(http.StatusAccepted)
+				case r.Method == http.MethodPut && r.URL.Path == uploadPath:
+					w.Header().Set("Docker-Content-Digest", r.URL.Query().Get("digest"))
+					w.WriteHeader(http.StatusCreated)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+
+			useClientBuilder(t)
+			opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified}
+			repo, err := opts.NewRepository(serverHost(t, server)+"/repo", Common{}, logrus.New())
+			if err != nil {
+				t.Fatalf("NewRepository() error = %v", err)
+			}
+			repo.MaxChunkSize = tt.maxChunkSize
+			if err := repo.Registry.Ping(context.Background()); err != nil {
+				t.Fatalf("Ping() error = %v", err)
+			}
+			if err := repo.Push(context.Background(), characterizationBlobDescriptor(), bytes.NewReader(characterizationBlob)); err != nil {
+				t.Fatalf("Push() error = %v", err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			// The server must offer HTTP/2 for the check to mean anything.
+			if got := protos[http.MethodGet]; len(got) == 0 || got[0] != "HTTP/2.0" {
+				t.Fatalf("GET /v2/ protocols = %q, want HTTP/2.0", got)
+			}
+			got := protos[tt.method]
+			if len(got) == 0 {
+				t.Fatalf("no %s request was sent", tt.method)
+			}
+			for _, proto := range got {
+				if proto != "HTTP/1.1" {
+					t.Errorf("%s protocols = %q, want HTTP/1.1", tt.method, got)
+					break
+				}
+			}
+		})
 	}
 }

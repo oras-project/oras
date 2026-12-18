@@ -16,15 +16,12 @@ limitations under the License.
 package option
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -34,17 +31,14 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/oras-project/oras-go/v3/registry/remote/retry"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/credential"
-	"oras.land/oras/internal/crypto"
 	"oras.land/oras/internal/logutil"
 	onet "oras.land/oras/internal/net"
 	"oras.land/oras/internal/repository"
-	"oras.land/oras/internal/version"
 )
 
 // ensureAuthCaches binds the remote to the auth cache store of the current
@@ -309,306 +303,11 @@ func parseResolvePort(s string) (int, error) {
 	return int(port), nil
 }
 
-// tlsConfig assembles the tls config. Settings from transport, resolved from
-// the containers configuration, are merged with the flags: the flags add CA
-// certificates and replace the client certificate.
-func (remo *Remote) tlsConfig(transport *properties.Transport) (*tls.Config, error) {
-	config := &tls.Config{
-		InsecureSkipVerify: remo.Insecure,
-	}
-	curves := slices.Clone(remo.keyExchanges)
-	if len(curves) == 0 && transport != nil {
-		curves = slices.Clone(transport.CurvePreferences)
-	}
-	config.CurvePreferences = curves
-	var caFiles []string
-	certFile, keyFile := remo.CertFilePath, remo.KeyFilePath
-	if transport != nil {
-		config.InsecureSkipVerify = config.InsecureSkipVerify || transport.Insecure
-		if transport.CACert != "" {
-			caFiles = append(caFiles, transport.CACert)
-		}
-		caFiles = append(caFiles, transport.CACerts...)
-		if certFile == "" && keyFile == "" {
-			certFile, keyFile = transport.Cert, transport.Key
-		}
-	}
-	if remo.CACertFilePath != "" {
-		caFiles = append(caFiles, remo.CACertFilePath)
-	}
-	if len(caFiles) != 0 {
-		var err error
-		config.RootCAs, err = crypto.LoadCertPool(caFiles...)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if certFile != "" && keyFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return nil, err
-		}
-		config.Certificates = []tls.Certificate{cert}
-	}
-	return config, nil
-}
-
-// registryCredentialTransport scopes client certificates and custom headers to a registry origin.
-type registryCredentialTransport struct {
-	registryScheme    string
-	registry          string
-	registryTransport http.RoundTripper
-	fallbackTransport http.RoundTripper
-	sensitiveHeaders  []string
-}
-
-func (t *registryCredentialTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if sameRegistryOrigin(req.URL.Scheme, req.URL.Host, t.registryScheme, t.registry) {
-		return t.registryTransport.RoundTrip(req)
-	}
-	if len(t.sensitiveHeaders) != 0 {
-		// Clone deep-copies the header map, so the caller's request is untouched.
-		req = req.Clone(req.Context())
-		removeHeaders(req.Header, t.sensitiveHeaders)
-	}
-	return t.fallbackTransport.RoundTrip(req)
-}
-
-// debugTransport wraps base with oras-go LoggingTransport when debug is set.
-// Logging is applied by the caller inside retry so each attempt is recorded.
-// A nil logger leaves base unchanged.
-func debugTransport(base http.RoundTripper, debug bool, logger logrus.FieldLogger, sensitiveHeaders []string) http.RoundTripper {
-	if !debug || logger == nil {
-		return base
-	}
-	logging := remote.NewLoggingTransport(base, debugSlogLogger(logger))
-	logging.SensitiveHeaders = slices.Clone(sensitiveHeaders)
-	return logging
-}
-
-func removeHeaders(header http.Header, names []string) {
-	for key := range header {
-		for _, name := range names {
-			if strings.EqualFold(key, name) {
-				delete(header, key)
-				break
-			}
-		}
-	}
-}
-
-func sameRegistryOrigin(scheme, authority, registryScheme, registry string) bool {
-	if !strings.EqualFold(scheme, registryScheme) {
-		return false
-	}
-	defaultPort := "443"
-	if strings.EqualFold(scheme, "http") {
-		defaultPort = "80"
-	}
-	host, port := splitAuthority(authority, defaultPort)
-	registryHost, registryPort := splitAuthority(registry, defaultPort)
-	return sameHost(host, registryHost) && port == registryPort
-}
-
-// sameHost reports whether two host components denote the same host. IP
-// literals are compared by parsed address so that equivalent IPv6 spellings
-// (for example "::1" and "0:0:0:0:0:0:0:1") match, while zone identifiers,
-// which are case-sensitive, must be identical. DNS names are compared
-// case-insensitively.
-func sameHost(host, registryHost string) bool {
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		// Not an IP literal: compare as a DNS name.
-		if _, err := netip.ParseAddr(registryHost); err == nil {
-			return false
-		}
-		return strings.EqualFold(host, registryHost)
-	}
-	registryAddr, err := netip.ParseAddr(registryHost)
-	if err != nil {
-		return false
-	}
-	return addr == registryAddr
-}
-
-func splitAuthority(authority, defaultPort string) (host, port string) {
-	host, port, err := net.SplitHostPort(authority)
-	if err == nil {
-		if port == "" {
-			port = defaultPort
-		}
-		return host, port
-	}
-	return strings.Trim(authority, "[]"), defaultPort
-}
-
 // normalizeCredentialHost returns the canonical registry host name used to
 // scope credentials: host names are lower-cased and "docker.io" is mapped to
 // "registry-1.docker.io".
 func normalizeCredentialHost(registry string) string {
 	return (properties.Resource{Registry: strings.ToLower(registry)}).Host()
-}
-
-// sameCredentialHost reports whether a challenged resource host is the target
-// registry. A missing port denotes the scheme's default, so example.com and
-// example.com:443 match under https, and reg and reg:80 match under plain HTTP.
-func sameCredentialHost(resourceRegistry, registry string, plainHTTP bool) bool {
-	defaultPort := "443"
-	if plainHTTP {
-		defaultPort = "80"
-	}
-	resourceHost, resourcePort := splitAuthority(resourceRegistry, defaultPort)
-	registryHost, registryPort := splitAuthority(registry, defaultPort)
-	resourceHost = normalizeCredentialHost(resourceHost)
-	registryHost = normalizeCredentialHost(registryHost)
-	return resourceHost != "" && registryHost != "" &&
-		sameHost(resourceHost, registryHost) && resourcePort == registryPort
-}
-
-// authClient assembles a oras auth client.
-func (remo *Remote) authClient(registry string, plainHTTP, debug bool, logger logrus.FieldLogger) (client *auth.Client, err error) {
-	return remo.authClientWithProperties(registry, plainHTTP, debug, nil, nil, logger)
-}
-
-// authClientWithProperties assembles a oras auth client, applying the
-// registry properties and credential fallback resolved from the containers
-// configuration when they are not nil.
-func (remo *Remote) authClientWithProperties(registry string, plainHTTP, debug bool, props *properties.Registry, fallbackStore credentials.Store, logger logrus.FieldLogger) (client *auth.Client, err error) {
-	var transportProps *properties.Transport
-	if props != nil {
-		transportProps = &props.Transport
-	}
-	config, err := remo.tlsConfig(transportProps)
-	if err != nil {
-		return nil, err
-	}
-	registryScheme := "https"
-	if plainHTTP {
-		registryScheme = "http"
-	}
-	hasClientCertificate := len(config.Certificates) != 0
-	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
-	baseTransport.TLSClientConfig = config
-	dialContext, err := remo.parseResolve(baseTransport.DialContext)
-	if err != nil {
-		return nil, err
-	}
-	baseTransport.DialContext = dialContext
-
-	// sensitiveHeaders are the custom --header names supplied for this registry.
-	sensitiveHeaders := make([]string, 0, len(remo.headers))
-	for name := range remo.headers {
-		sensitiveHeaders = append(sensitiveHeaders, name)
-	}
-	if hasClientCertificate {
-		baseTransport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-			conn, err := dialContext(ctx, network, address)
-			if err != nil {
-				return nil, err
-			}
-			tlsConfig := baseTransport.TLSClientConfig.Clone()
-			if !sameRegistryOrigin("https", address, registryScheme, registry) {
-				tlsConfig.Certificates = nil
-			}
-			if tlsConfig.ServerName == "" {
-				tlsConfig.ServerName, _ = splitAuthority(address, "443")
-			}
-			tlsConn := tls.Client(conn, tlsConfig)
-			if baseTransport.TLSHandshakeTimeout > 0 {
-				handshakeContext, cancel := context.WithTimeout(ctx, baseTransport.TLSHandshakeTimeout)
-				defer cancel()
-				ctx = handshakeContext
-			}
-			if err := tlsConn.HandshakeContext(ctx); err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			return tlsConn, nil
-		}
-	}
-	// Logging sits inside retry, matching ClientBuilder.wrapTransport, so each
-	// attempt is recorded. SensitiveHeaders are the --header names for this
-	// client; the default client does not take them from properties.Transport.
-	registryTransport := retry.NewTransport(debugTransport(baseTransport, debug, logger, sensitiveHeaders))
-	var fallbackTransport http.RoundTripper = registryTransport
-	if hasClientCertificate {
-		withoutCertificate := baseTransport.Clone()
-		fallbackConfig := config.Clone()
-		fallbackConfig.Certificates = nil
-		withoutCertificate.TLSClientConfig = fallbackConfig
-		fallbackTransport = retry.NewTransport(debugTransport(withoutCertificate, debug, logger, sensitiveHeaders))
-	}
-	var transport http.RoundTripper = registryTransport
-	if hasClientCertificate || len(sensitiveHeaders) != 0 {
-		transport = &registryCredentialTransport{
-			registryScheme:    registryScheme,
-			registry:          registry,
-			registryTransport: registryTransport,
-			fallbackTransport: fallbackTransport,
-			sensitiveHeaders:  sensitiveHeaders,
-		}
-	}
-
-	cred := remo.Credential()
-	if remo.authCaches == nil {
-		remo.authCaches = newAuthCacheStore()
-	}
-	cache := remo.authCaches.cache(newCredentialIdentity(cred, registry, remo.Configs))
-
-	client = &auth.Client{
-		Client: &http.Client{
-			// http.RoundTripper with a retry using the DefaultPolicy
-			// see: https://pkg.go.dev/github.com/oras-project/oras-go/v3/registry/remote/retry#Policy
-			Transport: transport,
-		},
-		Cache:  cache,
-		Header: remo.headers.Clone(),
-	}
-	if !remo.hasCustomUserAgent() {
-		client.SetUserAgent("oras/" + version.GetVersion())
-	}
-	// oras-go v3 defaults to the OAuth2 password grant for username/password
-	// credentials. Keep the v2 behavior of the distribution-spec token flow,
-	// which is the only flow some registries implement. Set after SetUserAgent
-	// so the fetcher captures the populated header.
-	client.TokenFetcher = auth.NewCompositeTokenFetcher(client.Client, client.Header, client.ClientID, true)
-	if props != nil {
-		if props.Attributes.TokenFlow == properties.TokenFlowOAuth2 {
-			// registries.conf asked for the OAuth2 flow without a fallback.
-			fetcher := auth.NewCompositeTokenFetcher(client.Client, client.Header, client.ClientID, false)
-			fetcher.StrictOAuth2 = true
-			client.TokenFetcher = fetcher
-		}
-		client.BlockedRealmPrefixes = slices.Clone(props.Attributes.BlockedRealmPrefixes)
-	}
-
-	store, storeErr := remo.credentialStore()
-	var storeCredFunc credentials.CredentialFunc
-	if storeErr == nil {
-		if fallbackStore != nil {
-			store = credentials.NewStoreWithFallbacks(store, fallbackStore)
-		}
-		storeCredFunc = remote.NewCredentialFunc(store)
-	}
-
-	if cred.IsEmpty() {
-		if storeErr != nil {
-			return nil, storeErr
-		}
-		client.CredentialFunc = storeCredFunc
-	} else {
-		client.CredentialFunc = func(ctx context.Context, resource properties.Resource) (credentials.Credential, error) {
-			if sameCredentialHost(resource.Registry, registry, plainHTTP) {
-				return cred, nil
-			}
-			if storeErr != nil {
-				return credentials.EmptyCredential, storeErr
-			}
-			return storeCredFunc(ctx, resource)
-		}
-	}
-
-	return
 }
 
 func (remo *Remote) credentialStore() (credentials.Store, error) {
@@ -656,13 +355,6 @@ func (remo *Remote) parseCustomHeaders() error {
 	return nil
 }
 
-// hasCustomUserAgent reports whether --header sets the User-Agent, which then
-// replaces the default oras/<version> user agent.
-func (remo *Remote) hasCustomUserAgent() bool {
-	_, ok := remo.headers[userAgentHeader]
-	return ok
-}
-
 // Credential returns a credential based on the remote options.
 func (remo *Remote) Credential() credentials.Credential {
 	return credential.Credential(remo.Username, remo.Secret)
@@ -683,8 +375,8 @@ func (remo *Remote) warningHandler(registry string, logger logrus.FieldLogger) f
 }
 
 // NewRegistry assembles a oras remote registry.
-func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.FieldLogger) (reg *remote.Registry, err error) {
-	if err = repository.RejectScheme(registry); err != nil {
+func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.FieldLogger) (*remote.Registry, error) {
+	if err := repository.RejectScheme(registry); err != nil {
 		return nil, err
 	}
 	// Bind the invocation's auth cache before a path builds a client, so that
@@ -693,25 +385,12 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.Fi
 	if containersConfigEnabled() {
 		return remo.newConfiguredRegistry(registry, common, logger)
 	}
-	if clientBuilderEnabled() {
-		return remo.newClientBuilderRegistry(registry, common, logger)
-	}
-	reg, err = remote.NewRegistry(registry)
-	if err != nil {
-		return nil, err
-	}
-	registry = reg.Reference.Registry
-	reg.PlainHTTP = remo.isPlainHTTP(registry)
-	reg.HandleWarning = remo.warningHandler(registry, logger)
-	if reg.Client, err = remo.authClient(reg.Reference.Host(), reg.PlainHTTP, common.Debug, logger); err != nil {
-		return nil, err
-	}
-	return
+	return remo.newClientBuilderRegistry(registry, common, logger)
 }
 
 // NewRepository assembles a oras remote repository.
-func (remo *Remote) NewRepository(reference string, common Common, logger logrus.FieldLogger) (repo *remote.Repository, err error) {
-	if err = repository.RejectScheme(reference); err != nil {
+func (remo *Remote) NewRepository(reference string, common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
+	if err := repository.RejectScheme(reference); err != nil {
 		return nil, err
 	}
 	// Bind the invocation's auth cache before a path builds a client, so that
@@ -720,32 +399,13 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 	if containersConfigEnabled() {
 		return remo.newConfiguredRepository(reference, common, logger)
 	}
-	if clientBuilderEnabled() {
-		return remo.newClientBuilderRepository(reference, common, logger)
-	}
-	repo, err = remote.NewRepository(reference)
-	if err != nil {
-		if errors.Is(err, errdef.ErrInvalidReference) {
-			return nil, fmt.Errorf("%q: %w", reference, err)
-		}
-		return nil, err
-	}
-	registry := repo.Registry.Reference.Registry
-	repo.Registry.PlainHTTP = remo.isPlainHTTP(registry)
-	repo.Registry.HandleWarning = remo.warningHandler(registry, logger)
-	if repo.Registry.Client, err = remo.authClient(repo.Reference().Host(), repo.Registry.PlainHTTP, common.Debug, logger); err != nil {
-		return nil, err
-	}
-	repo.SkipReferrersGC = true
-	if remo.ReferrersAPI != ReferrersStateUnknown {
-		repo.SetReferrersCapability(remo.ReferrersAPI == ReferrersStateSupported)
-	}
-	return
+	return remo.newClientBuilderRepository(reference, common, logger)
 }
 
-// newClientBuilderRegistry assembles a registry with ClientBuilder. It does
-// not read registries.conf, certs.d or containers auth.json: TLS and headers
-// come from the CLI flags only.
+// newClientBuilderRegistry assembles a registry with ClientBuilder when the
+// containers configuration is disabled. It does not read registries.conf,
+// certs.d or containers auth.json: TLS and headers come from the CLI flags
+// only.
 func (remo *Remote) newClientBuilderRegistry(registry string, common Common, logger logrus.FieldLogger) (*remote.Registry, error) {
 	parsed, err := remote.NewRegistry(registry)
 	if err != nil {
@@ -770,9 +430,9 @@ func (remo *Remote) newClientBuilderRegistry(registry string, common Common, log
 	return reg, nil
 }
 
-// newClientBuilderRepository assembles a repository with ClientBuilder. The
-// reference is parsed with the same rules as the default client, including
-// the ErrInvalidReference wrapping, so error messages stay the same.
+// newClientBuilderRepository assembles a repository with ClientBuilder when
+// the containers configuration is disabled. Invalid references are wrapped
+// with the reference, as the containers configuration path does.
 func (remo *Remote) newClientBuilderRepository(reference string, common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
 	parsed, err := remote.NewRepository(reference)
 	if err != nil {

@@ -59,19 +59,6 @@ func containersConfigEnabled() bool {
 	return enabled
 }
 
-// ClientBuilderEnv is the environment variable that builds the default
-// registry client with ClientBuilder. It does not load registries.conf,
-// certs.d or containers auth.json. When ContainersConfigEnv is also set, the
-// containers configuration is used instead, because that path never reaches
-// the default client.
-const ClientBuilderEnv = "ORAS_EXPERIMENTAL_CLIENT_BUILDER"
-
-// clientBuilderEnabled reports whether ClientBuilderEnv is set to a true value.
-func clientBuilderEnabled() bool {
-	enabled, _ := strconv.ParseBool(os.Getenv(ClientBuilderEnv))
-	return enabled
-}
-
 // loadContainersConfigs loads the containers configuration files once per
 // process. Missing files are skipped; a file that cannot be parsed is an
 // error.
@@ -191,19 +178,15 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 }
 
 // newClientBuilder returns a ClientBuilder for the primary registry in props.
-// Both the containers-config path and the ClientBuilderEnv-enabled path use it.
-// ClientBuilderEnv remains opt-in. When it is unset and containers
-// configuration is disabled, the default path uses authClientWithProperties.
+// Every registry client of the CLI is built with it, with or without the
+// containers configuration.
 //
 // The client certificate and --header values are scoped to the registry origin
-// by ClientBuilder in oras-go v3.1.0 (scopeToRegistryOrigin). A request whose
-// URL is any other origin, including a cross-origin redirect, receives neither.
-// BaseTransport stays an *http.Transport carrying the --resolve dialer, so the
-// builder can apply TLS. Wrapping it would drop CA, client certificate and
-// insecure settings. authClientWithProperties also clears the client
-// certificate when the dial address is not the registry, which keeps it off an
-// HTTPS proxy. scopeToRegistryOrigin does not do that, so ClientBuilderEnv
-// stays opt-in.
+// by ClientBuilder (scopeToRegistryOrigin). A request whose URL is any other
+// origin, including a cross-origin redirect, receives neither, and the client
+// certificate is not presented to an HTTPS proxy. BaseTransport stays an
+// *http.Transport carrying the --resolve dialer, so the builder can apply TLS.
+// Wrapping it would drop CA, client certificate and insecure settings.
 //
 // CacheFactory returns this invocation's auth cache. CredentialStore is the
 // oras store, followed by fallbackStore when that is set. WarningLogger logs
@@ -213,8 +196,8 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 // source and destination of oras cp keep their own names.
 //
 // A non-empty CLI credential is written onto props and applies only to this
-// registry. fallbackStore is containers auth.json. The ClientBuilderEnv path
-// passes nil and does not read that file.
+// registry. fallbackStore is containers auth.json. Without the containers
+// configuration it is nil and that file is not read.
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	if !cred.IsEmpty() {

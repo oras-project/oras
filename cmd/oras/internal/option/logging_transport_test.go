@@ -24,9 +24,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
-	"oras.land/oras/internal/trace"
+	"oras.land/oras/internal/logutil"
 )
+
+// debugTransport wraps base with the oras-go LoggingTransport and the CLI
+// debug logger, as ClientBuilder does for --debug.
+func debugTransport(base http.RoundTripper, logger logrus.FieldLogger, sensitiveHeaders []string) http.RoundTripper {
+	logging := remote.NewLoggingTransport(base, debugSlogLogger(logger))
+	logging.SensitiveHeaders = sensitiveHeaders
+	return logging
+}
 
 func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 	const secret = "private-query-credential"
@@ -51,9 +60,9 @@ func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 	logger := logrus.New()
 	logger.SetLevel(logrus.DebugLevel)
 	logger.SetOutput(log)
-	logger.SetFormatter(&trace.TextFormatter{})
+	logger.SetFormatter(&logutil.TextFormatter{})
 
-	client := &http.Client{Transport: debugTransport(http.DefaultTransport, true, logger, nil)}
+	client := &http.Client{Transport: debugTransport(http.DefaultTransport, logger, nil)}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, redirector.URL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -91,9 +100,9 @@ func TestDebugTransport_RedactsCredentialResponseBody(t *testing.T) {
 	logger := logrus.New()
 	logger.SetLevel(logrus.DebugLevel)
 	logger.SetOutput(log)
-	logger.SetFormatter(&trace.TextFormatter{})
+	logger.SetFormatter(&logutil.TextFormatter{})
 
-	client := &http.Client{Transport: debugTransport(http.DefaultTransport, true, logger, []string{"X-API-Key"})}
+	client := &http.Client{Transport: debugTransport(http.DefaultTransport, logger, []string{"X-API-Key"})}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
 	if err != nil {
 		t.Fatal(err)

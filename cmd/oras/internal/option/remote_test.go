@@ -45,7 +45,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/oras-project/oras-go/v3/registry/remote/retry"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
@@ -158,7 +157,25 @@ func writeTestAuthConfig(t *testing.T, auths map[string]credentials.Credential) 
 	return configPath
 }
 
-func TestRemote_authClient_RawCredential(t *testing.T) {
+// newTestAuthClient builds the registry client for registry through
+// NewRegistry, with plainHTTP as an explicit --plain-http value, and returns
+// it as an *auth.Client.
+func newTestAuthClient(t *testing.T, opts *Remote, registry string, plainHTTP bool) (*auth.Client, error) {
+	t.Helper()
+	useClientBuilder(t)
+	opts.plainHTTP = func() (bool, bool) { return plainHTTP, true }
+	reg, err := opts.NewRegistry(registry, Common{}, logrus.New())
+	if err != nil {
+		return nil, err
+	}
+	client, ok := reg.Client.(*auth.Client)
+	if !ok {
+		t.Fatalf("Client = %T, want *auth.Client", reg.Client)
+	}
+	return client, nil
+}
+
+func TestRemote_registryClient_RawCredential(t *testing.T) {
 	password := make([]byte, 12)
 	if _, err := rand.Read(password); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -172,7 +189,7 @@ func TestRemote_authClient_RawCredential(t *testing.T) {
 		Secret:   want.Password,
 		Configs:  []string{writeTestAuthConfig(t, nil)},
 	}
-	client, err := opts.authClient("hostname", false, false, nil)
+	client, err := newTestAuthClient(t, &opts, "hostname", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -193,13 +210,13 @@ func TestRemote_authClient_RawCredential(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_SharedCache(t *testing.T) {
+func TestRemote_registryClient_SharedCache(t *testing.T) {
 	opts := Remote{
 		Username:   "test-user",
 		Secret:     "test-password",
 		authCaches: newAuthCacheStore(),
 	}
-	first, err := opts.authClient("hostname", false, false, nil)
+	first, err := newTestAuthClient(t, &opts, "hostname", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -215,7 +232,7 @@ func TestRemote_authClient_SharedCache(t *testing.T) {
 		t.Fatalf("unexpected error when populating shared cache: %v", err)
 	}
 
-	second, err := opts.authClient("hostname", false, false, nil)
+	second, err := newTestAuthClient(t, &opts, "hostname", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -231,7 +248,7 @@ func TestRemote_authClient_SharedCache(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_SharedCacheByCredential(t *testing.T) {
+func TestRemote_registryClient_SharedCacheByCredential(t *testing.T) {
 	const (
 		registry = "registry.example.com"
 		cacheKey = "repository:test:pull"
@@ -240,7 +257,7 @@ func TestRemote_authClient_SharedCacheByCredential(t *testing.T) {
 	newClient := func(t *testing.T, opts Remote) *auth.Client {
 		t.Helper()
 		opts.authCaches = store
-		client, err := opts.authClient(registry, false, false, nil)
+		client, err := newTestAuthClient(t, &opts, registry, false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -281,7 +298,7 @@ func TestRemote_authClient_SharedCacheByCredential(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_StaticCredentialCacheScope(t *testing.T) {
+func TestRemote_registryClient_StaticCredentialCacheScope(t *testing.T) {
 	const (
 		host     = "shared.example.com"
 		cacheKey = "repository:test:pull"
@@ -336,7 +353,7 @@ func TestRemote_authClient_StaticCredentialCacheScope(t *testing.T) {
 			newClient := func(t *testing.T, registry string, opts Remote) *auth.Client {
 				t.Helper()
 				opts.authCaches = store
-				client, err := opts.authClient(registry, false, false, nil)
+				client, err := newTestAuthClient(t, &opts, registry, false)
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
@@ -364,7 +381,7 @@ func TestRemote_authClient_StaticCredentialCacheScope(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_SharedCacheByConfig(t *testing.T) {
+func TestRemote_registryClient_SharedCacheByConfig(t *testing.T) {
 	tmp := t.TempDir()
 	configA := filepath.Join(tmp, "a.json")
 	configB := filepath.Join(tmp, "b.json")
@@ -372,7 +389,7 @@ func TestRemote_authClient_SharedCacheByConfig(t *testing.T) {
 	newCache := func(t *testing.T, configs ...string) auth.Cache {
 		t.Helper()
 		opts := Remote{Configs: configs, authCaches: store}
-		client, err := opts.authClient("hostname", false, false, nil)
+		client, err := newTestAuthClient(t, &opts, "hostname", false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -386,7 +403,7 @@ func TestRemote_authClient_SharedCacheByConfig(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_InvocationScopedCache(t *testing.T) {
+func TestRemote_registryClient_InvocationScopedCache(t *testing.T) {
 	const (
 		registry = "registry.example.com"
 		cacheKey = "repository:test:pull"
@@ -394,7 +411,7 @@ func TestRemote_authClient_InvocationScopedCache(t *testing.T) {
 	newClient := func(t *testing.T, store *authCacheStore, opts Remote) *auth.Client {
 		t.Helper()
 		opts.authCaches = store
-		client, err := opts.authClient(registry, false, false, nil)
+		client, err := newTestAuthClient(t, &opts, registry, false)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -425,7 +442,7 @@ func TestRemote_authClient_InvocationScopedCache(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_SharedCacheWiring(t *testing.T) {
+func TestRemote_registryClient_SharedCacheWiring(t *testing.T) {
 	const registry = "registry.example.com"
 	newCache := func(t *testing.T, common Common, opts Remote) auth.Cache {
 		t.Helper()
@@ -475,11 +492,11 @@ func TestRemote_ensureAuthCaches_Reexecution(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_skipTlsVerify(t *testing.T) {
+func TestRemote_registryClient_skipTlsVerify(t *testing.T) {
 	opts := Remote{
 		Insecure: true,
 	}
-	client, err := opts.authClient("hostname", false, false, nil)
+	client, err := newTestAuthClient(t, &opts, "hostname", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -494,7 +511,7 @@ func TestRemote_authClient_skipTlsVerify(t *testing.T) {
 	resp.Body.Close()
 }
 
-func TestRemote_authClient_CARoots(t *testing.T) {
+func TestRemote_registryClient_CARoots(t *testing.T) {
 	caPath := filepath.Join(t.TempDir(), "oras-test.pem")
 	if err := os.WriteFile(caPath, localhostServerCert, 0644); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -503,7 +520,7 @@ func TestRemote_authClient_CARoots(t *testing.T) {
 	opts := Remote{
 		CACertFilePath: caPath,
 	}
-	client, err := opts.authClient("hostname", false, false, nil)
+	client, err := newTestAuthClient(t, &opts, "hostname", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -518,7 +535,7 @@ func TestRemote_authClient_CARoots(t *testing.T) {
 	resp.Body.Close()
 }
 
-func TestRemote_authClient_resolve(t *testing.T) {
+func TestRemote_registryClient_resolve(t *testing.T) {
 	URL, err := url.Parse(ts.URL)
 	if err != nil {
 		t.Fatalf("invalid url in test server: %s", ts.URL)
@@ -529,7 +546,7 @@ func TestRemote_authClient_resolve(t *testing.T) {
 		resolveFlag: []string{fmt.Sprintf("%s:%s:%s", testHost, URL.Port(), URL.Hostname())},
 		Insecure:    true,
 	}
-	client, err := opts.authClient(testHost, false, false, nil)
+	client, err := newTestAuthClient(t, &opts, testHost, false)
 	if err != nil {
 		t.Fatalf("unexpected error when creating auth client: %v", err)
 	}
@@ -1044,77 +1061,7 @@ func TestRemote_parseCustomHeaders(t *testing.T) {
 	}
 }
 
-func TestSameRegistryOrigin(t *testing.T) {
-	tests := []struct {
-		name           string
-		scheme         string
-		authority      string
-		registryScheme string
-		registry       string
-		want           bool
-	}{
-		{"same authority", "https", "registry.example:5443", "https", "registry.example:5443", true},
-		{"case insensitive host", "HTTPS", "REGISTRY.EXAMPLE:5443", "https", "registry.example:5443", true},
-		{"implicit HTTPS port", "https", "registry.example", "https", "registry.example:443", true},
-		{"explicit HTTPS port", "https", "registry.example:443", "https", "registry.example", true},
-		{"empty explicit HTTPS port", "https", "registry.example:", "https", "registry.example", true},
-		{"plain HTTP registry", "http", "registry.example", "http", "registry.example:80", true},
-		{"different port", "https", "registry.example:5443", "https", "registry.example:443", false},
-		{"different host", "https", "redirect.example:443", "https", "registry.example:443", false},
-		{"different scheme", "http", "registry.example:443", "https", "registry.example:443", false},
-		{"same IPv4 literal", "https", "127.0.0.1:5443", "https", "127.0.0.1:5443", true},
-		{"compressed and expanded IPv6", "https", "[::1]:5443", "https", "[0:0:0:0:0:0:0:1]:5443", true},
-		{"uppercase IPv6 hex digits", "https", "[fe80::ABCD]:5443", "https", "[fe80::abcd]:5443", true},
-		{"IPv6 implicit HTTPS port", "https", "[::1]", "https", "[::1]:443", true},
-		{"IPv6 explicit HTTPS port", "https", "[::1]:443", "https", "[::1]", true},
-		{"IPv6 different port", "https", "[::1]:5443", "https", "[::1]:443", false},
-		{"different IPv6 address", "https", "[::2]:443", "https", "[::1]:443", false},
-		{"IPv6 zone identifier case differs", "https", "[fe80::1%eth0]:443", "https", "[fe80::1%ETH0]:443", false},
-		{"same IPv6 zone identifier", "https", "[fe80::1%eth0]:443", "https", "[fe80::1%eth0]:443", true},
-		{"IPv6 zone identifier only on registry", "https", "[fe80::1]:443", "https", "[fe80::1%eth0]:443", false},
-		{"IP literal against DNS name", "https", "[::1]:443", "https", "registry.example:443", false},
-		{"DNS name against IP literal", "https", "registry.example:443", "https", "[::1]:443", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := sameRegistryOrigin(tt.scheme, tt.authority, tt.registryScheme, tt.registry); got != tt.want {
-				t.Fatalf("sameRegistryOrigin() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSameCredentialHost(t *testing.T) {
-	tests := []struct {
-		name             string
-		resourceRegistry string
-		registry         string
-		plainHTTP        bool
-		want             bool
-	}{
-		{"implicit HTTPS port on registry", "example.com:443", "example.com", false, true},
-		{"implicit HTTPS port on resource", "example.com", "example.com:443", false, true},
-		{"implicit HTTP port on registry", "reg:80", "reg", true, true},
-		{"implicit HTTP port on resource", "reg", "reg:80", true, true},
-		{"non-default port", "example.com:5000", "example.com", false, false},
-		{"HTTPS default port under HTTP", "reg:443", "reg", true, false},
-		{"case-insensitive host", "EXAMPLE.COM:443", "example.com", false, true},
-		{"Docker Hub alias", "registry-1.docker.io:443", "docker.io", false, true},
-		{"Docker Hub alias in reverse", "docker.io", "registry-1.docker.io:443", false, true},
-		{"IPv6 implicit HTTPS port", "[::1]:443", "::1", false, true},
-		{"different host", "example.com:443", "other.example", false, false},
-		{"empty registry", "example.com:443", "", false, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := sameCredentialHost(tt.resourceRegistry, tt.registry, tt.plainHTTP); got != tt.want {
-				t.Fatalf("sameCredentialHost() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestRemote_authClient_StaticCredentialDefaultPort(t *testing.T) {
+func TestRemote_registryClient_StaticCredentialDefaultPort(t *testing.T) {
 	const (
 		cliUser = "cli-user"
 		cliPass = "cli-pass"
@@ -1129,12 +1076,16 @@ func TestRemote_authClient_StaticCredentialDefaultPort(t *testing.T) {
 		plainHTTP        bool
 		want             bool
 	}{
-		{"HTTPS default port", "example.com", "example.com:443", false, true},
-		{"HTTPS default port on both sides", "example.com", "example.com", false, true},
-		{"HTTP default port", "reg", "reg:80", true, true},
+		// auth.Client passes the request host with the default port of its
+		// scheme stripped, lower-cased, and with registry-1.docker.io mapped
+		// to docker.io.
+		{"HTTPS default port", "example.com:443", "example.com", false, true},
+		{"HTTPS default port on neither side", "example.com", "example.com", false, true},
+		{"HTTP default port", "reg:80", "reg", true, true},
 		{"non-default port stays in the store", "example.com", "example.com:5000", false, false},
 		{"HTTPS default port under HTTP stays in the store", "reg", "reg:443", true, false},
-		{"Docker Hub alias", "docker.io", "registry-1.docker.io:443", false, true},
+		{"Docker Hub alias", "docker.io", "docker.io", false, true},
+		{"Docker Hub endpoint", "registry-1.docker.io", "docker.io", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1143,9 +1094,9 @@ func TestRemote_authClient_StaticCredentialDefaultPort(t *testing.T) {
 				Secret:   cliPass,
 				Configs:  []string{configPath},
 			}
-			client, err := opts.authClient(tt.registry, tt.plainHTTP, false, nil)
+			client, err := newTestAuthClient(t, &opts, tt.registry, tt.plainHTTP)
 			if err != nil {
-				t.Fatalf("authClient() error = %v", err)
+				t.Fatalf("newTestAuthClient() error = %v", err)
 			}
 			got, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: tt.resourceRegistry})
 			if err != nil {
@@ -1174,29 +1125,56 @@ func TestRemoteNewRegistryScopesClientCertificateToEffectiveHost(t *testing.T) {
 	if err := os.WriteFile(clientKeyPath, testingKey(localhostClientKey), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// docker.io is served by registry-1.docker.io, which --resolve points at
+	// a local registry that records whether it received the certificate.
+	certificate := make(chan bool, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case certificate <- len(r.TLS.PeerCertificates) > 0:
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.TLS = loadTestingTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+	addr := server.Listener.Addr().(*net.TCPAddr)
+
+	useClientBuilder(t)
 	opts := Remote{
 		CertFilePath: clientCertPath,
 		KeyFilePath:  clientKeyPath,
+		Insecure:     true, // the test certificate is not for registry-1.docker.io
 		plainHTTP:    plainHTTPNotSpecified,
+		resolveFlag:  []string{fmt.Sprintf("registry-1.docker.io:443:%s:%d", addr.IP, addr.Port)},
 	}
 	reg, err := opts.NewRegistry("docker.io", Common{}, logrus.New())
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, ok := reg.Client.(*auth.Client)
-	if !ok {
-		t.Fatalf("registry client has type %T, want *auth.Client", reg.Client)
+	if err := reg.Ping(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	transport, ok := client.Client.Transport.(*registryCredentialTransport)
-	if !ok {
-		t.Fatalf("registry transport has type %T, want *registryCredentialTransport", client.Client.Transport)
-	}
-	if got, want := transport.registry, "registry-1.docker.io"; got != want {
-		t.Fatalf("client certificate registry = %q, want %q", got, want)
+	if !<-certificate {
+		t.Fatal("client certificate was not sent to registry-1.docker.io, the host of docker.io")
 	}
 }
 
-func TestRemote_authClientScopesClientCertificateToRegistry(t *testing.T) {
+// withDefaultTransport replaces http.DefaultTransport, which every registry
+// client clones as its base transport, with a clone changed by configure until
+// the test ends.
+func withDefaultTransport(t *testing.T, configure func(*http.Transport)) {
+	t.Helper()
+	original := http.DefaultTransport
+	transport := original.(*http.Transport).Clone()
+	configure(transport)
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = original
+	})
+}
+
+func TestRemote_registryClientScopesClientCertificateToRegistry(t *testing.T) {
 	sinkCertificate := make(chan bool, 1)
 	sink := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sinkCertificate <- len(r.TLS.PeerCertificates) > 0
@@ -1238,7 +1216,7 @@ func TestRemote_authClientScopesClientCertificateToRegistry(t *testing.T) {
 		CertFilePath:   clientCertPath,
 		KeyFilePath:    clientKeyPath,
 	}
-	client, err := opts.authClient(sourceURL.Host, false, false, nil)
+	client, err := newTestAuthClient(t, &opts, sourceURL.Host, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1262,7 +1240,7 @@ func TestRemote_authClientScopesClientCertificateToRegistry(t *testing.T) {
 	}
 }
 
-func TestRemote_authClientDoesNotSendClientCertificateToHTTPSProxy(t *testing.T) {
+func TestRemote_registryClientDoesNotSendClientCertificateToHTTPSProxy(t *testing.T) {
 	proxyCertificate := make(chan bool, 2)
 	var registryAddress string
 	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1366,24 +1344,14 @@ func TestRemote_authClientDoesNotSendClientCertificateToHTTPSProxy(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client, err := opts.authClient(tt.registry, tt.plainHTTP, false, nil)
+			// HTTPS_PROXY cannot be used: Go never proxies loopback addresses.
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = http.ProxyURL(proxyURL)
+			})
+			client, err := newTestAuthClient(t, &opts, tt.registry, tt.plainHTTP)
 			if err != nil {
 				t.Fatal(err)
 			}
-			scopedTransport, ok := client.Client.Transport.(*registryCredentialTransport)
-			if !ok {
-				t.Fatalf("registry transport has type %T, want *registryCredentialTransport", client.Client.Transport)
-			}
-			retryTransport, ok := scopedTransport.registryTransport.(*retry.Transport)
-			if !ok {
-				t.Fatalf("registry route has type %T, want *retry.Transport", scopedTransport.registryTransport)
-			}
-			baseTransport, ok := retryTransport.Base.(*http.Transport)
-			if !ok {
-				t.Fatalf("registry retry base has type %T, want *http.Transport", retryTransport.Base)
-			}
-			baseTransport.Proxy = http.ProxyURL(proxyURL)
-			defer baseTransport.CloseIdleConnections()
 
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, tt.requestURL, nil)
 			if err != nil {
@@ -1406,25 +1374,24 @@ func TestRemote_authClientDoesNotSendClientCertificateToHTTPSProxy(t *testing.T)
 	}
 }
 
-func TestRemote_authClientPreservesTLSHandshakeTimeout(t *testing.T) {
+func TestRemote_registryClientPreservesTLSHandshakeTimeout(t *testing.T) {
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	accepted := make(chan net.Conn, 1)
+	defer listener.Close()
+	// The listener never answers the ClientHello. It reports how long the
+	// client kept the first connection open before giving up the handshake.
+	abandoned := make(chan time.Duration, 1)
 	go func() {
 		conn, err := listener.Accept()
-		if err == nil {
-			accepted <- conn
+		if err != nil {
+			return
 		}
-	}()
-	defer func() {
-		_ = listener.Close()
-		select {
-		case conn := <-accepted:
-			_ = conn.Close()
-		default:
-		}
+		defer conn.Close()
+		start := time.Now()
+		_, _ = io.Copy(io.Discard, conn)
+		abandoned <- time.Since(start)
 	}()
 
 	tempDir := t.TempDir()
@@ -1440,39 +1407,43 @@ func TestRemote_authClientPreservesTLSHandshakeTimeout(t *testing.T) {
 		CertFilePath: clientCertPath,
 		KeyFilePath:  clientKeyPath,
 	}
-	client, err := opts.authClient(listener.Addr().String(), false, false, nil)
+	withDefaultTransport(t, func(transport *http.Transport) {
+		transport.TLSHandshakeTimeout = 20 * time.Millisecond
+	})
+	client, err := newTestAuthClient(t, &opts, listener.Addr().String(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopedTransport := client.Client.Transport.(*registryCredentialTransport)
-	retryTransport := scopedTransport.registryTransport.(*retry.Transport)
-	baseTransport := retryTransport.Base.(*http.Transport)
-	baseTransport.TLSHandshakeTimeout = 20 * time.Millisecond
-	defer baseTransport.CloseIdleConnections()
 
-	req, err := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodGet,
-		"https://"+listener.Addr().String()+"/v2/",
-		nil,
-	)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+listener.Addr().String()+"/v2/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	resp, err := baseTransport.RoundTrip(req)
-	if resp != nil {
-		_ = resp.Body.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			t.Error("expected TLS handshake timeout")
+		}
+	}()
+	select {
+	case elapsed := <-abandoned:
+		if elapsed > time.Second {
+			t.Fatalf("TLS handshake timeout took %v", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not give up the TLS handshake")
 	}
-	if err == nil {
-		t.Fatal("expected TLS handshake timeout")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("TLS handshake timeout took %v", elapsed)
-	}
+	// Stop the retries.
+	cancel()
+	<-done
 }
 
-func TestRemote_authClientScopesCustomHeadersToRegistry(t *testing.T) {
+func TestRemote_registryClientScopesCustomHeadersToRegistry(t *testing.T) {
 	const secret = "private-api-key"
 
 	sinkHeader := make(chan string, 1)
@@ -1497,7 +1468,7 @@ func TestRemote_authClientScopesCustomHeadersToRegistry(t *testing.T) {
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	client, err := opts.authClient(sourceURL.Host, true, false, nil)
+	client, err := newTestAuthClient(t, &opts, sourceURL.Host, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1521,7 +1492,7 @@ func TestRemote_authClientScopesCustomHeadersToRegistry(t *testing.T) {
 	}
 }
 
-func TestRemote_authClientDoesNotShareHeaderState(t *testing.T) {
+func TestRemote_registryClientDoesNotShareHeaderState(t *testing.T) {
 	received := make(chan http.Header, 1)
 	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- r.Header.Clone()
@@ -1533,10 +1504,10 @@ func TestRemote_authClientDoesNotShareHeaderState(t *testing.T) {
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := opts.authClient("registry.example", true, false, nil); err != nil {
+	if _, err := newTestAuthClient(t, &opts, "registry.example", true); err != nil {
 		t.Fatal(err)
 	}
-	client, err := opts.authClient("registry.example", true, false, nil)
+	client, err := newTestAuthClient(t, &opts, "registry.example", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1588,7 +1559,7 @@ func TestRemote_NewRepository_referrersAPI(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_dockerHubCredential(t *testing.T) {
+func TestRemote_registryClient_dockerHubCredential(t *testing.T) {
 	// docker.io credentials are saved under the legacy index key, but requests
 	// go to registry-1.docker.io.
 	configPath := filepath.Join(t.TempDir(), "config.json")
@@ -1598,7 +1569,7 @@ func TestRemote_authClient_dockerHubCredential(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	opts := Remote{Configs: []string{configPath}}
-	client, err := opts.authClient("registry-1.docker.io", false, false, nil)
+	client, err := newTestAuthClient(t, &opts, "registry-1.docker.io", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1675,7 +1646,7 @@ func TestRemote_warningHandler(t *testing.T) {
 	}
 }
 
-func TestRemote_ConfigPath_independentOfAuthClient(t *testing.T) {
+func TestRemote_ConfigPath_independentOfClient(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(configPath, []byte(`{}`), 0o600); err != nil {
@@ -1716,7 +1687,7 @@ func TestRemote_ConfigPath_independentOfAuthClient(t *testing.T) {
 	}
 }
 
-func TestRemote_authClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
+func TestRemote_registryClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
 	t.Run("username and password override store on registry host case-insensitively", func(t *testing.T) {
 		const (
 			cliUser = "cli-user"
@@ -1748,9 +1719,9 @@ func TestRemote_authClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
 			Configs:   []string{configPath},
 			plainHTTP: plainHTTPEnabled,
 		}
-		client, err := opts.authClient(registryURL.Host, true, false, nil)
+		client, err := newTestAuthClient(t, &opts, registryURL.Host, true)
 		if err != nil {
-			t.Fatalf("authClient() error = %v", err)
+			t.Fatalf("newTestAuthClient() error = %v", err)
 		}
 
 		// Case-insensitive host lookup returns static CLI credential.
@@ -1833,9 +1804,9 @@ func TestRemote_authClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
 			Configs:   []string{configPath},
 			plainHTTP: plainHTTPEnabled,
 		}
-		client, err := opts.authClient(parsedURL.Host, true, false, nil)
+		client, err := newTestAuthClient(t, &opts, parsedURL.Host, true)
 		if err != nil {
-			t.Fatalf("authClient() error = %v", err)
+			t.Fatalf("newTestAuthClient() error = %v", err)
 		}
 
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, registry.URL+"/v2/", nil)
@@ -1861,7 +1832,7 @@ func TestRemote_authClient_StaticCredentialScopedToRegistryHost(t *testing.T) {
 	})
 }
 
-func TestRemote_authClient_CrossHostUploadLocationUsesStore(t *testing.T) {
+func TestRemote_registryClient_CrossHostUploadLocationUsesStore(t *testing.T) {
 	const (
 		cliUser     = "cli-user"
 		cliPass     = "cli-pass"
@@ -1986,7 +1957,7 @@ func TestRemote_authClient_CrossHostUploadLocationUsesStore(t *testing.T) {
 	})
 }
 
-func TestRemote_authClient_RedirectToOtherHostUsesStore(t *testing.T) {
+func TestRemote_registryClient_RedirectToOtherHostUsesStore(t *testing.T) {
 	const (
 		cliUser      = "cli-user"
 		cliPass      = "cli-pass"
@@ -2048,9 +2019,9 @@ func TestRemote_authClient_RedirectToOtherHostUsesStore(t *testing.T) {
 		redirectAuth = nil
 		mu.Unlock()
 
-		client, err := opts.authClient(sourceURL.Host, true, false, nil)
+		client, err := newTestAuthClient(t, &opts, sourceURL.Host, true)
 		if err != nil {
-			t.Fatalf("authClient() error = %v", err)
+			t.Fatalf("newTestAuthClient() error = %v", err)
 		}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, sourceServer.URL+"/v2/test/blobs/sha256:deadbeef", nil)
 		if err != nil {
@@ -2081,9 +2052,9 @@ func TestRemote_authClient_RedirectToOtherHostUsesStore(t *testing.T) {
 		redirectAuth = nil
 		mu.Unlock()
 
-		client, err := opts.authClient(sourceURL.Host, true, false, nil)
+		client, err := newTestAuthClient(t, &opts, sourceURL.Host, true)
 		if err != nil {
-			t.Fatalf("authClient() error = %v", err)
+			t.Fatalf("newTestAuthClient() error = %v", err)
 		}
 		gotCred, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: redirectURL.Host})
 		if err != nil {
@@ -2123,7 +2094,7 @@ func TestRemote_authClient_RedirectToOtherHostUsesStore(t *testing.T) {
 	})
 }
 
-func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
+func TestRemote_registryClient_DockerIOAliasScoping(t *testing.T) {
 	cliCred := credentials.Credential{Username: "cli-user", Password: "cli-pass"}
 	hubStoreCred := credentials.Credential{Username: "hub-store-user", Password: "hub-store-pass"}
 	otherStoreCred := credentials.Credential{Username: "other-store-user", Password: "other-store-pass"}
@@ -2139,7 +2110,7 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 		plainHTTP: plainHTTPNotSpecified,
 	}
 
-	for _, regName := range []string{"docker.io", "DOCKER.IO", "registry-1.docker.io"} {
+	for _, regName := range []string{"docker.io", "registry-1.docker.io"} {
 		t.Run("NewRegistry/"+regName, func(t *testing.T) {
 			reg, err := opts.NewRegistry(regName, Common{}, logrus.New())
 			if err != nil {
@@ -2149,7 +2120,8 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 			if !ok {
 				t.Fatalf("client has type %T, want *auth.Client", reg.Client)
 			}
-			for _, lookup := range []string{"registry-1.docker.io", "REGISTRY-1.DOCKER.IO", "docker.io", "DOCKER.IO"} {
+			// auth.Client passes Docker Hub as docker.io, lower-cased.
+			for _, lookup := range []string{"docker.io", "registry-1.docker.io"} {
 				got, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: lookup})
 				if err != nil {
 					t.Fatalf("CredentialFunc(%q) error = %v", lookup, err)
@@ -2168,10 +2140,10 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 		})
 	}
 
-	t.Run("direct authClient with docker.io", func(t *testing.T) {
-		client, err := opts.authClient("docker.io", false, false, nil)
+	t.Run("client of docker.io", func(t *testing.T) {
+		client, err := newTestAuthClient(t, &opts, "docker.io", false)
 		if err != nil {
-			t.Fatalf("authClient() error = %v", err)
+			t.Fatalf("newTestAuthClient() error = %v", err)
 		}
 		got, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: "registry-1.docker.io"})
 		if err != nil {
@@ -2183,9 +2155,9 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 	})
 
 	t.Run("other registry falls back to docker hub store entry", func(t *testing.T) {
-		client, err := opts.authClient("other.example", false, false, nil)
+		client, err := newTestAuthClient(t, &opts, "other.example", false)
 		if err != nil {
-			t.Fatalf("authClient() error = %v", err)
+			t.Fatalf("newTestAuthClient() error = %v", err)
 		}
 		for _, lookup := range []string{"registry-1.docker.io", "docker.io"} {
 			got, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: lookup})
@@ -2199,7 +2171,7 @@ func TestRemote_authClient_DockerIOAliasScoping(t *testing.T) {
 	})
 }
 
-func TestRemote_authClient_DeferredStoreError(t *testing.T) {
+func TestRemote_registryClient_CredentialStoreError(t *testing.T) {
 	invalidConfig := filepath.Join(t.TempDir(), "invalid.json")
 	if err := os.WriteFile(invalidConfig, []byte(`{invalid`), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -2207,21 +2179,23 @@ func TestRemote_authClient_DeferredStoreError(t *testing.T) {
 
 	t.Run("empty CLI credential fails fast on invalid config", func(t *testing.T) {
 		opts := Remote{Configs: []string{invalidConfig}}
-		if _, err := opts.authClient("registry.example", false, false, nil); err == nil {
-			t.Fatal("authClient() error = nil, want invalid config error")
+		if _, err := newTestAuthClient(t, &opts, "registry.example", false); err == nil {
+			t.Fatal("newTestAuthClient() error = nil, want invalid config error")
 		}
 	})
 
-	t.Run("static CLI credential defers store error to non-registry host", func(t *testing.T) {
+	// Like the containers configuration path, other hosts then get no
+	// credential instead of the store error.
+	t.Run("static CLI credential is kept for its host", func(t *testing.T) {
 		want := credentials.Credential{Username: "cli-user", Password: "cli-pass"}
 		opts := Remote{
 			Username: want.Username,
 			Secret:   want.Password,
 			Configs:  []string{invalidConfig},
 		}
-		client, err := opts.authClient("registry.example", false, false, nil)
+		client, err := newTestAuthClient(t, &opts, "registry.example", false)
 		if err != nil {
-			t.Fatalf("authClient() error = %v, want nil when static credential is set", err)
+			t.Fatalf("newTestAuthClient() error = %v, want nil when static credential is set", err)
 		}
 		got, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: "registry.example"})
 		if err != nil {
@@ -2230,47 +2204,48 @@ func TestRemote_authClient_DeferredStoreError(t *testing.T) {
 		if got != want {
 			t.Fatalf("CredentialFunc(registry.example) = %+v, want %+v", got, want)
 		}
-		if _, err := client.CredentialFunc(t.Context(), properties.Resource{Registry: "other.example"}); err == nil {
-			t.Fatal("CredentialFunc(other.example) error = nil, want deferred store error")
+		got, err = client.CredentialFunc(t.Context(), properties.Resource{Registry: "other.example"})
+		if err != nil {
+			t.Fatalf("CredentialFunc(other.example) error = %v", err)
+		}
+		if !got.IsEmpty() {
+			t.Fatalf("CredentialFunc(other.example) = %+v, want an empty credential", got)
 		}
 	})
 }
 
 func TestRemote_headerSetsUserAgent(t *testing.T) {
-	for _, clientBuilder := range []string{"", "true"} {
-		for _, flag := range []string{"User-Agent: custom/1.0", "user-agent: custom/1.0"} {
-			t.Run(fmt.Sprintf("%s/ClientBuilder=%q", flag, clientBuilder), func(t *testing.T) {
-				t.Setenv(ClientBuilderEnv, clientBuilder)
-				t.Setenv(ContainersConfigEnv, "")
-				received := make(chan []string, 1)
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					select {
-					case received <- r.Header.Values("User-Agent"):
-					default:
-					}
-					w.WriteHeader(http.StatusOK)
-				}))
-				defer server.Close()
-				serverURL, err := url.Parse(server.URL)
-				if err != nil {
-					t.Fatal(err)
+	for _, flag := range []string{"User-Agent: custom/1.0", "user-agent: custom/1.0"} {
+		t.Run(flag, func(t *testing.T) {
+			useClientBuilder(t)
+			received := make(chan []string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case received <- r.Header.Values("User-Agent"):
+				default:
 				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			serverURL, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-				opts := Remote{plainHTTP: plainHTTPEnabled, headerFlags: []string{flag}}
-				if err := opts.parseCustomHeaders(); err != nil {
-					t.Fatal(err)
-				}
-				reg, err := opts.NewRegistry(serverURL.Host, Common{}, logrus.New())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := reg.Ping(context.Background()); err != nil {
-					t.Fatal(err)
-				}
-				if got, want := <-received, "custom/1.0"; len(got) != 1 || got[0] != want {
-					t.Errorf("User-Agent = %q, want only %q", got, want)
-				}
-			})
-		}
+			opts := Remote{plainHTTP: plainHTTPEnabled, headerFlags: []string{flag}}
+			if err := opts.parseCustomHeaders(); err != nil {
+				t.Fatal(err)
+			}
+			reg, err := opts.NewRegistry(serverURL.Host, Common{}, logrus.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.Ping(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := <-received, "custom/1.0"; len(got) != 1 || got[0] != want {
+				t.Errorf("User-Agent = %q, want only %q", got, want)
+			}
+		})
 	}
 }
