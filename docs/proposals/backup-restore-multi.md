@@ -519,7 +519,10 @@ oras manifest fetch --oci-layout-path base-images.tar docker.io/library/busybox:
 oras discover --oci-layout-path base-images.tar docker.io/library/busybox:1.36.1
 ```
 
-**Note:** All ORAS commands supporting `--oci-layout-path` can inspect backup contents with repository paths. Repositories from different registries are listed with their own registry host.
+> [!WARNING]
+> `oras discover` and `oras cp --include-referrers` read an OCI image layout by subject digest. They do not read the per-repository [referrer lists](#referrer-lists-referrers-tag-schema). When several repositories in a backup hold the same manifest, these commands show and copy the referrers of every one of those repositories. Only `oras restore` keeps referrers with their repository. Making these commands read the referrer lists is tracked in [#2623](https://github.com/oras-project/oras/issues/2623).
+
+**Note:** All ORAS commands supporting `--oci-layout-path` can inspect backup contents with repository paths, with the referrer caveat above. Repositories from different registries are listed with their own registry host.
 
 > [!IMPORTANT]
 > Use `--oci-layout-path <path> <reference>` to address artifacts in a backup. The `--oci-layout <path>:<tag>` form splits on the last `:`, so it cannot address a full reference such as `docker.io/library/alpine:latest`, and `--oci-layout backup:latest` no longer resolves because no entry is stored under the bare tag.
