@@ -243,6 +243,10 @@ func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := displayStatus.OnFetched(manifestRef, desc); err != nil {
 			return nil, err
 		}
+		if containsManifest(manifests, desc.Digest) {
+			// the manifest is already in the index
+			continue
+		}
 		if desc, err = enrichDescriptor(ctx, target, desc, content); err != nil {
 			return nil, err
 		}
@@ -273,7 +277,12 @@ func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := json.Unmarshal(content, &index); err != nil {
 			return nil, err
 		}
-		manifests = append(manifests, index.Manifests...)
+		for _, m := range index.Manifests {
+			// a manifest that is already in the index is listed once
+			if !containsManifest(manifests, m.Digest) {
+				manifests = append(manifests, m)
+			}
+		}
 		if err := displayStatus.OnIndexMerged(indexRef, desc); err != nil {
 			return nil, err
 		}
