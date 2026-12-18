@@ -296,33 +296,25 @@ reports without non-zero `cmd/oras/...` coverage. It also supports terminated
 failed Pods, whose coverage is partial. Data remains on the node until the KinD
 cluster is deleted; each new Pod uses a separate directory.
 
-The `e2e-k8s` workflow runs as a matrix over `ORAS_EXPERIMENTAL_CLIENT_BUILDER`
-(`false` and `true`). The two jobs run in parallel with `fail-fast: false`, so a
-failure in one does not cancel the other. The default-client job is named
-`e2e-k8s` and the ClientBuilder job is named `e2e-k8s (client builder)`. Each
-job uploads its own `test/e2e/coverage.txt`, including partial coverage when
-tests fail but collection succeeds:
+The `e2e-k8s` workflow job uploads `test/e2e/coverage.txt` as the
+`e2e-coverage` artifact and to Codecov as `e2e`, including partial coverage when
+tests fail but collection succeeds.
 
-| `ORAS_EXPERIMENTAL_CLIENT_BUILDER` | Job name | Artifact | Codecov upload name |
-| --- | --- | --- | --- |
-| `false` | `e2e-k8s` | `e2e-coverage-client-builder-false` | `e2e-client-builder-false` |
-| `true` | `e2e-k8s (client builder)` | `e2e-coverage-client-builder-true` | `e2e-client-builder-true` |
-
-A collection failure in a job, including a report without non-zero
-`cmd/oras/...` coverage, fails that job even when its tests pass.
+A collection failure, including a report without non-zero `cmd/oras/...`
+coverage, fails the job even when its tests pass.
 
 The `build` workflow uploads unit coverage to Codecov as `unit`. Both upload
 steps fail their workflow job on upload errors.
-Codecov waits for three processed uploads (one unit and two e2e) before
+Codecov waits for two processed uploads (one unit and one e2e) before
 publishing coverage statuses and the PR comment, then applies the 75% project
 target to the combined report. The count is set by `after_n_builds` in
 `.github/.codecov.yml`, which must be updated together with any change to the
 number of uploads; reruns can also change the number of uploads for a commit.
 
 Failed tests still fail their job even when partial coverage is uploaded.
-If collection fails in a job, that job uploads no e2e report and Codecov may
-keep waiting for the third upload, so check the workflow results as well as
-coverage statuses.
+If collection fails, the job uploads no e2e report and Codecov may keep waiting
+for the second upload, so check the workflow results as well as coverage
+statuses.
 Fork pull requests do not receive `CODECOV_TOKEN`; their uploads rely on
 [Codecov's public-fork support](https://docs.codecov.com/docs/codecov-tokens#uploading-without-a-token)
 and must be verified in CI.
@@ -340,7 +332,6 @@ variables (see `k8s/e2e-test-job.yaml`):
 - `ORAS_PATH` - Path to the `oras` binary under test
 - `GOCOVERDIR` - Per-Pod coverage directory; causes suite setup to rebuild ORAS with instrumentation instead of using `ORAS_PATH`
 - `ORAS_E2E_PLAIN_HTTP` - Set to "true" for plain HTTP communication
-- `ORAS_EXPERIMENTAL_CLIENT_BUILDER` - Set to "true" to run against the ClientBuilder client instead of the default client; `run-tests.sh` passes its own value of this variable to the Job (default: false), and the e2e-k8s workflow runs both
 - `ORAS_E2E_TIMEOUT` - Test timeout (default: 10m)
 
 The host variables, `ORAS_PATH`, and `ORAS_E2E_PLAIN_HTTP` are the keys read by

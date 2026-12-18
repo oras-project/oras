@@ -285,30 +285,6 @@ func TestRegistryHostProperties_noRegistriesConf(t *testing.T) {
 	}
 }
 
-func TestRemote_tlsConfig_transportProperties(t *testing.T) {
-	opts := Remote{}
-	config, err := opts.tlsConfig(&properties.Transport{Insecure: true})
-	if err != nil {
-		t.Fatalf("tlsConfig() error = %v", err)
-	}
-	if !config.InsecureSkipVerify {
-		t.Error("InsecureSkipVerify = false, want true from registries.conf insecure")
-	}
-	if _, err := opts.tlsConfig(&properties.Transport{CACerts: []string{filepath.Join(t.TempDir(), "missing.crt")}}); err == nil {
-		t.Error("tlsConfig() error = nil, want error for a missing certs.d CA file")
-	}
-	if _, err := opts.tlsConfig(&properties.Transport{Cert: "missing.cert", Key: "missing.key"}); err == nil {
-		t.Error("tlsConfig() error = nil, want error for a missing certs.d client certificate")
-	}
-	config, err = opts.tlsConfig(nil)
-	if err != nil {
-		t.Fatalf("tlsConfig(nil) error = %v", err)
-	}
-	if config.InsecureSkipVerify {
-		t.Error("InsecureSkipVerify = true, want false without properties")
-	}
-}
-
 // useFullContainersConfig enables the containers configuration with every
 // file present: registries.conf, auth.json, policy.json, registries.d and
 // certs.d for host.
@@ -424,21 +400,6 @@ func TestRemote_NewRepository_containersConfigInvalidReference(t *testing.T) {
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
 	if _, err := opts.NewRepository("localhost:5000/INVALID", Common{}, logrus.New()); !errors.Is(err, errdef.ErrInvalidReference) {
 		t.Errorf("NewRepository() error = %v, want %v", err, errdef.ErrInvalidReference)
-	}
-}
-
-func TestRemote_tlsConfig_transportCACert(t *testing.T) {
-	caPath := filepath.Join(t.TempDir(), "ca.crt")
-	if err := os.WriteFile(caPath, localhostServerCert, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	opts := Remote{}
-	config, err := opts.tlsConfig(&properties.Transport{CACert: caPath})
-	if err != nil {
-		t.Fatalf("tlsConfig() error = %v", err)
-	}
-	if config.RootCAs == nil {
-		t.Error("RootCAs = nil, want the CA certificate")
 	}
 }
 

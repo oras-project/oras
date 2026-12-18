@@ -28,7 +28,6 @@ import (
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/errdef"
-	"oras.land/oras/cmd/oras/internal/option"
 )
 
 func Test_loginAndLogout(t *testing.T) {
@@ -94,7 +93,6 @@ func Test_loginScopedReference(t *testing.T) {
 		env  string
 	}{
 		{name: "default client"},
-		{name: "client builder", env: option.ClientBuilderEnv},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.env != "" {

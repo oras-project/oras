@@ -51,10 +51,7 @@ fi
 
 # Create the job
 echo "Creating e2e test job..."
-# ORAS_EXPERIMENTAL_CLIENT_BUILDER selects the registry client under test.
-CLIENT_BUILDER="${ORAS_EXPERIMENTAL_CLIENT_BUILDER:-false}"
-echo "Client builder: ${CLIENT_BUILDER}"
-sed "s|@ORAS_EXPERIMENTAL_CLIENT_BUILDER@|${CLIENT_BUILDER}|" "${K8S_DIR}/e2e-test-job.yaml" | kubectl apply -f -
+kubectl apply -f "${K8S_DIR}/e2e-test-job.yaml"
 echo "✓ Job created"
 echo ""
 

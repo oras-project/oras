@@ -54,9 +54,9 @@ import (
 )
 
 // registryClientModes lists the ways the CLI builds a registry client. Every
-// test that runs per mode must pass in each of them. A new way of building the
-// client, such as the ClientBuilder path behind a feature flag (#2386), adds
-// its mode here.
+// test that runs per mode must pass in each of them. Both modes use
+// ClientBuilder; the containers configuration also loads the container
+// ecosystem files.
 var registryClientModes = []struct {
 	name  string
 	setup func(t *testing.T)
@@ -73,14 +73,6 @@ var registryClientModes = []struct {
 		setup: func(t *testing.T) {
 			t.Helper()
 			useContainersConfig(t, "")
-		},
-	},
-	{
-		name: "client-builder",
-		setup: func(t *testing.T) {
-			t.Helper()
-			t.Setenv(ClientBuilderEnv, "true")
-			t.Setenv(ContainersConfigEnv, "")
 		},
 	},
 }
