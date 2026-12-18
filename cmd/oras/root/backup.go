@@ -841,8 +841,8 @@ func parseArtifactReferences(artifactRefs string) (string, []string, error) {
 	}
 
 	// validate each tag
-	tags := append([]string{mainTag}, extraTags...)
-	for _, tag := range tags {
+	var tags []string
+	for _, tag := range append([]string{mainTag}, extraTags...) {
 		if tag == "" {
 			return "", nil, fmt.Errorf("empty tag in reference %q", artifactRefs)
 		}
@@ -851,6 +851,9 @@ func parseArtifactReferences(artifactRefs string) (string, []string, error) {
 			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, artifactRefs, err)
 		}
 		parsedRepo.Tag = ""
+		if !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
 	}
 	return repository, tags, nil
 }
