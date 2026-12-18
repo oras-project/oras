@@ -516,7 +516,8 @@ func (remo *Remote) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 	if errors.As(err, &errResp) {
 		cmd.SetErrPrefix(oerrors.RegistryErrorPrefix)
 		return true, &oerrors.Error{
-			Err: oerrors.ReportErrResp(errResp),
+			Err:            oerrors.ReportErrResp(errResp),
+			Recommendation: oerrors.RecommendationOf(err),
 		}
 	}
 	return false, err

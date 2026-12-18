@@ -154,6 +154,28 @@ func TestReportErrResp(t *testing.T) {
 	}
 }
 
+func TestRecommendationOf(t *testing.T) {
+	errResp := &errcode.ErrorResponse{URL: &url.URL{Host: "registry.example"}, StatusCode: 405}
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"plain error", errors.New("boom"), ""},
+		{"Error without recommendation", &Error{Err: errResp}, ""},
+		{"Error with recommendation", &Error{Err: errResp, Recommendation: "push from a file"}, "push from a file"},
+		{"wrapped Error", fmt.Errorf("push: %w", &Error{Err: errResp, Recommendation: "push from a file"}), "push from a file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RecommendationOf(tt.err); got != tt.want {
+				t.Errorf("RecommendationOf() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestUnwrapCopyError(t *testing.T) {
 	// Create a regular error
 	regularErr := fmt.Errorf("regular error")

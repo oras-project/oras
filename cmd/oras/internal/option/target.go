@@ -393,5 +393,9 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 			ret.Recommendation = fmt.Sprintf("Namespace seems missing. Do you mean `%s %s`?", cmd.CommandPath(), ref)
 		}
 	}
+	if ret.Recommendation == "" {
+		// keep the recommendation that the command attached to err
+		ret.Recommendation = oerrors.RecommendationOf(err)
+	}
 	return true, ret
 }
