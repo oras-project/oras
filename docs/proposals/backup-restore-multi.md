@@ -50,28 +50,8 @@ References may point to different registries. See [Authentication Handling](#aut
 - **All tags**: If no tags specified for a repository, all tags in that repository are backed up
 - **Selective tags**: Tags can be specified per repository using comma-separated list
 - **Deduplication**: Blobs are deduplicated across all repositories and registries in the backup
-- **Referrers**: `--include-referrers` keeps each repository's referrers with that repository (see [Referrers of Several Repositories](#referrers-of-several-repositories))
+- **Referrers**: `--include-referrers` keeps each repository's referrers with that repository (see [Referrer Lists](#referrer-lists-referrers-tag-schema))
 - **No global registry flags**: Credential, TLS, header and distribution-spec flags are removed, because one value cannot say which registry it applies to. Credentials and connection settings come from per-registry configuration (see [Authentication Handling](#authentication-handling))
-
-### Referrers of Several Repositories
-
-An OCI image layout links a referrer only to the digest of its subject, not to a repository. When two backed-up repositories hold the same manifest, that link cannot tell which repository each referrer came from, and `oras restore` would push it into both (see [#2478](https://github.com/oras-project/oras/issues/2478)).
-
-`oras backup --include-referrers` records each repository's referrer lists in the [OCI referrers tag schema](https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema): an image index of a subject's direct referrers, tagged `<registry>/<repository>:<algorithm>-<encoded digest>` in `index.json`. A list is written only when the subject has referrers. Referrers of referrers, and the manifests an image index lists, get their own lists. Two tags of one repository that point at the same manifest share one list. The reported referrer count is taken from these lists.
-
-`oras restore` treats those entries as referrer lists, not as tags. They are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags. For each tag, only the referrers reachable through that repository's lists are restored and counted. A subject with no list in a repository has no referrers there. `--exclude-referrers` ignores the lists.
-
-When the target registry supports the Referrers API, the referrers are pushed and the registry builds its own lists. Otherwise, ORAS maintains the `<algorithm>-<encoded digest>` tags in the target repository, as it does for any push of a referrer.
-
-A repository backed up without `--include-referrers` may already contain `<algorithm>-<encoded digest>` tags created by a client. Backup stores them like any other tag, and restore reads them as that repository's referrer lists.
-
-Backups made by earlier versions contain no referrer lists. Restoring one restores no referrers. When such a backup holds referrers of a tag, `oras restore` warns that they are skipped and recommends creating the backup again.
-
-```console
-$ oras backup --output backup --include-referrers localhost:5000/hello:v1 localhost:5000/other/app:1.0
-Pulled tag localhost:5000/hello:v1 with 1 referrer(s)
-Pulled tag localhost:5000/other/app:1.0 with 0 referrer(s)
-```
 
 ### Examples
 
@@ -696,7 +676,13 @@ With `--include-referrers`, for each tag, `oras backup`:
 1. Copies the artifact and its referrers from the source repository, as today.
 2. Writes, for the tag's manifest and for every subject in its referrer tree, an image index listing that subject's direct referrers **in the source repository**, and tags it `<registry>/<repository>:<alg>-<encoded digest>`.
 
-Two tags in the same repository that point to the same manifest share one list.
+A list is written only when the subject has referrers. Two tags in the same repository that point to the same manifest share one list. The reported referrer count is taken from these lists:
+
+```console
+$ oras backup --output backup --include-referrers localhost:5000/hello:v1 localhost:5000/other/app:1.0
+Pulled tag localhost:5000/hello:v1 with 1 referrer(s)
+Pulled tag localhost:5000/other/app:1.0 with 0 referrer(s)
+```
 
 #### Restore Behavior
 
