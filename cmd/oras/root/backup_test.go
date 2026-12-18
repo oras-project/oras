@@ -70,6 +70,13 @@ func TestParseArtifactReferences(t *testing.T) {
 			wantErr:  false,
 		},
 		{
+			name:     "repeated tags are listed once",
+			input:    "localhost:5000/repo:v1,v2,v1,v2",
+			wantRepo: "localhost:5000/repo",
+			wantTags: []string{"v1", "v2"},
+			wantErr:  false,
+		},
+		{
 			name:     "complex repository path",
 			input:    "localhost:5000/org/team/project:v1,v2",
 			wantRepo: "localhost:5000/org/team/project",
@@ -1677,6 +1684,11 @@ func Test_parseBackupSources(t *testing.T) {
 			name: "single repository",
 			refs: []string{"localhost:5000/a:v1,v2"},
 			want: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1", "v2"}}},
+		},
+		{
+			name: "repeated tag in one reference",
+			refs: []string{"localhost:5000/a:v1,v1"},
+			want: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}},
 		},
 		{
 			name: "multiple repositories",
