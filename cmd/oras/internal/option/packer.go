@@ -136,7 +136,39 @@ func (opts *Packer) Parse(cmd *cobra.Command) error {
 			return fmt.Errorf("%w: %v", errPathValidation, strings.Join(failedPaths, ", "))
 		}
 	}
+	if err := opts.validateManifestExportPath(); err != nil {
+		return err
+	}
 	return opts.parseAnnotations(cmd)
+}
+
+// validateManifestExportPath checks the --export-manifest path before anything
+// is pushed, so that a path that cannot be written does not fail the command
+// after the manifest has already been pushed and tagged.
+func (opts *Packer) validateManifestExportPath() error {
+	path := opts.ManifestExportPath
+	if path == "" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return fmt.Errorf("invalid --export-manifest %q: the path is a directory", path)
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("invalid --export-manifest %q: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	info, err = os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("invalid --export-manifest %q: %w", path, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("invalid --export-manifest %q: %q is not a directory", path, dir)
+	}
+	return nil
 }
 
 // parseAnnotations loads the manifest annotation map.
