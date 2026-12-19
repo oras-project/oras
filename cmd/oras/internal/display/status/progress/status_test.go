@@ -379,6 +379,35 @@ func Test_status_Render_concurrent(_ *testing.T) {
 	wg.Wait()
 }
 
+func Test_status_Render_narrowWidth(t *testing.T) {
+	desc := ocispec.Descriptor{
+		MediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip",
+		Size:      1234567890,
+		Digest:    "sha256:c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646",
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "hello.bin",
+		},
+	}
+	for _, width := range []int{0, 1, 10, 20} {
+		inProgress := newStatus(desc)
+		inProgress.text = "Uploading"
+		inProgress.offset = 1024
+		got := inProgress.Render(width)
+		if got[0] == "" {
+			t.Errorf("in-progress Render(%d) returned empty primary line", width)
+		}
+
+		done := newStatus(desc)
+		done.done = true
+		done.text = "Uploaded"
+		done.offset = desc.Size
+		got = done.Render(width)
+		if got[0] == "" {
+			t.Errorf("done Render(%d) returned empty primary line", width)
+		}
+	}
+}
+
 func Test_status_durationString(t *testing.T) {
 	tests := []struct {
 		name string

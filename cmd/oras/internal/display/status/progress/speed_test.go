@@ -47,3 +47,49 @@ func Test_speedWindow(t *testing.T) {
 		t.Errorf("expected 300, got %f", s)
 	}
 }
+
+func Test_speedWindow_Mean_nonPositiveElapsedOrDelta(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name string
+		add  func(w *speedWindow)
+	}{
+		{
+			name: "zero elapsed and zero delta",
+			add: func(w *speedWindow) {
+				w.Add(now, 100)
+				w.Add(now, 100)
+			},
+		},
+		{
+			name: "zero elapsed and positive delta",
+			add: func(w *speedWindow) {
+				w.Add(now, 100)
+				w.Add(now, 200)
+			},
+		},
+		{
+			name: "negative elapsed",
+			add: func(w *speedWindow) {
+				w.Add(now.Add(time.Second), 100)
+				w.Add(now, 200)
+			},
+		},
+		{
+			name: "negative delta on retry",
+			add: func(w *speedWindow) {
+				w.Add(now, 500)
+				w.Add(now.Add(time.Second), 100)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newSpeedWindow(3)
+			tt.add(w)
+			if got := w.Mean(); got != 0 {
+				t.Errorf("speedWindow.Mean() = %v, want 0", got)
+			}
+		})
+	}
+}

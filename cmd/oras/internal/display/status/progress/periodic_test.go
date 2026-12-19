@@ -284,3 +284,38 @@ func TestNewPeriodicManager(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func Test_periodicManager_concurrentDescriptorUpdate(t *testing.T) {
+	f := newPeriodicFixture(t)
+	tracker, err := f.manager.Track(testDesc("initial.bin", 1024))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.Update(progress.Status{State: progress.StateTransmitting, Offset: 100}); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(time.Minute)
+
+	updated := testDesc("updated.bin", 2048)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = tracker.Update(progress.Status{
+					State:      progress.StateTransmitting,
+					Offset:     512,
+					Descriptor: &updated,
+				})
+			}
+		}
+	})
+	for range 50 {
+		f.fire()
+	}
+	close(stop)
+	wg.Wait()
+}
