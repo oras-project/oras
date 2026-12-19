@@ -62,6 +62,9 @@ func TestDialer_DialContext(t *testing.T) {
 		{"same case", "registry.example.com", "registry.example.com:443", "192.168.1.1:5000"},
 		{"upper-case rule", "Registry.Example.COM", "registry.example.com:443", "192.168.1.1:5000"},
 		{"upper-case dialed host", "registry.example.com", "REGISTRY.example.com:443", "192.168.1.1:5000"},
+		{"bracketed IPv6 rule", "[::1]", "[::1]:443", "192.168.1.1:5000"},
+		{"non-canonical IPv6 rule", "2001:0db8::0001", "[2001:db8::1]:443", "192.168.1.1:5000"},
+		{"non-canonical dialed IPv6", "2001:db8::1", "[2001:0DB8::0001]:443", "192.168.1.1:5000"},
 		{"other host", "registry.example.com", "other.example.com:443", "other.example.com:443"},
 		{"other port", "registry.example.com", "registry.example.com:80", "registry.example.com:80"},
 	}
