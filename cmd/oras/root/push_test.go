@@ -2392,6 +2392,7 @@ func Test_lookupFileAnnotations(t *testing.T) {
 	annotations := map[string]map[string]string{
 		option.AnnotationManifest: {"m": "1"},
 		option.AnnotationConfig:   {"c": "1"},
+		"-":                       {"key": "stdin"},
 		"a.txt":                   {"key": "a"},
 		"dir":                     {"key": "dir"},
 		"./b.txt":                 {"key": "b"},
@@ -2411,6 +2412,9 @@ func Test_lookupFileAnnotations(t *testing.T) {
 		{"exact/./c.txt", "exact", true},
 		{"exact//c.txt", "cleaned", true},
 		{"missing.txt", "", false},
+		{"./$config", "", false},
+		{"./$manifest", "", false},
+		{"./-", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.filename, func(t *testing.T) {

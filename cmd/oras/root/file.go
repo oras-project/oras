@@ -113,8 +113,12 @@ func lookupFileAnnotations(annotations map[string]map[string]string, filename st
 		return value, true
 	}
 	name := cleanFileName(filename)
-	if value, ok := annotations[name]; ok {
-		return value, true
+	switch name {
+	case option.AnnotationConfig, option.AnnotationManifest, "-":
+	default:
+		if value, ok := annotations[name]; ok {
+			return value, true
+		}
 	}
 	keys := slices.Sorted(maps.Keys(annotations))
 	for _, key := range keys {
