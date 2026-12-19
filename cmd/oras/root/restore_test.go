@@ -784,6 +784,26 @@ func Test_parseRestoreTarget(t *testing.T) {
 	}
 }
 
+func Test_parseRestoreTarget_rejectsURLSchemes(t *testing.T) {
+	tests := []string{
+		"https://harbor.local/myproject",
+		"http://localhost:5000",
+		"http://localhost:5000/myproject",
+		"oci://harbor.local/myproject",
+	}
+	for _, target := range tests {
+		t.Run(target, func(t *testing.T) {
+			_, err := parseRestoreTarget(target)
+			if err == nil {
+				t.Fatalf("parseRestoreTarget(%q) = nil, want URL scheme error", target)
+			}
+			if !strings.Contains(err.Error(), "URL schemes are not supported") {
+				t.Errorf("parseRestoreTarget(%q) error = %q, want URL scheme error", target, err)
+			}
+		})
+	}
+}
+
 func Test_parseIncludePattern(t *testing.T) {
 	tests := []struct {
 		pattern        string

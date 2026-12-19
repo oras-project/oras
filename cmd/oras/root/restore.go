@@ -41,6 +41,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/descriptor"
 	orasio "oras.land/oras/internal/io"
+	"oras.land/oras/internal/repository"
 )
 
 type restoreOptions struct {
@@ -462,6 +463,9 @@ func restoreTargets(target string, srcRefs []string, preserveSourceRegistry bool
 // A target without a path is a registry, where a ':' separates the port.
 // Tags and digests are rejected: the target only names where artifacts go.
 func parseRestoreTarget(target string) (string, error) {
+	if err := repository.RejectScheme(target); err != nil {
+		return "", fmt.Errorf("invalid target %q: %w", target, err)
+	}
 	if !strings.Contains(target, "/") {
 		if err := (properties.Reference{Registry: target}).ValidateRegistry(); err != nil {
 			return "", fmt.Errorf("invalid target %q: %w", target, err)
