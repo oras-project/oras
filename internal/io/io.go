@@ -17,6 +17,7 @@ package io
 
 import (
 	"bytes"
+	"errors"
 	"io"
 )
 
@@ -26,20 +27,19 @@ func ReadLine(reader io.Reader) ([]byte, error) {
 	var buffer [1]byte
 	for {
 		n, err := reader.Read(buffer[:])
+		if n > 0 {
+			c := buffer[0]
+			if c == '\n' {
+				break
+			}
+			line = append(line, c)
+		}
 		if err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			return nil, err
 		}
-		if n == 0 {
-			continue
-		}
-		c := buffer[0]
-		if c == '\n' {
-			break
-		}
-		line = append(line, c)
 	}
 	return bytes.TrimSuffix(line, []byte{'\r'}), nil
 }
