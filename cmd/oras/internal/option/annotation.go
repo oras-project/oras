@@ -49,7 +49,7 @@ func (opts *Annotation) Parse(*cobra.Command) error {
 	manifestAnnotations := make(map[string]string)
 	for _, anno := range opts.ManifestAnnotations {
 		key, val, success := strings.Cut(anno, "=")
-		if !success {
+		if !success || key == "" {
 			return &oerrors.Error{
 				Err:            errAnnotationFormat,
 				Recommendation: `Please use the correct format in the flag: --annotation "key=value"`,
