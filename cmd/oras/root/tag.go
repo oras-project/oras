@@ -129,6 +129,14 @@ func tagManifest(cmd *cobra.Command, opts *tagOptions) error {
 		if err := option.ValidateOCILayoutRefNames(opts.targetRefs); err != nil {
 			return err
 		}
+	} else if targetRepo, ok := target.(*remote.Repository); ok {
+		// Each tag is otherwise parsed only when it is pushed, so the tags
+		// before an invalid one would be pushed before the command fails.
+		for _, ref := range opts.targetRefs {
+			if _, err := targetRepo.ParseReference(ref); err != nil {
+				return fmt.Errorf("failed to tag %s: %w", ref, err)
+			}
+		}
 	}
 	// With --oci-layout-path and a repository-qualified reference, store the new
 	// tags under that repository, as the extra tags of push and copy are.
