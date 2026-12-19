@@ -21,8 +21,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -186,12 +188,23 @@ func fetchSourceManifests(ctx context.Context, displayStatus status.ManifestInde
 		if err := displayStatus.OnFetched(source, desc); err != nil {
 			return nil, err
 		}
+		if containsManifest(resolved, desc.Digest) {
+			// a manifest given more than once is listed once
+			continue
+		}
 		if desc, err = enrichDescriptor(ctx, target, desc, content); err != nil {
 			return nil, err
 		}
 		resolved = append(resolved, desc)
 	}
 	return resolved, nil
+}
+
+// containsManifest reports whether manifests already lists the digest.
+func containsManifest(manifests []ocispec.Descriptor, dgst digest.Digest) bool {
+	return slices.ContainsFunc(manifests, func(m ocispec.Descriptor) bool {
+		return m.Digest == dgst
+	})
 }
 
 func getPlatform(ctx context.Context, target oras.ReadOnlyTarget, manifest *ocispec.Manifest) (*ocispec.Platform, error) {
