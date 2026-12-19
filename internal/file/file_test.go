@@ -265,3 +265,43 @@ func TestFile_PrepareBlobContent_errOpenFile(t *testing.T) {
 		t.Fatalf("PrepareBlobContent() error = %v, wantErr %v", err, expected)
 	}
 }
+
+func TestFile_PrepareBlobContent_errDirectory(t *testing.T) {
+	dirPath := t.TempDir()
+	validDigest := digest.FromString("hello").String()
+
+	tests := []struct {
+		name   string
+		digest string
+		size   int64
+	}{
+		{
+			name:   "with digest and unknown size",
+			digest: validDigest,
+			size:   -1,
+		},
+		{
+			name:   "with digest and explicit size",
+			digest: validDigest,
+			size:   0,
+		},
+		{
+			name:   "without digest and explicit size",
+			digest: "",
+			size:   0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, rc, err := file.PrepareBlobContent(dirPath, blobMediaType, tt.digest, tt.size)
+			if rc != nil {
+				_ = rc.Close()
+				t.Errorf("PrepareBlobContent() returned non-nil reader for directory")
+			}
+			if err == nil || !strings.Contains(err.Error(), "is a directory") {
+				t.Fatalf("PrepareBlobContent() error = %v, want directory error", err)
+			}
+		})
+	}
+}
