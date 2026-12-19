@@ -372,6 +372,12 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		if err != nil {
 			return err
 		}
+		if cfgMediaType == "" {
+			// "config.json:" names no media type: use the same default as
+			// "config.json", instead of the layer media type that the file
+			// store gives a file pushed without one.
+			cfgMediaType = oras.MediaTypeUnknownConfig
+		}
 		// Add the config under its title, if one is set, so that the file
 		// store can find it by the name in the config descriptor.
 		name := option.AnnotationConfig
