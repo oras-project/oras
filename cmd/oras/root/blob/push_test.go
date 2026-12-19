@@ -21,7 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -295,4 +298,66 @@ func Test_pushCmd_negativeSize(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Test_pushCmd_registryRejectsChunks checks that the recommendation for a
+// registry without chunked upload support reaches the user when the registry
+// rejects a PATCH, as Google Artifact Registry does for the second chunk.
+func Test_pushCmd_registryRejectsChunks(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/test/blobs/uploads/":
+			w.Header().Set("Location", "/v2/test/blobs/uploads/session")
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPatch, r.Method == http.MethodDelete:
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// More than the default 8 MiB monolithic limit, so the push is chunked.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = io.Copy(w, io.LimitReader(zeroReader{}, 9<<20))
+		_ = w.Close()
+	}()
+	oldStdin := os.Stdin
+	os.Stdin = r
+	defer func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	}()
+
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--plain-http", u.Host + "/test", "-"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err = cmd.Execute()
+	if err == nil {
+		t.Fatal("Execute() error = nil, want a registry error")
+	}
+	if !strings.Contains(err.Error(), "405") {
+		t.Errorf("Execute() error = %v, want the 405 from the registry", err)
+	}
+	if want := "does not support chunked uploads"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Execute() error = %q, want it to contain the recommendation %q", err, want)
+	}
+}
+
+// zeroReader reads zeros.
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }

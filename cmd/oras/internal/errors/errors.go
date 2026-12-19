@@ -118,6 +118,18 @@ func ReportErrResp(errResp *errcode.ErrorResponse) error {
 	return errResp.Errors
 }
 
+// RecommendationOf returns the recommendation of the first *Error in the
+// chain of err, or "" if there is none. Error handlers that rebuild an error
+// from a wrapped *errcode.ErrorResponse use it to keep the recommendation
+// that the command attached.
+func RecommendationOf(err error) string {
+	var oerr *Error
+	if errors.As(err, &oerr) {
+		return oerr.Recommendation
+	}
+	return ""
+}
+
 // UnwrapCopyError extracts the underlying error from an oras.CopyError.
 // If err is of type *oras.CopyError, it returns the inner error (copyErr.Err).
 // Otherwise, it returns the original error unchanged.

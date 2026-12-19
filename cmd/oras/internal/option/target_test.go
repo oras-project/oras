@@ -898,3 +898,54 @@ func TestTarget_NewDeleters_ociLayoutValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestTarget_ModifyError_keepsRecommendation(t *testing.T) {
+	errResp := &errcode.ErrorResponse{
+		URL:        &url.URL{Host: "registry.example"},
+		StatusCode: http.StatusMethodNotAllowed,
+	}
+	opts := &Target{
+		Type:         TargetTypeRemote,
+		RawReference: "registry.example/test",
+	}
+	err := &oerrors.Error{
+		Err:            fmt.Errorf("failed to stream stdin to destination: %w", errResp),
+		Recommendation: "push from a file instead",
+	}
+	modified, got := opts.ModifyError(&cobra.Command{}, err)
+	if !modified {
+		t.Fatalf("Target.ModifyError() modified = false, want true")
+	}
+	var gotErr *oerrors.Error
+	if !errors.As(got, &gotErr) {
+		t.Fatalf("Target.ModifyError() error = %T, want *oerrors.Error", got)
+	}
+	if gotErr.Err.Error() != errResp.Error() {
+		t.Errorf("Target.ModifyError() Err = %v, want %v", gotErr.Err, errResp)
+	}
+	if want := "push from a file instead"; gotErr.Recommendation != want {
+		t.Errorf("Target.ModifyError() Recommendation = %q, want %q", gotErr.Recommendation, want)
+	}
+}
+
+func TestTarget_ModifyError_dockerHintTakesPrecedence(t *testing.T) {
+	opts := &Target{
+		Type:         TargetTypeRemote,
+		RawReference: "docker.io/alpine",
+	}
+	err := &oerrors.Error{
+		Err: &errcode.ErrorResponse{
+			URL:        &url.URL{Host: "registry-1.docker.io"},
+			StatusCode: http.StatusUnauthorized,
+		},
+		Recommendation: "a recommendation from the command",
+	}
+	_, got := opts.ModifyError(&cobra.Command{}, err)
+	var gotErr *oerrors.Error
+	if !errors.As(got, &gotErr) {
+		t.Fatalf("Target.ModifyError() error = %T, want *oerrors.Error", got)
+	}
+	if want := "Namespace seems missing"; !strings.HasPrefix(gotErr.Recommendation, want) {
+		t.Errorf("Target.ModifyError() Recommendation = %q, want the docker.io namespace hint", gotErr.Recommendation)
+	}
+}

@@ -44,11 +44,13 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 var ts *httptest.Server
@@ -2245,6 +2247,50 @@ func TestRemote_headerSetsUserAgent(t *testing.T) {
 			}
 			if got, want := <-received, "custom/1.0"; len(got) != 1 || got[0] != want {
 				t.Errorf("User-Agent = %q, want only %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRemote_ModifyError_errResponse(t *testing.T) {
+	errResp := &errcode.ErrorResponse{
+		URL:        &url.URL{Host: "registry.example"},
+		StatusCode: http.StatusMethodNotAllowed,
+	}
+	tests := []struct {
+		name               string
+		err                error
+		wantRecommendation string
+	}{
+		{"bare ErrorResponse", errResp, ""},
+		{
+			"keeps the recommendation of a wrapping Error",
+			&oerrors.Error{
+				Err:            fmt.Errorf("failed to stream stdin to destination: %w", errResp),
+				Recommendation: "push from a file instead",
+			},
+			"push from a file instead",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			modified, got := (&Remote{}).ModifyError(cmd, tt.err)
+			if !modified {
+				t.Fatalf("Remote.ModifyError() modified = false, want true")
+			}
+			var gotErr *oerrors.Error
+			if !errors.As(got, &gotErr) {
+				t.Fatalf("Remote.ModifyError() error = %T, want *oerrors.Error", got)
+			}
+			if gotErr.Err.Error() != errResp.Error() {
+				t.Errorf("Remote.ModifyError() Err = %v, want %v", gotErr.Err, errResp)
+			}
+			if gotErr.Recommendation != tt.wantRecommendation {
+				t.Errorf("Remote.ModifyError() Recommendation = %q, want %q", gotErr.Recommendation, tt.wantRecommendation)
+			}
+			if cmd.ErrPrefix() != oerrors.RegistryErrorPrefix {
+				t.Errorf("error prefix = %q, want %q", cmd.ErrPrefix(), oerrors.RegistryErrorPrefix)
 			}
 		})
 	}
