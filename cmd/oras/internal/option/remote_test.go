@@ -978,55 +978,67 @@ func TestRemote_parseCustomHeaders(t *testing.T) {
 		{
 			name:        "one name-value pair",
 			headerFlags: []string{"key:value"},
-			want:        map[string][]string{"key": {"value"}},
+			want:        http.Header{"Key": {"value"}},
 			wantErr:     false,
 		},
 		{
 			name:        "multiple name-value pairs",
 			headerFlags: []string{"key:value", "k:v"},
-			want:        map[string][]string{"key": {"value"}, "k": {"v"}},
+			want:        http.Header{"Key": {"value"}, "K": {"v"}},
 			wantErr:     false,
 		},
 		{
 			name:        "multiple name-value pairs with commas",
 			headerFlags: []string{"key:value,value2,value3", "k:v,v2,v3"},
-			want:        map[string][]string{"key": {"value,value2,value3"}, "k": {"v,v2,v3"}},
+			want:        http.Header{"Key": {"value,value2,value3"}, "K": {"v,v2,v3"}},
 			wantErr:     false,
 		},
 		{
 			name:        "empty string is a valid value",
 			headerFlags: []string{"k:", "key:value,value2,value3"},
-			want:        map[string][]string{"k": {""}, "key": {"value,value2,value3"}},
+			want:        http.Header{"K": {""}, "Key": {"value,value2,value3"}},
 			wantErr:     false,
 		},
 		{
 			name:        "multiple colons are allowed",
 			headerFlags: []string{"k::::v,v2,v3", "key:value,value2,value3"},
-			want:        map[string][]string{"k": {":::v,v2,v3"}, "key": {"value,value2,value3"}},
+			want:        http.Header{"K": {":::v,v2,v3"}, "Key": {"value,value2,value3"}},
 			wantErr:     false,
 		},
 		{
 			name:        "name with spaces",
 			headerFlags: []string{"bar   :b"},
-			want:        map[string][]string{"bar   ": {"b"}},
+			want:        http.Header{"bar   ": {"b"}},
 			wantErr:     false,
 		},
 		{
 			name:        "value with spaces",
 			headerFlags: []string{"foo:   a"},
-			want:        map[string][]string{"foo": {"   a"}},
+			want:        http.Header{"Foo": {"   a"}},
 			wantErr:     false,
 		},
 		{
 			name:        "repeated pairs",
 			headerFlags: []string{"key:value", "key:value"},
-			want:        map[string][]string{"key": {"value", "value"}},
+			want:        http.Header{"Key": {"value", "value"}},
 			wantErr:     false,
 		},
 		{
 			name:        "repeated name with different values",
 			headerFlags: []string{"key:value", "key:value2"},
-			want:        map[string][]string{"key": {"value", "value2"}},
+			want:        http.Header{"Key": {"value", "value2"}},
+			wantErr:     false,
+		},
+		{
+			name:        "names differing only in case share one header, in flag order",
+			headerFlags: []string{"X-Api-Key:value1", "x-api-key:value2", "X-API-KEY:value3"},
+			want:        http.Header{"X-Api-Key": {"value1", "value2", "value3"}},
+			wantErr:     false,
+		},
+		{
+			name:        "lowercase user-agent uses the canonical name",
+			headerFlags: []string{"user-agent:custom"},
+			want:        http.Header{"User-Agent": {"custom"}},
 			wantErr:     false,
 		},
 		{
@@ -1491,6 +1503,53 @@ func TestRemote_registryClientScopesCustomHeadersToRegistry(t *testing.T) {
 	}
 	if got := <-sinkHeader; got != "" {
 		t.Fatalf("different redirect origin received X-API-Key %q", got)
+	}
+}
+
+func TestRemote_registryClientKeepsMixedCaseHeaderOrder(t *testing.T) {
+	received := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var values []string
+		for _, v := range r.Header.Values("X-Api-Key") {
+			for _, part := range strings.Split(v, ",") {
+				values = append(values, strings.TrimSpace(part))
+			}
+		}
+		received <- values
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"value1", "value2"}
+	// The values used to be merged in map iteration order, so a single
+	// request could pass by chance. Build the client repeatedly.
+	for i := 0; i < 50; i++ {
+		opts := Remote{headerFlags: []string{"X-Api-Key: value1", "x-api-key: value2"}}
+		if err := opts.parseCustomHeaders(); err != nil {
+			t.Fatal(err)
+		}
+		client, err := newTestAuthClient(t, &opts, serverURL.Host, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-received; !reflect.DeepEqual(got, want) {
+			t.Fatalf("attempt %d: registry received X-Api-Key %q, want %q", i+1, got, want)
+		}
 	}
 }
 
