@@ -575,6 +575,55 @@ func Test_runPush_reproducible_unstableSDE(t *testing.T) {
 	}
 }
 
+func Test_runPush_configMediaType(t *testing.T) {
+	tests := []struct {
+		name   string
+		suffix string
+		want   string
+	}{
+		{"no media type", "", oras.MediaTypeUnknownConfig},
+		{"empty media type", ":", oras.MediaTypeUnknownConfig},
+		{"custom media type", ":application/vnd.test.config.v1+json", "application/vnd.test.config.v1+json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			configPath := filepath.Join(tmpDir, "config.json")
+			if err := os.WriteFile(configPath, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			filePath := filepath.Join(tmpDir, "hi.txt")
+			if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			exportPath := filepath.Join(tmpDir, "manifest.json")
+
+			if err := runPushCmd(t,
+				"--oci-layout",
+				"--disable-path-validation",
+				"--config", configPath+tt.suffix,
+				"--export-manifest", exportPath,
+				filepath.Join(tmpDir, "layout")+":v1",
+				filePath,
+			); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			content, err := os.ReadFile(exportPath)
+			if err != nil {
+				t.Fatalf("failed to read the exported manifest: %v", err)
+			}
+			var manifest ocispec.Manifest
+			if err := json.Unmarshal(content, &manifest); err != nil {
+				t.Fatalf("failed to parse the exported manifest: %v", err)
+			}
+			if got := manifest.Config.MediaType; got != tt.want {
+				t.Errorf("config media type = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func Test_runPushRecursive_errType(t *testing.T) {
 	// prepare
 	cmd := &cobra.Command{}
