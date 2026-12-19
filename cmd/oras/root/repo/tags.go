@@ -17,6 +17,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,6 +42,7 @@ type showTagsOptions struct {
 
 	last             string
 	excludeDigestTag bool
+	limit            int
 }
 
 func showTagsCmd() *cobra.Command {
@@ -85,13 +87,20 @@ func showTagsCmd() *cobra.Command {
 		Aliases: []string{"show-tags"},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
-			return option.Parse(cmd, &opts)
+			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			if opts.limit < 0 {
+				return fmt.Errorf("invalid limit %d: must be non-negative", opts.limit)
+			}
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return showTags(cmd, &opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.last, "last", "", "start after the tag specified by `last`")
+	cmd.Flags().IntVar(&opts.limit, "limit", 0, "[Experimental] maximum number of tags to list")
 	cmd.Flags().BoolVar(&opts.excludeDigestTag, "exclude-digest-tags", false, "[Preview] exclude all digest-like tags such as 'sha256-aaaa...'")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
@@ -161,6 +170,7 @@ func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget,
 		// tags in an OCI layout are stored with the repository prefix
 		last = targetPrefix + last
 	}
+	var emitted int
 	err := finder.Tags(ctx, last, func(tags []string) error {
 		if targetDigest == "" {
 			for _, tag := range tags {
@@ -176,6 +186,10 @@ func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget,
 				}
 				if err := handler.OnTagListed(tag); err != nil {
 					return err
+				}
+				emitted++
+				if opts.limit > 0 && emitted >= opts.limit {
+					return errLimitReached
 				}
 			}
 			return nil
@@ -206,6 +220,14 @@ func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget,
 			})
 		}
 
+		// All candidates on the current page are resolved before emitting so
+		// that tags can be emitted in page order while still applying the
+		// limit. Stopping resolution early once the limit is reached would
+		// require knowing which candidates match without resolving them,
+		// which is not possible, and would also change the concurrency and
+		// ordering guarantees of this path. Pagination itself stops
+		// immediately once the limit is reached (errLimitReached is returned
+		// from the page callback), so no subsequent pages are fetched.
 		g, groupCtx := errgroup.WithContext(ctx)
 		concurrency := opts.Concurrency.Concurrency
 		if concurrency <= 0 {
@@ -247,9 +269,16 @@ func doShowTags(ctx context.Context, finder option.ReadOnlyGraphTagFinderTarget,
 			if err := handler.OnTagListed(c.tag); err != nil {
 				return err
 			}
+			emitted++
+			if opts.limit > 0 && emitted >= opts.limit {
+				return errLimitReached
+			}
 		}
 		return nil
 	})
+	if errors.Is(err, errLimitReached) {
+		return handler.Render()
+	}
 	if err != nil {
 		return err
 	}
