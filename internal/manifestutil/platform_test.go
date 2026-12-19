@@ -211,6 +211,29 @@ func TestFilterIndex(t *testing.T) {
 	}
 }
 
+func TestFilterIndex_attestationNotMarkedSelected(t *testing.T) {
+	amd64 := ocispec.Descriptor{Digest: digest.FromString("amd64"), Platform: &ocispec.Platform{OS: "linux", Architecture: "amd64"}}
+	attestation := ocispec.Descriptor{
+		Digest:      digest.FromString("attestation"),
+		Platform:    &ocispec.Platform{OS: "unknown", Architecture: "unknown"},
+		Annotations: map[string]string{DockerReferenceDigestAnnotation: amd64.Digest.String()},
+	}
+	chainedAttestation := ocispec.Descriptor{
+		Digest:      digest.FromString("chained"),
+		Platform:    &ocispec.Platform{OS: "unknown", Architecture: "unknown"},
+		Annotations: map[string]string{DockerReferenceDigestAnnotation: attestation.Digest.String()},
+	}
+	index := ocispec.Index{Manifests: []ocispec.Descriptor{amd64, attestation, chainedAttestation}}
+
+	kept, unmatched := FilterIndex(index, []*ocispec.Platform{{OS: "unknown", Architecture: "unknown"}})
+	if len(kept) != 0 {
+		t.Errorf("FilterIndex() kept = %v, want empty (attestation must not be treated as a selected image)", kept)
+	}
+	if !slices.Equal(unmatched, []string{"unknown/unknown"}) {
+		t.Errorf("FilterIndex() unmatched = %q, want [\"unknown/unknown\"]", unmatched)
+	}
+}
+
 func TestAvailablePlatforms(t *testing.T) {
 	amd64 := &ocispec.Platform{OS: "linux", Architecture: "amd64"}
 	index := ocispec.Index{Manifests: []ocispec.Descriptor{
