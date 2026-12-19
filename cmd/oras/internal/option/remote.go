@@ -255,6 +255,9 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 			return nil, formatError(r, "expecting host:port:address[:address_port]")
 		}
 		host := parts[0]
+		if host == "" {
+			return nil, formatError(r, "host cannot be empty")
+		}
 		hostPort, err := parseResolvePort(parts[1])
 		if err != nil {
 			return nil, formatError(r, "expecting a host port from 1 to 65535")
@@ -485,7 +488,7 @@ func (remo *Remote) ForceTLS() {
 
 // isPlainHTTP returns the plain http flag for a given registry.
 func (remo *Remote) isPlainHTTP(registry string) bool {
-	plainHTTP, enforced := remo.plainHTTP()
+	plainHTTP, enforced := remo.PlainHTTPFlag()
 	if enforced {
 		return plainHTTP
 	}
@@ -495,7 +498,7 @@ func (remo *Remote) isPlainHTTP(registry string) bool {
 		return false
 	}
 	host, _, _ := net.SplitHostPort(registry)
-	if host == "localhost" || registry == "localhost" {
+	if strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost") {
 		// not specified, defaults to plain http for localhost
 		return true
 	}

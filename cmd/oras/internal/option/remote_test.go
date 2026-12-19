@@ -751,6 +751,20 @@ func TestRemote_default_localhost(t *testing.T) {
 	if got != true {
 		t.Fatalf("tls should be disabled when domain is localhost")
 	}
+
+	for _, reg := range []string{"LOCALHOST", "Localhost:9090"} {
+		if !opts.isPlainHTTP(reg) {
+			t.Fatalf("isPlainHTTP(%q) = false, want true", reg)
+		}
+	}
+
+	var zero Remote
+	if !zero.isPlainHTTP("localhost:5000") {
+		t.Fatal("zero-value Remote.isPlainHTTP(localhost:5000) = false, want true")
+	}
+	if zero.isPlainHTTP("registry.example.com") {
+		t.Fatal("zero-value Remote.isPlainHTTP(registry.example.com) = true, want false")
+	}
 }
 
 func TestRemote_isPlainHTTP_localhost(t *testing.T) {
@@ -807,6 +821,10 @@ func TestRemote_parseResolve_err(t *testing.T) {
 		{
 			name: "no host",
 			opts: &Remote{resolveFlag: []string{":port:address"}},
+		},
+		{
+			name: "no host with valid port and IP",
+			opts: &Remote{resolveFlag: []string{":443:127.0.0.1"}},
 		},
 		{
 			name: "no address",
