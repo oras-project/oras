@@ -335,7 +335,7 @@ func (remo *Remote) ConfigPath() (string, error) {
 
 func (remo *Remote) parseCustomHeaders() error {
 	if len(remo.headerFlags) != 0 {
-		headers := map[string][]string{}
+		headers := http.Header{}
 		for _, h := range remo.headerFlags {
 			name, value, found := strings.Cut(h, ":")
 			if !found || strings.TrimSpace(name) == "" {
@@ -343,12 +343,11 @@ func (remo *Remote) parseCustomHeaders() error {
 				// Reference: https://www.rfc-editor.org/rfc/rfc2616#section-4.2
 				return fmt.Errorf("invalid header: %q", h)
 			}
-			if strings.EqualFold(name, userAgentHeader) {
-				// The HTTP client looks up User-Agent by its canonical name.
-				// Any other spelling would be sent next to the default one.
-				name = userAgentHeader
-			}
-			headers[name] = append(headers[name], value)
+			// Add canonicalizes the name, so spellings that differ only in
+			// case share one entry and keep the order the flags were given.
+			// The HTTP client also looks up User-Agent by its canonical name,
+			// so any other spelling would be sent next to the default one.
+			headers.Add(name, value)
 		}
 		remo.headers = headers
 	}
