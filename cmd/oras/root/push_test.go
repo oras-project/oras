@@ -2387,3 +2387,82 @@ func Test_pushCmd_ociLayoutPathExtraTagsJSONOutput(t *testing.T) {
 		})
 	}
 }
+
+func Test_lookupFileAnnotations(t *testing.T) {
+	annotations := map[string]map[string]string{
+		option.AnnotationManifest: {"m": "1"},
+		option.AnnotationConfig:   {"c": "1"},
+		"a.txt":                   {"key": "a"},
+		"dir":                     {"key": "dir"},
+		"./b.txt":                 {"key": "b"},
+		"exact/./c.txt":           {"key": "exact"},
+		"exact/c.txt":             {"key": "cleaned"},
+	}
+	tests := []struct {
+		filename string
+		want     string
+		wantOK   bool
+	}{
+		{"a.txt", "a", true},
+		{"./a.txt", "a", true},
+		{"dir/", "dir", true},
+		{"./dir/", "dir", true},
+		{"b.txt", "b", true},
+		{"exact/./c.txt", "exact", true},
+		{"exact//c.txt", "cleaned", true},
+		{"missing.txt", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.filename, func(t *testing.T) {
+			got, ok := lookupFileAnnotations(annotations, tt.filename)
+			if ok != tt.wantOK {
+				t.Fatalf("lookupFileAnnotations(%q) ok = %v, want %v", tt.filename, ok, tt.wantOK)
+			}
+			if got["key"] != tt.want {
+				t.Errorf("lookupFileAnnotations(%q) key = %q, want %q", tt.filename, got["key"], tt.want)
+			}
+		})
+	}
+}
+
+func Test_runPush_annotationFileKeyMatchesCleanedPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+	if err := os.WriteFile("a.txt", []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join("dir", "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("dir", "sub", "z.txt"), []byte("z"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	annotationFile := "annotations.json"
+	if err := os.WriteFile(annotationFile, []byte(`{"a.txt":{"key":"a"},"dir":{"key":"dir"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := runPushCmdWithStdin(t, strings.NewReader(""),
+		"--oci-layout",
+		"--annotation-file", annotationFile,
+		"layout:v1",
+		"./a.txt",
+		"dir/",
+	); err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+
+	manifest := fetchOCIManifest(t, "layout", "v1")
+	if len(manifest.Layers) != 2 {
+		t.Fatalf("len(layers) = %d, want 2", len(manifest.Layers))
+	}
+	for i, want := range []struct{ title, key string }{{"a.txt", "a"}, {"dir", "dir"}} {
+		annos := manifest.Layers[i].Annotations
+		if annos[ocispec.AnnotationTitle] != want.title {
+			t.Errorf("layer[%d] title = %q, want %q", i, annos[ocispec.AnnotationTitle], want.title)
+		}
+		if annos["key"] != want.key {
+			t.Errorf("layer[%d] key = %q, want %q", i, annos["key"], want.key)
+		}
+	}
+}
