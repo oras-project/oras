@@ -21,10 +21,11 @@ import "time"
 // It rounds the duration to the nearest second, millisecond, or microsecond
 // depending on its value.
 func FormatDuration(d time.Duration) string {
+	abs := d.Abs()
 	switch {
-	case d > time.Second:
+	case abs > time.Second:
 		d = d.Round(time.Second)
-	case d > time.Millisecond:
+	case abs > time.Millisecond:
 		d = d.Round(time.Millisecond)
 	default:
 		d = d.Round(time.Microsecond)
