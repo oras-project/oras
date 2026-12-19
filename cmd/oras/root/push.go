@@ -257,6 +257,9 @@ func pushCmd() *cobra.Command {
 				if !opts.PathValidationDisabled && filepath.IsAbs(opts.stdinName) {
 					return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
 				}
+				if !opts.PathValidationDisabled && option.IsParentPath(opts.stdinName) {
+					return fmt.Errorf("%w: %s", option.ErrParentPathValidation, opts.stdinName)
+				}
 				for _, ref := range opts.FileRefs {
 					if ref == "-" {
 						continue

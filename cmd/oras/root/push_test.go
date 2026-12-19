@@ -1764,6 +1764,11 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 			wantErr: "absolute file paths are insecure",
 		},
 		{
+			name:    "parent stdin name rejected",
+			args:    []string{"--stdin-name", "../out.txt", "localhost:5000/test:v1", "-"},
+			wantErr: "file paths outside the current directory are insecure",
+		},
+		{
 			name:    "stdin name duplicates file name",
 			args:    []string{"--stdin-name", "hi.txt", "localhost:5000/test:v1", "hi.txt", "-"},
 			wantErr: `stdin name "hi.txt" duplicates the name of file "hi.txt"`,

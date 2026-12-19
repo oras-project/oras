@@ -48,7 +48,20 @@ const (
 var (
 	errAnnotationConflict = errors.New("`--annotation` and `--annotation-file` cannot be both specified")
 	errPathValidation     = errors.New("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check")
+	// ErrParentPathValidation is returned for a file path that leads outside
+	// the current directory. oras pull refuses such a path by default.
+	ErrParentPathValidation = errors.New("file paths outside the current directory are insecure and not recommended, and pulling them requires --allow-path-traversal. If it's intentional, use --disable-path-validation flag to skip this check")
 )
+
+// IsParentPath reports whether a relative path leads outside the current
+// directory, such as "../a.txt" or "dir/../../a.txt".
+func IsParentPath(path string) bool {
+	if filepath.IsAbs(path) {
+		return false
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(path))
+	return cleaned == ".." || strings.HasPrefix(cleaned, "../")
+}
 
 // Packer option struct.
 type Packer struct {
@@ -121,7 +134,7 @@ func (opts *Packer) ExportManifest(ctx context.Context, fetcher content.Fetcher,
 
 func (opts *Packer) Parse(cmd *cobra.Command) error {
 	if !opts.PathValidationDisabled {
-		var failedPaths []string
+		var failedPaths, parentPaths []string
 		for _, path := range opts.FileRefs {
 			// Remove the type if specified in the path <file>[:<type>] format
 			path, _, err := fileref.Parse(path, "")
@@ -130,10 +143,15 @@ func (opts *Packer) Parse(cmd *cobra.Command) error {
 			}
 			if filepath.IsAbs(path) {
 				failedPaths = append(failedPaths, path)
+			} else if IsParentPath(path) {
+				parentPaths = append(parentPaths, path)
 			}
 		}
 		if len(failedPaths) > 0 {
 			return fmt.Errorf("%w: %v", errPathValidation, strings.Join(failedPaths, ", "))
+		}
+		if len(parentPaths) > 0 {
+			return fmt.Errorf("%w: %v", ErrParentPathValidation, strings.Join(parentPaths, ", "))
 		}
 	}
 	return opts.parseAnnotations(cmd)
