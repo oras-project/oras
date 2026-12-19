@@ -80,3 +80,42 @@ func TestReadLine_err(t *testing.T) {
 		t.Errorf("ReadLine() = %v, want error", got)
 	}
 }
+
+type eofWithDataReader struct {
+	data []byte
+}
+
+func (r *eofWithDataReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestReadLine_DataWithEOF(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  []byte
+	}{
+		{"single byte with EOF", "a", []byte("a")},
+		{"final byte with EOF", "secret", []byte("secret")},
+		{"trailing CR with EOF", "secret\r", []byte("secret")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := iotest.ReadLine(&eofWithDataReader{data: []byte(tt.input)})
+			if err != nil {
+				t.Fatalf("ReadLine() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("ReadLine() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
