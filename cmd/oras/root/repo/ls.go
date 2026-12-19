@@ -38,6 +38,8 @@ import (
 	"oras.land/oras/internal/repository"
 )
 
+var errLimitReached = errors.New("limit reached")
+
 type repositoryOptions struct {
 	option.Remote
 	option.Common
@@ -46,6 +48,7 @@ type repositoryOptions struct {
 	namespace string
 	last      string
 	layout    string
+	limit     int
 }
 
 func emitRepositories(repos []string, namespace string, handler metadata.RepoListHandler) error {
@@ -105,7 +108,13 @@ func listCmd() *cobra.Command {
 		},
 		Aliases: []string{"list"},
 		PreRunE: func(cmd *cobra.Command, _ []string) error {
-			return option.Parse(cmd, &opts)
+			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			if opts.limit < 0 {
+				return fmt.Errorf("invalid limit %d: must be non-negative", opts.limit)
+			}
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -122,6 +131,7 @@ func listCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&opts.last, "last", "", "start after the repository specified by `last`")
+	cmd.Flags().IntVar(&opts.limit, "limit", 0, "[Experimental] maximum number of repositories to list")
 	cmd.Flags().StringVar(&opts.layout, "oci-layout-path", "", "[Experimental] list the repositories in the OCI image layout at `path`")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
@@ -140,14 +150,29 @@ func listRepository(cmd *cobra.Command, opts *repositoryOptions) error {
 	if err != nil {
 		return err
 	}
-	return doListRepository(ctx, reg, opts.last, opts.namespace, handler)
+	return doListRepository(ctx, reg, opts.last, opts.namespace, handler, opts.limit)
 }
 
-func doListRepository(ctx context.Context, reg *remote.Registry, last, namespace string, handler metadata.RepoListHandler) error {
+func doListRepository(ctx context.Context, reg *remote.Registry, last, namespace string, handler metadata.RepoListHandler, limit int) error {
+	var emitted int
 	err := reg.Repositories(ctx, scopeLast(last, namespace), func(repos []string) error {
-		return emitRepositories(repos, namespace, handler)
+		for _, repo := range repos {
+			if namespace == "" || strings.HasPrefix(repo, namespace) {
+				if err := handler.OnRepositoryListed(repo); err != nil {
+					return err
+				}
+				emitted++
+				if limit > 0 && emitted >= limit {
+					return errLimitReached
+				}
+			}
+		}
+		return nil
 	})
 
+	if errors.Is(err, errLimitReached) {
+		return handler.Render()
+	}
 	if err != nil {
 		var repoErr error
 		if namespace != "" {
@@ -183,13 +208,13 @@ func listLayoutRepository(cmd *cobra.Command, opts *repositoryOptions) error {
 	if err != nil {
 		return err
 	}
-	return doListLayoutRepository(ctx, store, opts.hostname, opts.last, opts.namespace, handler)
+	return doListLayoutRepository(ctx, store, opts.hostname, opts.last, opts.namespace, handler, opts.limit)
 }
 
 // doListLayoutRepository lists the repositories of the repository-qualified
 // tags (<registry>/<repository>:<tag>) in an OCI layout. Other tags are skipped.
 // If hostname is set, only its repositories are listed, without the registry.
-func doListLayoutRepository(ctx context.Context, lister registry.TagLister, hostname, last, namespace string, handler metadata.RepoListHandler) error {
+func doListLayoutRepository(ctx context.Context, lister registry.TagLister, hostname, last, namespace string, handler metadata.RepoListHandler, limit int) error {
 	set := make(map[string]struct{})
 	err := lister.Tags(ctx, "", func(tags []string) error {
 		for _, tag := range tags {
@@ -211,6 +236,20 @@ func doListLayoutRepository(ctx context.Context, lister registry.TagLister, host
 	repos := slices.Sorted(maps.Keys(set))
 	if last = scopeLast(last, namespace); last != "" {
 		repos = slices.DeleteFunc(repos, func(repo string) bool { return repo <= last })
+	}
+	// Apply namespace filtering before limiting so the limit counts only
+	// repositories that match the requested namespace.
+	if namespace != "" {
+		filtered := make([]string, 0, len(repos))
+		for _, repo := range repos {
+			if strings.HasPrefix(repo, namespace) {
+				filtered = append(filtered, repo)
+			}
+		}
+		repos = filtered
+	}
+	if limit > 0 && len(repos) > limit {
+		repos = repos[:limit]
 	}
 	if err := emitRepositories(repos, namespace, handler); err != nil {
 		return err
