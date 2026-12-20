@@ -634,7 +634,7 @@ var _ = Describe("OCI image layout users:", func() {
 		})
 
 		It("should push files with customized media types", func() {
-			layerType := "layer.type"
+			layerType := "layer/type"
 			tempDir := PrepareTempFiles()
 			ref := LayoutRef(tempDir, tag)
 			ORAS("push", Flags.Layout, ref, foobar.FileBarName+":"+layerType).
@@ -649,7 +649,7 @@ var _ = Describe("OCI image layout users:", func() {
 
 		It("should push files with manifest exported", func() {
 			tempDir := PrepareTempFiles()
-			layerType := "layer.type"
+			layerType := "layer/type"
 			exportPath := "packed.json"
 			ref := LayoutRef(tempDir, tag)
 			ORAS("push", ref, Flags.Layout, foobar.FileBarName+":"+layerType, "--export-manifest", exportPath).

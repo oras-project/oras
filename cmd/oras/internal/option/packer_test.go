@@ -125,6 +125,29 @@ func TestPacker_Parse_manifestExportPath(t *testing.T) {
 	}
 }
 
+func TestPacker_ParseFileMediaType(t *testing.T) {
+	for _, tt := range []struct {
+		ref     string
+		wantErr bool
+	}{
+		{"a.txt", false},
+		{"a.txt:", false},
+		{"a.txt:application/vnd.test+json", false},
+		{"a.txt:notamediatype", true},
+	} {
+		for _, disabled := range []bool{false, true} {
+			opts := Packer{FileRefs: []string{tt.ref}, PathValidationDisabled: disabled}
+			err := opts.Parse(nil)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Parse(%q) with PathValidationDisabled=%v error = %v, wantErr %v", tt.ref, disabled, err, tt.wantErr)
+			}
+			if tt.wantErr && (err == nil || !strings.Contains(err.Error(), "invalid media type of file")) {
+				t.Errorf("Parse(%q) error = %v, want an invalid media type error", tt.ref, err)
+			}
+		}
+	}
+}
+
 func TestPacker_parseAnnotations_err(t *testing.T) {
 	opts := Packer{
 		Annotation: Annotation{
