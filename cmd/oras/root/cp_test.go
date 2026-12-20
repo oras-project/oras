@@ -631,6 +631,8 @@ func Test_prepareCopyOption_noReferrers(t *testing.T) {
 func Test_getMountPoint(t *testing.T) {
 	registry1Repo1, _ := remote.NewRepository("localhost:5000/repo1")
 	registry1Repo2, _ := remote.NewRepository("localhost:5000/repo2")
+	registry1Repo2PlainHTTP, _ := remote.NewRepository("localhost:5000/repo2")
+	registry1Repo2PlainHTTP.Registry.PlainHTTP = true
 	registry2Repo1, _ := remote.NewRepository("localhost:6000/repo1")
 
 	tests := []struct {
@@ -641,6 +643,12 @@ func Test_getMountPoint(t *testing.T) {
 		fromPassword string
 		toUsername   string
 		toPassword   string
+		fromConfigs  []string
+		toConfigs    []string
+		fromCert     string
+		fromKey      string
+		toCert       string
+		toKey        string
 		wantRepo     bool
 		wantMount    string
 	}{
@@ -656,6 +664,15 @@ func Test_getMountPoint(t *testing.T) {
 			wantMount:    "repo1",
 		},
 		{
+			name:        "should mount: both remote, same registry, same registry configs",
+			src:         registry1Repo1,
+			dst:         registry1Repo2,
+			fromConfigs: []string{"/tmp/config.json"},
+			toConfigs:   []string{"/tmp/config.json"},
+			wantRepo:    true,
+			wantMount:   "repo1",
+		},
+		{
 			name:         "should not mount: both remote, same registry, different credentials",
 			src:          registry1Repo1,
 			dst:          registry1Repo2,
@@ -665,6 +682,41 @@ func Test_getMountPoint(t *testing.T) {
 			toPassword:   "pass2",
 			wantRepo:     false,
 			wantMount:    "",
+		},
+		{
+			name:        "should not mount: both remote, same registry, different registry configs",
+			src:         registry1Repo1,
+			dst:         registry1Repo2,
+			fromConfigs: []string{"/tmp/from-config.json"},
+			toConfigs:   []string{"/tmp/to-config.json"},
+			wantRepo:    false,
+			wantMount:   "",
+		},
+		{
+			name:        "should not mount: only source specifies registry config",
+			src:         registry1Repo1,
+			dst:         registry1Repo2,
+			fromConfigs: []string{"/tmp/from-config.json"},
+			wantRepo:    false,
+			wantMount:   "",
+		},
+		{
+			name:      "should not mount: different client certificates",
+			src:       registry1Repo1,
+			dst:       registry1Repo2,
+			fromCert:  "/tmp/from.crt",
+			fromKey:   "/tmp/from.key",
+			toCert:    "/tmp/to.crt",
+			toKey:     "/tmp/to.key",
+			wantRepo:  false,
+			wantMount: "",
+		},
+		{
+			name:      "should not mount: different plain HTTP scheme",
+			src:       registry1Repo1,
+			dst:       registry1Repo2PlainHTTP,
+			wantRepo:  false,
+			wantMount: "",
 		},
 		{
 			name:         "should not mount: both remote, different registries",
@@ -693,8 +745,14 @@ func Test_getMountPoint(t *testing.T) {
 			opts := &copyOptions{}
 			opts.From.Username = tt.fromUsername
 			opts.From.Secret = tt.fromPassword
+			opts.From.Configs = tt.fromConfigs
+			opts.From.CertFilePath = tt.fromCert
+			opts.From.KeyFilePath = tt.fromKey
 			opts.To.Username = tt.toUsername
 			opts.To.Secret = tt.toPassword
+			opts.To.Configs = tt.toConfigs
+			opts.To.CertFilePath = tt.toCert
+			opts.To.KeyFilePath = tt.toKey
 
 			gotMount, gotRepo := getMountPoint(tt.src, tt.dst, opts)
 			if gotRepo != tt.wantRepo {
