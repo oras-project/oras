@@ -77,18 +77,18 @@ func (target *BinaryTarget) ModifyError(cmd *cobra.Command, err error) (bool, er
 	}
 
 	err = copyErr.Err // extract the inner error
-	var errTarget Target
+	var errTarget *Target
 	switch copyErr.Origin {
 	case oras.CopyErrorOriginSource:
-		errTarget = target.From
+		errTarget = &target.From
 	case oras.CopyErrorOriginDestination:
-		errTarget = target.To
+		errTarget = &target.To
 	default:
 		_, err := target.modifyError(cmd, err)
 		return true, err
 	}
 
-	_, err = target.modifyError(cmd, err)
+	_, err = errTarget.ModifyError(cmd, err)
 	// Example: Error from source registry for "localhost:5000/test:v1":
 	// Example: Error from destination oci-layout for "oci-dir:v1":
 	cmd.SetErrPrefix(fmt.Sprintf("Error from %s %s for %q:", copyErr.Origin, errTarget.Type, errTarget.RawReference))

@@ -16,12 +16,19 @@ limitations under the License.
 package option
 
 import (
+	"crypto/tls"
 	"errors"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 func TestBinaryTarget_ModifyError(t *testing.T) {
@@ -101,6 +108,124 @@ func TestBinaryTarget_ModifyError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBinaryTarget_ModifyError_originIsolation(t *testing.T) {
+	tmpDir := t.TempDir()
+	fromConfig := filepath.Join(tmpDir, "from-config.json")
+	toConfig := filepath.Join(tmpDir, "to-config.json")
+	for _, p := range []string{fromConfig, toConfig} {
+		if err := os.WriteFile(p, []byte(`{}`), 0600); err != nil {
+			t.Fatalf("failed to write config %q: %v", p, err)
+		}
+	}
+
+	handshakeErr := &net.OpError{
+		Op:  "remote error",
+		Err: errors.New("tls: handshake failure"),
+	}
+
+	t.Run("destination credential error uses destination config", func(t *testing.T) {
+		target := &BinaryTarget{
+			From: Target{
+				Type:         TargetTypeRemote,
+				RawReference: "from.example/repo:v1",
+				Remote:       Remote{Configs: []string{fromConfig}},
+			},
+			To: Target{
+				Type:         TargetTypeRemote,
+				RawReference: "to.example/repo:v1",
+				Remote:       Remote{Configs: []string{toConfig}},
+			},
+		}
+		cmd := &cobra.Command{}
+		modified, err := target.ModifyError(cmd, &oras.CopyError{
+			Origin: oras.CopyErrorOriginDestination,
+			Err:    auth.ErrBasicCredentialNotFound,
+		})
+		if !modified {
+			t.Fatal("ModifyError() modified = false, want true")
+		}
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) {
+			t.Fatalf("ModifyError() error = %T, want *oerrors.Error", err)
+		}
+		if !strings.Contains(oerr.Recommendation, toConfig) {
+			t.Errorf("Recommendation = %q, want it to reference destination config %q", oerr.Recommendation, toConfig)
+		}
+		if strings.Contains(oerr.Recommendation, fromConfig) {
+			t.Errorf("Recommendation = %q, unexpectedly referenced source config %q", oerr.Recommendation, fromConfig)
+		}
+	})
+
+	t.Run("destination TLS key exchange error uses destination flag", func(t *testing.T) {
+		target := &BinaryTarget{
+			From: Target{
+				Type:         TargetTypeRemote,
+				RawReference: "from.example/repo:v1",
+				Remote: Remote{
+					flagPrefix:   "from-",
+					KeyExchanges: []string{"x25519"},
+					keyExchanges: []tls.CurveID{tls.X25519},
+				},
+			},
+			To: Target{
+				Type:         TargetTypeRemote,
+				RawReference: "to.example/repo:v1",
+				Remote: Remote{
+					flagPrefix:   "to-",
+					KeyExchanges: []string{"p256"},
+					keyExchanges: []tls.CurveID{tls.CurveP256},
+				},
+			},
+		}
+		cmd := &cobra.Command{}
+		modified, err := target.ModifyError(cmd, &oras.CopyError{
+			Origin: oras.CopyErrorOriginDestination,
+			Err:    handshakeErr,
+		})
+		if !modified {
+			t.Fatal("ModifyError() modified = false, want true")
+		}
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) {
+			t.Fatalf("ModifyError() error = %T, want *oerrors.Error", err)
+		}
+		if !strings.Contains(oerr.Recommendation, "--to-tls-key-exchange (p256)") {
+			t.Errorf("Recommendation = %q, want --to-tls-key-exchange (p256)", oerr.Recommendation)
+		}
+	})
+
+	t.Run("source TLS handshake error does not fall through to destination key exchange", func(t *testing.T) {
+		target := &BinaryTarget{
+			From: Target{
+				Type:         TargetTypeRemote,
+				RawReference: "from.example/repo:v1",
+				Remote:       Remote{flagPrefix: "from-"},
+			},
+			To: Target{
+				Type:         TargetTypeRemote,
+				RawReference: "to.example/repo:v1",
+				Remote: Remote{
+					flagPrefix:   "to-",
+					KeyExchanges: []string{"p256"},
+					keyExchanges: []tls.CurveID{tls.CurveP256},
+				},
+			},
+		}
+		cmd := &cobra.Command{}
+		modified, err := target.ModifyError(cmd, &oras.CopyError{
+			Origin: oras.CopyErrorOriginSource,
+			Err:    handshakeErr,
+		})
+		if !modified {
+			t.Fatal("ModifyError() modified = false, want true")
+		}
+		var oerr *oerrors.Error
+		if errors.As(err, &oerr) {
+			t.Errorf("ModifyError() unexpectedly wrapped source error with destination recommendation: %q", oerr.Recommendation)
+		}
+	})
 }
 
 func TestBinaryTarget_Parse_resolveFlag(t *testing.T) {
