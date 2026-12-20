@@ -2524,3 +2524,35 @@ func Test_runPush_annotationFileKeyMatchesCleanedPath(t *testing.T) {
 		}
 	}
 }
+
+func Test_pushCmd_repeatedExtraTagListedOnce(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	layoutDir := filepath.Join(tempDir, "layout")
+
+	cmd := pushCmd()
+	var out strings.Builder
+	cmd.SetArgs([]string{"--oci-layout", "--format", "json", "--disable-path-validation", layoutDir + ":v1,v2,v2,v1", filePath})
+	cmd.SetOut(&out)
+	cmd.SetErr(&strings.Builder{})
+	cmd.SetContext(context.Background())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var doc struct {
+		ReferenceAsTags []string `json:"referenceAsTags"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+	}
+	want := []string{layoutDir + ":v1", layoutDir + ":v2"}
+	got := doc.ReferenceAsTags
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("referenceAsTags = %q, want %q", got, want)
+	}
+}

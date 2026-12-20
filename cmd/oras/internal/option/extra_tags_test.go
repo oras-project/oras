@@ -17,6 +17,7 @@ package option
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/errdef"
@@ -273,6 +274,30 @@ func TestValidateOCILayoutRefNames(t *testing.T) {
 			}
 			if tt.wantErr && !errors.Is(err, errdef.ErrInvalidReference) {
 				t.Fatalf("ValidateOCILayoutRefNames(%q) error = %v, want ErrInvalidReference", tt.refs, err)
+			}
+		})
+	}
+}
+
+func TestUniqueExtraTags(t *testing.T) {
+	tests := []struct {
+		name      string
+		reference string
+		tags      []string
+		want      []string
+	}{
+		{"no tags", "v1", nil, nil},
+		{"distinct tags", "v1", []string{"a", "b"}, []string{"a", "b"}},
+		{"repeated tag", "v1", []string{"a", "b", "a", "a"}, []string{"a", "b"}},
+		{"same as the reference", "v1", []string{"a", "v1"}, []string{"a"}},
+		{"no reference", "", []string{"a", "a"}, []string{"a"}},
+		{"empty tags are kept for validation", "", []string{"a", ""}, []string{"a", ""}},
+		{"empty reference does not hide an empty tag", "", []string{""}, []string{""}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := UniqueExtraTags(tt.reference, tt.tags); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("UniqueExtraTags(%q, %v) = %v, want %v", tt.reference, tt.tags, got, tt.want)
 			}
 		})
 	}

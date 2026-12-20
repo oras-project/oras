@@ -79,7 +79,7 @@ func tagCmd() *cobra.Command {
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
-			opts.targetRefs = args[1:]
+			opts.targetRefs = option.UniqueExtraTags("", args[1:])
 			if err := option.Parse(cmd, &opts); err != nil {
 				var inner *oerrors.Error
 				if errors.As(err, &inner) {

@@ -192,6 +192,7 @@ func pushCmd() *cobra.Command {
 			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
+			opts.extraRefs = option.UniqueExtraTags(opts.Reference, opts.extraRefs)
 			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
 				return err
 			}
