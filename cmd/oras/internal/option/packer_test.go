@@ -52,6 +52,45 @@ func TestPacker_ParseAbsolutePathWarning(t *testing.T) {
 	}
 }
 
+func TestPacker_ParseParentPath(t *testing.T) {
+	for _, path := range []string{"../test.txt", "dir/../../test.txt", "..", "../dir/:application/vnd.test"} {
+		opts := Packer{FileRefs: []string{"ok.txt", path}}
+		err := opts.Parse(nil)
+		if !errors.Is(err, ErrParentPathValidation) || !strings.Contains(err.Error(), "--allow-path-traversal") {
+			t.Fatalf("Parse(%q) error = %v, want %v", path, err, ErrParentPathValidation)
+		}
+		if strings.Contains(err.Error(), "ok.txt") {
+			t.Errorf("Parse(%q) error = %v, want only the parent path listed", path, err)
+		}
+
+		opts = Packer{FileRefs: []string{path}, PathValidationDisabled: true}
+		if err := opts.Parse(nil); err != nil {
+			t.Errorf("Parse(%q) with --disable-path-validation error = %v, want nil", path, err)
+		}
+	}
+}
+
+func TestIsParentPath(t *testing.T) {
+	tests := map[string]bool{
+		"a.txt":                            false,
+		"./a.txt":                          false,
+		"dir/../a.txt":                     false,
+		"..a.txt":                          false,
+		"dir/..":                           false,
+		"..":                               true,
+		"../a.txt":                         true,
+		"./../a.txt":                       true,
+		"dir/../../a":                      true,
+		"../dir/":                          true,
+		string(filepath.Separator) + "abs": false,
+	}
+	for path, want := range tests {
+		if got := IsParentPath(path); got != want {
+			t.Errorf("IsParentPath(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestPacker_Parse_manifestExportPath(t *testing.T) {
 	tmpDir := t.TempDir()
 	existingFile := filepath.Join(tmpDir, "manifest.json")

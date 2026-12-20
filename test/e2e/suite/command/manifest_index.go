@@ -124,7 +124,8 @@ var _ = Describe("1.1 registry users:", func() {
 			artifactType := "application/vnd.test-example"
 			ORAS("push", "--artifact-type", artifactType,
 				RegistryRef(ZOTHost, testRepo, "with-artifact-type"),
-				"../../testdata/files/foobar/bar:application/octet-stream").
+				"foobar/bar:application/octet-stream").
+				WithWorkDir(PrepareTempFiles()).
 				MatchKeyWords("Pushed",
 					"ArtifactType", artifactType).Exec()
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "latest"), "with-artifact-type").
@@ -568,7 +569,8 @@ var _ = Describe("OCI image layout users:", func() {
 			artifactType := "application/vnd.test-example"
 			ORAS("push", "--artifact-type", artifactType,
 				Flags.Layout, LayoutRef(root, "with-artifact-type"),
-				"../../testdata/files/foobar/bar:application/octet-stream").
+				"foobar/bar:application/octet-stream").
+				WithWorkDir(PrepareTempFiles()).
 				MatchKeyWords("Pushed",
 					"ArtifactType", artifactType).Exec()
 			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(root, "latest"), "with-artifact-type").
