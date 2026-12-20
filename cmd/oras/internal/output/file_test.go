@@ -18,6 +18,7 @@ package output
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -121,4 +122,22 @@ func TestWriteFile_longBasename(t *testing.T) {
 		t.Errorf("content = %q", got)
 	}
 	assertNoTempFiles(t, dir, 1)
+}
+
+func TestWriteFile_missingDirectoryReportsPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "out.json")
+	err := WriteFile(path, func(w io.Writer) error {
+		_, err := io.WriteString(w, "content")
+		return err
+	})
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("error = %v, want fs.ErrNotExist", err)
+	}
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != path {
+		t.Errorf("error = %v, want a path error for %q", err, path)
+	}
+	if strings.Contains(err.Error(), ".oras-tmp-") {
+		t.Errorf("error = %v, want no temporary file name", err)
+	}
 }

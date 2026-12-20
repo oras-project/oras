@@ -20,6 +20,7 @@ package output
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -189,4 +190,27 @@ func TestWriteFile_readOnlyDir(t *testing.T) {
 		t.Errorf("content = %q, want the original content", got)
 	}
 	assertNoTempFiles(t, dir, 1)
+}
+
+func TestWriteFile_readOnlyDirectoryReportsPath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only directory")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	path := filepath.Join(dir, "out.json")
+	err := WriteFile(path, func(w io.Writer) error {
+		_, err := io.WriteString(w, "content")
+		return err
+	})
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("error = %v, want fs.ErrPermission", err)
+	}
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != path {
+		t.Errorf("error = %v, want a path error for %q", err, path)
+	}
 }
