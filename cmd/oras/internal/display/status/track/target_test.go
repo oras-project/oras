@@ -523,3 +523,162 @@ func Test_unsafePusherGraphTarget_UnsafePush_alreadyExistsZeroDescriptor(t *test
 		t.Fatalf("expected original descriptor to be preserved rather than overwritten with zero-value descriptor; output:\n%s", out)
 	}
 }
+
+type failingGraphTarget struct {
+	oras.GraphTarget
+	pushErr error
+}
+
+func (t *failingGraphTarget) Push(context.Context, ocispec.Descriptor, io.Reader) error {
+	return t.pushErr
+}
+
+type failingReferenceGraphTarget struct {
+	oras.GraphTarget
+	pushRefErr error
+}
+
+func (t *failingReferenceGraphTarget) PushReference(context.Context, ocispec.Descriptor, io.Reader, string) error {
+	return t.pushRefErr
+}
+
+type mockCloseTracker struct {
+	updateErr error
+	closed    bool
+}
+
+func (m *mockCloseTracker) Update(progress.Status) error { return m.updateErr }
+func (m *mockCloseTracker) Fail(error) error             { return nil }
+func (m *mockCloseTracker) Close() error {
+	m.closed = true
+	return nil
+}
+
+type mockReportManager struct {
+	tracker progress.Tracker
+}
+
+func (m *mockReportManager) Track(ocispec.Descriptor) (progress.Tracker, error) {
+	return m.tracker, nil
+}
+func (m *mockReportManager) Close() error { return nil }
+
+func Test_graphTarget_Push_errorReportsFailure(t *testing.T) {
+	reader, device, err := testutils.NewPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = device.Close() }()
+
+	wantErr := errors.New("push failed")
+	prompt := map[progress.State]string{
+		progress.StateInitialized:  "Uploading",
+		progress.StateTransmitting: "Uploading",
+		progress.StateTransmitted:  "Uploaded",
+	}
+	target, err := NewTarget(&failingGraphTarget{GraphTarget: memory.New(), pushErr: wantErr}, prompt, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromString("payload"),
+		Size:      7,
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "fail.bin",
+		},
+	}
+	if err := target.Push(t.Context(), desc, strings.NewReader("payload")); !errors.Is(err, wantErr) {
+		t.Fatalf("Push() err = %v, want %v", err, wantErr)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := testutils.MatchPipe(reader, device, "✗", "fail.bin"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Test_referenceGraphTarget_PushReference_errorAndAlreadyExists(t *testing.T) {
+	t.Run("error reports failure", func(t *testing.T) {
+		reader, device, err := testutils.NewPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = device.Close() }()
+
+		wantErr := errors.New("push reference failed")
+		prompt := map[progress.State]string{
+			progress.StateInitialized:  "Uploading",
+			progress.StateTransmitting: "Uploading",
+			progress.StateTransmitted:  "Uploaded",
+		}
+		target, err := NewTarget(&failingReferenceGraphTarget{GraphTarget: memory.New(), pushRefErr: wantErr}, prompt, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromString("manifest"),
+			Size:      8,
+			Annotations: map[string]string{
+				ocispec.AnnotationTitle: "manifest.json",
+			},
+		}
+		rp := target.(registry.ReferencePusher)
+		if err := rp.PushReference(t.Context(), desc, strings.NewReader("manifest"), "v1"); !errors.Is(err, wantErr) {
+			t.Fatalf("PushReference() err = %v, want %v", err, wantErr)
+		}
+		if err := target.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := testutils.MatchPipe(reader, device, "✗", "manifest.json"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("already exists reports done", func(t *testing.T) {
+		reader, device, err := testutils.NewPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = device.Close() }()
+
+		prompt := map[progress.State]string{
+			progress.StateInitialized:  "Uploading",
+			progress.StateTransmitting: "Uploading",
+			progress.StateTransmitted:  "Uploaded",
+		}
+		target, err := NewTarget(&failingReferenceGraphTarget{GraphTarget: memory.New(), pushRefErr: errdef.ErrAlreadyExists}, prompt, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromString("manifest"),
+			Size:      8,
+		}
+		rp := target.(registry.ReferencePusher)
+		if err := rp.PushReference(t.Context(), desc, strings.NewReader("manifest"), "v1"); !errors.Is(err, errdef.ErrAlreadyExists) {
+			t.Fatalf("PushReference() err = %v, want ErrAlreadyExists", err)
+		}
+		if err := target.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := testutils.MatchPipe(reader, device, "Uploaded", "100.00%", desc.Digest.String()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func Test_graphTarget_Report_closesTrackerOnUpdateError(t *testing.T) {
+	wantErr := errors.New("update failed")
+	tracker := &mockCloseTracker{updateErr: wantErr}
+	target := NewTargetWithManager(memory.New(), &mockReportManager{tracker: tracker})
+	if err := target.Report(ocispec.Descriptor{Size: 10}, progress.StateExists); !errors.Is(err, wantErr) {
+		t.Fatalf("Report() err = %v, want %v", err, wantErr)
+	}
+	if !tracker.closed {
+		t.Error("expected Report() to close tracker even when Update fails")
+	}
+}

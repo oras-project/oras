@@ -146,10 +146,12 @@ func (t *graphTarget) Push(ctx context.Context, expected ocispec.Descriptor, con
 	if err := t.GraphTarget.Push(ctx, expected, r); err != nil {
 		if errors.Is(err, errdef.ErrAlreadyExists) {
 			// allowed error types in oras-go oci and memory store
-			if err := progress.Done(r.Tracker()); err != nil {
-				return err
+			if doneErr := progress.Done(r.Tracker()); doneErr != nil {
+				return doneErr
 			}
+			return err
 		}
+		_ = r.Tracker().Fail(err)
 		return err
 	}
 	return progress.Done(r.Tracker())
@@ -165,8 +167,14 @@ func (rgt *referenceGraphTarget) PushReference(ctx context.Context, expected oci
 	if err := progress.Start(r.Tracker()); err != nil {
 		return err
 	}
-	err = rgt.GraphTarget.(registry.ReferencePusher).PushReference(ctx, expected, r, reference)
-	if err != nil {
+	if err := rgt.GraphTarget.(registry.ReferencePusher).PushReference(ctx, expected, r, reference); err != nil {
+		if errors.Is(err, errdef.ErrAlreadyExists) {
+			if doneErr := progress.Done(r.Tracker()); doneErr != nil {
+				return doneErr
+			}
+			return err
+		}
+		_ = r.Tracker().Fail(err)
 		return err
 	}
 	return progress.Done(r.Tracker())
@@ -229,6 +237,7 @@ func (t *graphTarget) Report(desc ocispec.Descriptor, state progress.State) erro
 		State:  state,
 		Offset: desc.Size,
 	}); err != nil {
+		_ = tracker.Close()
 		return err
 	}
 	return tracker.Close()
