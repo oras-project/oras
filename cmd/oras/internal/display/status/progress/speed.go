@@ -57,5 +57,13 @@ func (w *speedWindow) Mean() float64 {
 	begin := (w.next - w.size + len(w.point)) % len(w.point)
 	end := (begin - 1 + w.size) % w.size
 
-	return float64(w.point[end].offset-w.point[begin].offset) / w.point[end].time.Sub(w.point[begin].time).Seconds()
+	elapsed := w.point[end].time.Sub(w.point[begin].time).Seconds()
+	if elapsed <= 0 {
+		return 0
+	}
+	delta := w.point[end].offset - w.point[begin].offset
+	if delta <= 0 {
+		return 0
+	}
+	return float64(delta) / elapsed
 }
