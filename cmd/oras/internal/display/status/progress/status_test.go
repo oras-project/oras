@@ -19,9 +19,11 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/display/status/progress/humanize"
@@ -405,6 +407,83 @@ func Test_status_Render_narrowWidth(t *testing.T) {
 		if got[0] == "" {
 			t.Errorf("done Render(%d) returned empty primary line", width)
 		}
+	}
+}
+
+func Test_status_Render_narrowWidthANSIIntegrity(t *testing.T) {
+	escRegexp := regexp.MustCompile("\x1b\\[[0-9;]*m")
+	desc := ocispec.Descriptor{
+		MediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip",
+		Size:      1000,
+		Digest:    "sha256:c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646",
+		Annotations: map[string]string{
+			ocispec.AnnotationTitle: "hello.bin",
+		},
+	}
+
+	assertBalancedANSI := func(t *testing.T, label string, width int, line string) {
+		t.Helper()
+		stripped := escRegexp.ReplaceAllString(line, "")
+		if strings.ContainsRune(stripped, '\x1b') {
+			t.Errorf("%s width=%d contains truncated/malformed escape sequence: %q", label, width, line)
+		}
+		styled := false
+		for _, seq := range escRegexp.FindAllString(line, -1) {
+			if seq == "\x1b[0m" || seq == "\x1b[m" {
+				styled = false
+			} else {
+				styled = true
+			}
+		}
+		if styled {
+			t.Errorf("%s width=%d has unclosed ANSI color escape: %q", label, width, line)
+		}
+	}
+
+	for width := 0; width <= 80; width++ {
+		inProgress := &status{
+			text:       "Uploading",
+			startTime:  time.Now().Add(-time.Second * 10),
+			descriptor: desc,
+			offset:     500, // 50% progress bar so progressColor spans 10 spaces
+			total:      humanize.ToBytes(desc.Size),
+			speed:      newSpeedWindow(10),
+		}
+		line := inProgress.Render(width)[0]
+		assertBalancedANSI(t, "in-progress", width, line)
+
+		done := &status{
+			done:       true,
+			text:       "Uploaded",
+			startTime:  time.Now().Add(-time.Second * 10),
+			endTime:    time.Now(),
+			descriptor: desc,
+			offset:     desc.Size,
+			total:      humanize.ToBytes(desc.Size),
+			speed:      newSpeedWindow(10),
+		}
+		doneLine := done.Render(width)[0]
+		assertBalancedANSI(t, "done", width, doneLine)
+	}
+
+	// Verify exact visible truncation inside the colored progress bar.
+	s := &status{
+		text:       "Test",
+		startTime:  time.Now().Add(-time.Second * 100),
+		descriptor: desc,
+		offset:     500,
+		total:      humanize.ToBytes(desc.Size),
+		speed:      newSpeedWindow(10),
+	}
+	// Right side is " 500.00/1000  B  50.00%  1m40s" (30 runes).
+	// Width 35 leaves 4 visible runes for left + "." = 5 runes ("⠋ [ .").
+	got := s.Render(35)[0]
+	stripped := escRegexp.ReplaceAllString(got, "")
+	if gotLen := utf8.RuneCountInString(stripped); gotLen != 35 {
+		t.Errorf("visible width = %d, want 35 (line=%q, stripped=%q)", gotLen, got, stripped)
+	}
+	if !strings.HasPrefix(stripped, "⠋ [ .") {
+		t.Errorf("stripped line = %q, want prefix %q", stripped, "⠋ [ .")
 	}
 }
 
