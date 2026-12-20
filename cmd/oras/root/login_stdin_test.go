@@ -130,3 +130,38 @@ func Test_loginCmd_interactiveStdinError(t *testing.T) {
 		}
 	}
 }
+
+func Test_loginCmd_emptySecretFromStdin(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		stdin   string
+		wantErr string
+	}{
+		{"empty password", []string{"-u", "alice", "--password-stdin"}, "", "the password read from stdin is empty"},
+		{"password of only a newline", []string{"-u", "alice", "--password-stdin"}, "\n", "the password read from stdin is empty"},
+		{"password without username", []string{"--password-stdin"}, "", "the password read from stdin is empty"},
+		{"empty identity token", []string{"--identity-token-stdin"}, "", "the identity token read from stdin is empty"},
+		{"identity token of only a carriage return and newline", []string{"--identity-token-stdin"}, "\r\n", "the identity token read from stdin is empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var outBuf bytes.Buffer
+			cmd := loginCmd()
+			cmd.SetIn(strings.NewReader(tt.stdin))
+			cmd.SetOut(&outBuf)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(append([]string{"--plain-http", "--registry-config", filepath.Join(t.TempDir(), "config.json")}, append(tt.args, "localhost:5000")...))
+
+			err := cmd.Execute()
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("loginCmd() error = %v, want %q", err, tt.wantErr)
+			}
+			for _, prompt := range []string{"Username: ", "Password: ", "Token: "} {
+				if strings.Contains(outBuf.String(), prompt) {
+					t.Errorf("output has the prompt %q, want no prompt", prompt)
+				}
+			}
+		})
+	}
+}

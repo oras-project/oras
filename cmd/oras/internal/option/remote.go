@@ -175,6 +175,12 @@ func CheckStdinConflict(flags *pflag.FlagSet) error {
 	return nil
 }
 
+// SecretFromStdin reports whether the password or identity token is read from
+// stdin, which is then read to the end and cannot be prompted again.
+func (remo *Remote) SecretFromStdin() bool {
+	return remo.secretFromStdin
+}
+
 // Parse tries to read password with optional cmd prompt.
 func (remo *Remote) Parse(cmd *cobra.Command) error {
 	usernameAndIDTokenFlags := []string{remo.flagPrefix + usernameFlag, remo.flagPrefix + identityTokenFlag}
