@@ -128,7 +128,7 @@ func (rt *readTrackerWriteTo) WriteTo(w io.Writer) (int64, error) {
 	}
 	n, err := rt.base.(io.WriterTo).WriteTo(wt)
 	rt.offset = wt.offset
-	if err != nil && wt.trackerErr == nil {
+	if err != nil && !wt.failed {
 		if failErr := rt.tracker.Fail(err); failErr != nil {
 			return n, failErr
 		}
@@ -138,10 +138,10 @@ func (rt *readTrackerWriteTo) WriteTo(w io.Writer) (int64, error) {
 
 // writeTracker tracks the transmission based on the write operation.
 type writeTracker struct {
-	base       io.Writer
-	tracker    Tracker
-	offset     int64
-	trackerErr error
+	base    io.Writer
+	tracker Tracker
+	offset  int64
+	failed  bool
 }
 
 // Write writes to the base writer and updates the status.
@@ -155,13 +155,12 @@ func (wt *writeTracker) Write(p []byte) (int, error) {
 			State:  StateTransmitting,
 			Offset: wt.offset,
 		}); updateErr != nil {
-			wt.trackerErr = updateErr
 			err = updateErr
 		}
 	}
 	if err != nil {
+		wt.failed = true
 		if failErr := wt.tracker.Fail(err); failErr != nil {
-			wt.trackerErr = failErr
 			return n, failErr
 		}
 	}
