@@ -400,7 +400,7 @@ func (e multiErrWithIs) Unwrap() []error {
 }
 
 func (e multiErrWithIs) Is(target error) bool {
-	return errors.Is(auth.ErrBasicCredentialNotFound, target)
+	return errors.Is(target, auth.ErrBasicCredentialNotFound)
 }
 
 func TestTrimErrBasicCredentialNotFound_nonMatchingMultiErrorTerminates(t *testing.T) {
