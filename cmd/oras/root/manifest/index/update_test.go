@@ -21,11 +21,14 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/content/oci"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/internal/docker"
 )
@@ -511,5 +514,85 @@ func Test_updateCmd_invalidHeader(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || err.Error() != `invalid header: "invalid"` {
 		t.Fatalf("got %v, want invalid header error", err)
+	}
+}
+
+func Test_updateCmd_artifactTypeNonOCI(t *testing.T) {
+	layoutDir := t.TempDir()
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatalf("oci.New() error = %v", err)
+	}
+	listBytes := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.list.v2+json","manifests":[]}`)
+	desc := content.NewDescriptorFromBytes(docker.MediaTypeManifestList, listBytes)
+	if err := store.Push(t.Context(), desc, bytes.NewReader(listBytes)); err != nil {
+		t.Fatalf("store.Push() error = %v", err)
+	}
+	if err := store.Tag(t.Context(), desc, "v1"); err != nil {
+		t.Fatalf("store.Tag() error = %v", err)
+	}
+
+	cmd := updateCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{
+		"--oci-layout", layoutDir + ":v1",
+		"--artifact-type", "application/vnd.example.v1",
+	})
+
+	err = cmd.Execute()
+	if err == nil {
+		t.Fatal("updateCmd() succeeded on Docker manifest list with --artifact-type, want error")
+	}
+	if !strings.Contains(err.Error(), "does not support artifact type") {
+		t.Errorf("updateCmd() error = %q, want message containing %q", err.Error(), "does not support artifact type")
+	}
+}
+
+func Test_setArtifactType(t *testing.T) {
+	tests := []struct {
+		name         string
+		mediaType    string
+		existing     string
+		artifactType string
+		want         string
+		wantErr      bool
+	}{
+		{
+			name:         "set on OCI index",
+			mediaType:    ocispec.MediaTypeImageIndex,
+			artifactType: "application/vnd.example.v1",
+			want:         "application/vnd.example.v1",
+		},
+		{
+			name:         "clear on OCI index",
+			mediaType:    ocispec.MediaTypeImageIndex,
+			existing:     "application/vnd.example.v1",
+			artifactType: "",
+			want:         "",
+		},
+		{
+			name:         "reject set on docker manifest list",
+			mediaType:    docker.MediaTypeManifestList,
+			artifactType: "application/vnd.example.v1",
+			wantErr:      true,
+		},
+		{
+			name:         "reject clear on docker manifest list",
+			mediaType:    docker.MediaTypeManifestList,
+			artifactType: "",
+			wantErr:      true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			index := ocispec.Index{MediaType: tt.mediaType, ArtifactType: tt.existing}
+			if err := setArtifactType(&index, tt.artifactType); (err != nil) != tt.wantErr {
+				t.Fatalf("setArtifactType() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if index.ArtifactType != tt.want {
+				t.Errorf("setArtifactType() ArtifactType = %q, want %q", index.ArtifactType, tt.want)
+			}
+		})
 	}
 }

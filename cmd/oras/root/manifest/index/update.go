@@ -146,7 +146,9 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		return err
 	}
 	if cmd.Flags().Changed("artifact-type") {
-		index.ArtifactType = opts.artifactType
+		if err := setArtifactType(&index, opts.artifactType); err != nil {
+			return err
+		}
 	}
 	if err := setAnnotations(&index, opts.Annotations[option.AnnotationManifest]); err != nil {
 		return err
@@ -210,6 +212,15 @@ func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, 
 		index.MediaType = desc.MediaType
 	}
 	return index, nil
+}
+
+// setArtifactType sets or clears the artifactType field on an OCI image index.
+func setArtifactType(index *ocispec.Index, artifactType string) error {
+	if index.MediaType != ocispec.MediaTypeImageIndex {
+		return fmt.Errorf("cannot set artifact type: media type %s does not support artifact type", index.MediaType)
+	}
+	index.ArtifactType = artifactType
+	return nil
 }
 
 // setAnnotations sets the given annotations on the index, overwriting existing
