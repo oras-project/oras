@@ -111,6 +111,21 @@ func TestFormatDuration(t *testing.T) {
 			d:    -500 * time.Microsecond,
 			want: "-500µs",
 		},
+		{
+			name: "negative duration rounded to second",
+			d:    -(time.Second + 500*time.Millisecond),
+			want: "-2s",
+		},
+		{
+			name: "negative duration rounded to millisecond",
+			d:    -12345 * time.Microsecond,
+			want: "-12ms",
+		},
+		{
+			name: "negative duration rounded to microsecond",
+			d:    -12345 * time.Nanosecond,
+			want: "-12µs",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
