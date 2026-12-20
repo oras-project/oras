@@ -39,7 +39,7 @@ func FilterIndex(index ocispec.Index, platforms []*ocispec.Platform) (kept []int
 	// or omit the platform field.
 	selected := make(map[int]bool, len(index.Manifests))
 	for i, manifest := range index.Manifests {
-		if manifest.Platform != nil && matchesAnyPlatform(manifest.Platform, platforms) {
+		if manifest.Annotations[DockerReferenceDigestAnnotation] == "" && manifest.Platform != nil && matchesAnyPlatform(manifest.Platform, platforms) {
 			selected[i] = true
 		}
 	}

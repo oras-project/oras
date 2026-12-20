@@ -25,9 +25,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/memory"
@@ -225,6 +228,93 @@ func Test_tagCmd_invalidOCILayoutTargetRefsNoPartialWrite(t *testing.T) {
 			if _, err := store.Resolve(ctx, ref); err != nil {
 				t.Fatalf("ref %q: expected tag to be resolvable, got %v", ref, err)
 			}
+		}
+	})
+}
+
+func Test_tagCmd_invalidRemoteTargetRefsNoPartialWrite(t *testing.T) {
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`)
+	manifestDigest := digest.FromBytes(manifest)
+
+	// newRegistry serves the manifest tagged v1 in repository test and
+	// records the references of the manifests pushed to it.
+	newRegistry := func(t *testing.T) (host string, pushed func() []string) {
+		t.Helper()
+		var mu sync.Mutex
+		var refs []string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v2/test/manifests/v1":
+				w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+				w.Header().Set("Docker-Content-Digest", manifestDigest.String())
+				_, _ = w.Write(manifest)
+			case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v2/test/manifests/"):
+				mu.Lock()
+				refs = append(refs, strings.TrimPrefix(r.URL.Path, "/v2/test/manifests/"))
+				mu.Unlock()
+				w.Header().Set("Docker-Content-Digest", manifestDigest.String())
+				w.WriteHeader(http.StatusCreated)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(ts.Close)
+		uri, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uri.Host, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Sorted(slices.Values(refs))
+		}
+	}
+
+	tests := []struct {
+		name string
+		refs func(host string) []string
+	}{
+		{
+			name: "valid tag followed by invalid tag",
+			refs: func(string) []string { return []string{"v2", "BAD TAG"} },
+		},
+		{
+			name: "valid tag followed by empty tag",
+			refs: func(string) []string { return []string{"v2", ""} },
+		},
+		{
+			name: "valid tag followed by a reference to another repository",
+			refs: func(host string) []string { return []string{"v2", host + "/other:v3"} },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, pushed := newRegistry(t)
+			cmd := tagCmd()
+			cmd.SetContext(t.Context())
+			// tag one reference at a time so that the valid tag is always
+			// pushed before the invalid one is reached
+			cmd.SetArgs(append([]string{"--plain-http", "--concurrency", "1", host + "/test:v1"}, tt.refs(host)...))
+			err := cmd.Execute()
+			if !errors.Is(err, errdef.ErrInvalidReference) {
+				t.Fatalf("got error %v, want ErrInvalidReference", err)
+			}
+			if got := pushed(); len(got) != 0 {
+				t.Fatalf("tags pushed before the invalid reference was rejected: %v", got)
+			}
+		})
+	}
+
+	t.Run("tags and references to the same repository are accepted", func(t *testing.T) {
+		host, pushed := newRegistry(t)
+		cmd := tagCmd()
+		cmd.SetContext(t.Context())
+		cmd.SetArgs([]string{"--plain-http", host + "/test:v1", "v2", host + "/test:v3"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got, want := pushed(), []string{"v2", "v3"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("pushed tags = %v, want %v", got, want)
 		}
 	})
 }

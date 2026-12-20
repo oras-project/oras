@@ -156,7 +156,11 @@ func (s *status) Render(width int) [2]string {
 		// hide partial name with one space left; cut whole runes, since
 		// lenLeft counts runes and the name may contain multi-byte characters
 		runes := []rune(left)
-		left = string(runes[:len(runes)+lenMargin-1]) + "."
+		cut := len(runes) + lenMargin - 1
+		if cut < 0 {
+			cut = 0
+		}
+		left = string(runes[:cut]) + "."
 		lenMargin = 0
 	}
 	var padding string

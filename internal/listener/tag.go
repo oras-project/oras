@@ -63,7 +63,10 @@ func (l *tagListenerForRepository) PushReference(ctx context.Context, expected o
 	if err := l.Repository.PushReference(ctx, expected, content, reference); err != nil {
 		return err
 	}
-	return l.onTagged(expected, reference)
+	if l.onTagged != nil {
+		return l.onTagged(expected, reference)
+	}
+	return nil
 }
 
 type tagListenerForTarget struct {
@@ -82,5 +85,8 @@ func (l *tagListenerForTarget) Tag(ctx context.Context, desc ocispec.Descriptor,
 	if err := l.Target.Tag(ctx, desc, reference); err != nil {
 		return err
 	}
-	return l.onTagged(desc, reference)
+	if l.onTagged != nil {
+		return l.onTagged(desc, reference)
+	}
+	return nil
 }

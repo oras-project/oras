@@ -143,6 +143,9 @@ func Walk(root string, opts WalkOptions) (*Node, error) {
 	}
 
 	if !info.IsDir() {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("unsupported file type (%s) at %q: only regular files, directories, and symbolic links are supported", info.Mode().Type(), absRoot)
+		}
 		// Single file, return as a node
 		return &Node{
 			Name:    filepath.Base(absRoot),
@@ -277,7 +280,17 @@ func (w *walker) walkDir(absPath, resolvedPath, relPath string, parent *Node) er
 // isWithin reports whether path is root or lies under root.
 // Both paths must be absolute and symlink-resolved.
 func isWithin(root, path string) bool {
-	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
+	if root == "" {
+		return false
+	}
+	if path == root {
+		return true
+	}
+	prefix := root
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(path, prefix)
 }
 
 // pruneEmpty removes empty directories from the tree.

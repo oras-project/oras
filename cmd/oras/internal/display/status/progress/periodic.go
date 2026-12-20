@@ -132,8 +132,8 @@ func (m *periodicManager) print() {
 
 	m.lock.Lock()
 	for _, t := range m.trackers {
-		if text, ok := t.line(now); ok {
-			lines = append(lines, line{t.desc, text})
+		if desc, text, ok := t.line(now); ok {
+			lines = append(lines, line{desc, text})
 		}
 	}
 	m.lock.Unlock()
@@ -190,14 +190,14 @@ func (t *periodicTracker) Close() error {
 	return nil
 }
 
-// line returns the status line of a descriptor that is still transmitting and
-// has been for at least one interval.
-func (t *periodicTracker) line(now time.Time) (string, bool) {
+// line returns the descriptor and status line of a descriptor that is still
+// transmitting and has been for at least one interval.
+func (t *periodicTracker) line(now time.Time) (ocispec.Descriptor, string, bool) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 	elapsed := now.Sub(t.start)
 	if !t.transmitting || elapsed < t.manager.interval {
-		return "", false
+		return ocispec.Descriptor{}, "", false
 	}
 	// A retried chunk is read again, so the offset can exceed the size.
 	offset := t.offset
@@ -217,7 +217,7 @@ func (t *periodicTracker) line(now time.Time) (string, bool) {
 	if seconds := elapsed.Seconds(); seconds > 0 {
 		text += fmt.Sprintf("  %s/s", formatBytes(int64(float64(offset)/seconds)))
 	}
-	return text + "  elapsed " + humanize.FormatDuration(elapsed), true
+	return t.desc, text + "  elapsed " + humanize.FormatDuration(elapsed), true
 }
 
 func formatBytes(n int64) string {

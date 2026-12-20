@@ -255,6 +255,9 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 			return nil, formatError(r, "expecting host:port:address[:address_port]")
 		}
 		host := parts[0]
+		if host == "" {
+			return nil, formatError(r, "host cannot be empty")
+		}
 		hostPort, err := parseResolvePort(parts[1])
 		if err != nil {
 			return nil, formatError(r, "expecting a host port from 1 to 65535")
@@ -335,7 +338,7 @@ func (remo *Remote) ConfigPath() (string, error) {
 
 func (remo *Remote) parseCustomHeaders() error {
 	if len(remo.headerFlags) != 0 {
-		headers := map[string][]string{}
+		headers := http.Header{}
 		for _, h := range remo.headerFlags {
 			name, value, found := strings.Cut(h, ":")
 			if !found || strings.TrimSpace(name) == "" {
@@ -343,12 +346,11 @@ func (remo *Remote) parseCustomHeaders() error {
 				// Reference: https://www.rfc-editor.org/rfc/rfc2616#section-4.2
 				return fmt.Errorf("invalid header: %q", h)
 			}
-			if strings.EqualFold(name, userAgentHeader) {
-				// The HTTP client looks up User-Agent by its canonical name.
-				// Any other spelling would be sent next to the default one.
-				name = userAgentHeader
-			}
-			headers[name] = append(headers[name], value)
+			// Add canonicalizes the name, so spellings that differ only in
+			// case share one entry and keep the order the flags were given.
+			// The HTTP client also looks up User-Agent by its canonical name,
+			// so any other spelling would be sent next to the default one.
+			headers.Add(name, value)
 		}
 		remo.headers = headers
 	}
@@ -486,7 +488,7 @@ func (remo *Remote) ForceTLS() {
 
 // isPlainHTTP returns the plain http flag for a given registry.
 func (remo *Remote) isPlainHTTP(registry string) bool {
-	plainHTTP, enforced := remo.plainHTTP()
+	plainHTTP, enforced := remo.PlainHTTPFlag()
 	if enforced {
 		return plainHTTP
 	}
@@ -496,7 +498,7 @@ func (remo *Remote) isPlainHTTP(registry string) bool {
 		return false
 	}
 	host, _, _ := net.SplitHostPort(registry)
-	if host == "localhost" || registry == "localhost" {
+	if strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost") {
 		// not specified, defaults to plain http for localhost
 		return true
 	}
@@ -516,7 +518,8 @@ func (remo *Remote) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 	if errors.As(err, &errResp) {
 		cmd.SetErrPrefix(oerrors.RegistryErrorPrefix)
 		return true, &oerrors.Error{
-			Err: oerrors.ReportErrResp(errResp),
+			Err:            oerrors.ReportErrResp(errResp),
+			Recommendation: oerrors.RecommendationOf(err),
 		}
 	}
 	return false, err

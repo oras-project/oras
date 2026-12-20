@@ -411,4 +411,34 @@ func TestTrackReader(t *testing.T) {
 			t.Fatalf("TrackReader() buf = %v, want %v", buf, want)
 		}
 	})
+
+	t.Run("writer failure in WriteTo reported once", func(t *testing.T) {
+		writeErr := errors.New("disk full")
+		failCount := 0
+		tracker := TrackerFunc(func(_ Status, err error) error {
+			if err != nil {
+				failCount++
+				if !errors.Is(err, writeErr) {
+					t.Errorf("TrackerFunc err = %v, want %v", err, writeErr)
+				}
+			}
+			return nil
+		})
+		gotReader := TrackReader(tracker, bytes.NewReader(content))
+		_, err := gotReader.(io.WriterTo).WriteTo(failingWriter{err: writeErr})
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("WriteTo() error = %v, want %v", err, writeErr)
+		}
+		if failCount != 1 {
+			t.Fatalf("Tracker.Fail() called %d times, want 1", failCount)
+		}
+	})
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (w failingWriter) Write(_ []byte) (int, error) {
+	return 0, w.err
 }

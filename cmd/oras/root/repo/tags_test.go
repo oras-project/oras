@@ -18,6 +18,7 @@ package repo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -267,12 +268,14 @@ func Test_isDigestTag(t *testing.T) {
 
 type fakeTagFinder struct {
 	option.ReadOnlyGraphTagFinderTarget
-	pages   [][]string
-	resolve func(ctx context.Context, reference string) (ocispec.Descriptor, error)
+	pages     [][]string
+	pageCalls atomic.Int32
+	resolve   func(ctx context.Context, reference string) (ocispec.Descriptor, error)
 }
 
 func (f *fakeTagFinder) Tags(_ context.Context, _ string, fn func(tags []string) error) error {
 	for _, page := range f.pages {
+		f.pageCalls.Add(1)
 		if err := fn(page); err != nil {
 			return err
 		}
@@ -686,5 +689,186 @@ func Test_doShowTags_canceledContextBeforeResolve(t *testing.T) {
 	}
 	if handler.rendered {
 		t.Fatal("expected Render not to be called when context is canceled")
+	}
+}
+
+func Test_doShowTags_limitZeroUnlimited(t *testing.T) {
+	finder := &fakeTagFinder{pages: [][]string{{"v1", "v2"}, {"v3"}}}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"v1", "v2", "v3"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+	if !handler.rendered {
+		t.Fatal("expected Render to be called")
+	}
+}
+
+func Test_doShowTags_limitPositive(t *testing.T) {
+	tests := []struct {
+		name  string
+		limit int
+		want  []string
+	}{
+		{"below", 2, []string{"a", "b"}},
+		{"equal", 3, []string{"a", "b", "c"}},
+		{"above", 10, []string{"a", "b", "c"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			finder := &fakeTagFinder{pages: [][]string{{"a", "b", "c"}}}
+			handler := &capturingTagsHandler{}
+			opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}, limit: tt.limit}
+			if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+				t.Fatalf("doShowTags() error = %v", err)
+			}
+			if !reflect.DeepEqual(handler.tags, tt.want) {
+				t.Fatalf("tags = %v, want %v", handler.tags, tt.want)
+			}
+		})
+	}
+}
+
+func Test_doShowTags_limitSpanningPages(t *testing.T) {
+	finder := &fakeTagFinder{pages: [][]string{{"a", "b"}, {"c", "d"}}}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}, limit: 3}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"a", "b", "c"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+}
+
+func Test_doShowTags_noAdditionalPageAfterLimit(t *testing.T) {
+	finder := &fakeTagFinder{pages: [][]string{{"a", "b"}, {"c", "d"}}}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}, limit: 1}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"a"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+	if got := finder.pageCalls.Load(); got != 1 {
+		t.Fatalf("page calls = %d, want 1", got)
+	}
+}
+
+func Test_doShowTags_limitFilteringBeforeCounting(t *testing.T) {
+	digestTag := "sha256-" + strings.Repeat("a", 64)
+	finder := &fakeTagFinder{pages: [][]string{{digestTag, "v1"}, {"v2"}}}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}, excludeDigestTag: true, limit: 1}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"v1"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+}
+
+func Test_doShowTags_limitHandlerErrorPropagates(t *testing.T) {
+	wantedErr := errors.New("tag listing failed")
+	recorder := &displaytest.CallRecorder{}
+	handler := &displaytest.RecordingRepoTagsHandler{Recorder: recorder, TagListedErr: wantedErr}
+	finder := &fakeTagFinder{pages: [][]string{{"v1", "v2"}}}
+	opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}, limit: 2}
+	if err := doShowTags(t.Context(), finder, opts, "", "", handler); !errors.Is(err, wantedErr) {
+		t.Fatalf("doShowTags() error = %v, want %v", err, wantedErr)
+	}
+	if got, want := recorder.Snapshot(), []string{"OnTagListed"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("handler calls = %v, want %v", got, want)
+	}
+}
+
+func Test_showTagsCmd_limitNegative(t *testing.T) {
+	_, err := runShowTags(t, "localhost:5000/hello:v1", "--limit", "-1")
+	if err == nil {
+		t.Fatal("expected error for negative limit")
+	}
+	if !strings.Contains(err.Error(), "must be non-negative") {
+		t.Fatalf("error = %q, want contains %q", err, "must be non-negative")
+	}
+}
+
+func Test_showTags_ociLayoutPathWithLimit(t *testing.T) {
+	root, _ := newScopedTagsTestLayout(t)
+	out, err := runShowTags(t, "--oci-layout-path", root, "example.com/repo", "--limit", "1")
+	if err != nil {
+		t.Fatalf("repo tags error = %v", err)
+	}
+	if got, want := out, "v1\n"; got != want {
+		t.Errorf("repo tags output = %q, want %q", got, want)
+	}
+}
+
+func Test_showTags_ociLayoutPathWithLimitJSON(t *testing.T) {
+	root, _ := newScopedTagsTestLayout(t)
+	out, err := runShowTags(t, "--oci-layout-path", root, "example.com/repo", "--limit", "1", "--format", "json")
+	if err != nil {
+		t.Fatalf("repo tags error = %v", err)
+	}
+	var decoded struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("failed to unmarshal JSON: %v", err)
+	}
+	if !reflect.DeepEqual(decoded.Tags, []string{"v1"}) {
+		t.Errorf("tags = %v, want [v1]", decoded.Tags)
+	}
+}
+
+func Test_showTags_ociLayoutPathWithLimitGoTemplate(t *testing.T) {
+	root, _ := newScopedTagsTestLayout(t)
+	out, err := runShowTags(t, "--oci-layout-path", root, "example.com/repo", "--limit", "1", "--format", "go-template", "--template", "{{range .tags}}{{.}},{{end}}")
+	if err != nil {
+		t.Fatalf("repo tags error = %v", err)
+	}
+	if got, want := out, "v1,"; got != want {
+		t.Errorf("repo tags output = %q, want %q", got, want)
+	}
+}
+
+func Test_doShowTags_limitAssociatedTags(t *testing.T) {
+	matchDigest := digest.FromString("match")
+	otherDigest := digest.FromString("other")
+	finder := &fakeTagFinder{
+		pages: [][]string{{"t1", "t2", "t3"}, {"t4"}},
+		resolve: func(_ context.Context, ref string) (ocispec.Descriptor, error) {
+			if ref == "t2" {
+				return ocispec.Descriptor{Digest: otherDigest}, nil
+			}
+			return ocispec.Descriptor{Digest: matchDigest}, nil
+		},
+	}
+	handler := &capturingTagsHandler{}
+	opts := &showTagsOptions{Concurrency: option.Concurrency{Concurrency: 1}, limit: 2}
+	if err := doShowTags(t.Context(), finder, opts, "", matchDigest.String(), handler); err != nil {
+		t.Fatalf("doShowTags() error = %v", err)
+	}
+	if want := []string{"t1", "t3"}; !reflect.DeepEqual(handler.tags, want) {
+		t.Fatalf("tags = %v, want %v", handler.tags, want)
+	}
+	// Reaching the limit must stop pagination immediately: only the first
+	// page is fetched even though more pages and candidates remain.
+	if got := finder.pageCalls.Load(); got != 1 {
+		t.Fatalf("page calls = %d, want 1", got)
+	}
+}
+
+func Test_showTags_ociLayoutPathWithLastAndLimit(t *testing.T) {
+	root, _ := newScopedTagsTestLayout(t)
+	out, err := runShowTags(t, "--oci-layout-path", root, "example.com/repo", "--last", "v1", "--limit", "1")
+	if err != nil {
+		t.Fatalf("repo tags error = %v", err)
+	}
+	if got, want := out, "v2\n"; got != want {
+		t.Errorf("repo tags output = %q, want %q", got, want)
 	}
 }

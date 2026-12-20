@@ -88,6 +88,37 @@ func TestIsParentPath(t *testing.T) {
 		if got := IsParentPath(path); got != want {
 			t.Errorf("IsParentPath(%q) = %v, want %v", path, got, want)
 		}
+func TestPacker_Parse_manifestExportPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	existingFile := filepath.Join(tmpDir, "manifest.json")
+	if err := os.WriteFile(existingFile, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"not set", "", false},
+		{"new file in an existing directory", filepath.Join(tmpDir, "new.json"), false},
+		{"existing file", existingFile, false},
+		{"directory", tmpDir, true},
+		{"missing parent directory", filepath.Join(tmpDir, "missing", "manifest.json"), true},
+		{"parent is a file", filepath.Join(existingFile, "manifest.json"), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := Packer{
+				ManifestExportPath: tt.path,
+			}
+			err := opts.Parse(nil)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Parse() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr && !strings.Contains(err.Error(), "--export-manifest") {
+				t.Errorf("error should name --export-manifest: %v", err)
+			}
+		})
 	}
 }
 

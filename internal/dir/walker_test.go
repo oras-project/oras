@@ -395,3 +395,60 @@ func TestWalk_UnreadableSubdir(t *testing.T) {
 		t.Fatal("expected error for unreadable subdirectory")
 	}
 }
+
+func Test_isWithin(t *testing.T) {
+	fsRoot := string(filepath.Separator)
+	if runtime.GOOS == "windows" {
+		fsRoot = `C:\`
+	}
+	tests := []struct {
+		name string
+		root string
+		path string
+		want bool
+	}{
+		{
+			name: "equal directory root",
+			root: filepath.Join(fsRoot, "tmp", "dir"),
+			path: filepath.Join(fsRoot, "tmp", "dir"),
+			want: true,
+		},
+		{
+			name: "child under directory root",
+			root: filepath.Join(fsRoot, "tmp", "dir"),
+			path: filepath.Join(fsRoot, "tmp", "dir", "file.txt"),
+			want: true,
+		},
+		{
+			name: "sibling with matching prefix",
+			root: filepath.Join(fsRoot, "tmp", "dir"),
+			path: filepath.Join(fsRoot, "tmp", "dir2", "file.txt"),
+			want: false,
+		},
+		{
+			name: "filesystem root itself",
+			root: fsRoot,
+			path: fsRoot,
+			want: true,
+		},
+		{
+			name: "child under filesystem root",
+			root: fsRoot,
+			path: filepath.Join(fsRoot, "tmp", "file.txt"),
+			want: true,
+		},
+		{
+			name: "empty root",
+			root: "",
+			path: filepath.Join(fsRoot, "tmp", "file.txt"),
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isWithin(tt.root, tt.path); got != tt.want {
+				t.Errorf("isWithin(%q, %q) = %v, want %v", tt.root, tt.path, got, tt.want)
+			}
+		})
+	}
+}
