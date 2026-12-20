@@ -317,6 +317,31 @@ func Test_loginURLScheme(t *testing.T) {
 		}
 	})
 
+	t.Run("scheme is case-insensitive", func(t *testing.T) {
+		ts := newServer(t, false)
+		defer ts.Close()
+		uri, err := url.Parse(ts.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		configPath := filepath.Join(t.TempDir(), "config.json")
+		scope := uri.Host + "/team"
+		loginScope(t, configPath, "HTTP://"+scope)
+		if _, ok := authKeys(t, configPath)[scope]; !ok {
+			t.Fatalf("config keys = %v, want %q", authKeys(t, configPath), scope)
+		}
+	})
+
+	t.Run("uppercase https conflicts with --plain-http", func(t *testing.T) {
+		cmd := loginCmd()
+		cmd.SetContext(context.Background())
+		cmd.SetArgs([]string{"--plain-http", "--registry-config", filepath.Join(t.TempDir(), "config.json"), "-u", "user", "-p", "secret", "HTTPS://example.com/team"})
+		err := cmd.Execute()
+		if !errors.Is(err, errdef.ErrInvalidReference) || err == nil || !strings.Contains(err.Error(), "conflicts with --plain-http") {
+			t.Fatalf("login error = %v, want a --plain-http conflict", err)
+		}
+	})
+
 	t.Run("oci is ignored", func(t *testing.T) {
 		ts := newServer(t, false)
 		defer ts.Close()
@@ -360,4 +385,23 @@ func authKeys(t *testing.T, path string) map[string]struct{} {
 		keys[key] = struct{}{}
 	}
 	return keys
+}
+
+func Test_loginScheme(t *testing.T) {
+	tests := map[string]string{
+		"localhost:5000":         "",
+		"localhost:5000/team":    "",
+		"http://localhost:5000":  "http",
+		"HTTP://localhost:5000":  "http",
+		"Https://localhost:5000": "https",
+		"HTTPS://localhost:5000": "https",
+		"OCI://localhost:5000":   "oci",
+		"ftp://localhost:5000":   "",
+		"://localhost:5000":      "",
+	}
+	for raw, want := range tests {
+		if got := loginScheme(raw); got != want {
+			t.Errorf("loginScheme(%q) = %q, want %q", raw, got, want)
+		}
+	}
 }

@@ -7,7 +7,7 @@ require (
 	github.com/onsi/gomega v1.45.0
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
-	github.com/oras-project/oras-go/v3 v3.1.1-0.20261209101034-f1076c84b4f7
+	github.com/oras-project/oras-go/v3 v3.1.1-0.20261214211043-efe2a7def308
 	go.yaml.in/yaml/v4 v4.0.0
 )
 
