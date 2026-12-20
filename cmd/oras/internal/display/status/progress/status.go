@@ -153,14 +153,9 @@ func (s *status) Render(width int) [2]string {
 	// render view
 	lenMargin := width - lenLeft - lenRight
 	if lenMargin < 0 {
-		// hide partial name with one space left; cut whole runes, since
-		// lenLeft counts runes and the name may contain multi-byte characters
-		runes := []rune(left)
-		cut := len(runes) + lenMargin - 1
-		if cut < 0 {
-			cut = 0
-		}
-		left = string(runes[:cut]) + "."
+		// hide partial left side with one column reserved for the trailing ".";
+		// keep ANSI CSI escape sequences intact and reset any active style.
+		left = truncateANSI(left, width-lenRight-1) + "."
 		lenMargin = 0
 	}
 	var padding string
@@ -171,6 +166,56 @@ func (s *status) Render(width int) [2]string {
 		fmt.Sprintf("%s%s%s", left, strings.Repeat(" ", lenMargin), right),
 		fmt.Sprintf("  └─ %s%s", s.descriptor.Digest, padding),
 	}
+}
+
+// truncateANSI truncates s to at most maxVisible visible runes while preserving
+// ANSI CSI escape sequences atomically and appending a reset sequence if any
+// SGR style remains open at the cut point.
+func truncateANSI(s string, maxVisible int) string {
+	if maxVisible <= 0 {
+		return ""
+	}
+	const sgrReset = "\x1b[0m"
+	var b strings.Builder
+	b.Grow(len(s))
+	visible := 0
+	styled := false
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && s[j] >= 0x20 && s[j] <= 0x3f {
+				j++
+			}
+			if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+				seq := s[i : j+1]
+				isReset := s[j] == 'm' && (seq == sgrReset || seq == "\x1b[m")
+				if visible == maxVisible {
+					if isReset && styled {
+						b.WriteString(seq)
+						styled = false
+					}
+					break
+				}
+				b.WriteString(seq)
+				if s[j] == 'm' {
+					styled = !isReset
+				}
+				i = j + 1
+				continue
+			}
+		}
+		if visible == maxVisible {
+			break
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteString(s[i : i+size])
+		visible++
+		i += size
+	}
+	if styled {
+		b.WriteString(sgrReset)
+	}
+	return b.String()
 }
 
 // calculateSpeed calculates the speed of the progress and update last status.
