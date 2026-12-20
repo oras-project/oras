@@ -294,7 +294,7 @@ var _ = Describe("1.1 registry users:", func() {
 	})
 	When("running `blob push`", func() {
 		It("should push a blob from a file and output the descriptor with specific media-type", func() {
-			mediaType := "test.media"
+			mediaType := "test/media"
 			repo := fmt.Sprintf(repoFmt, "push", "blob-file-media-type")
 			blobPath := WriteTempFile("blob", pushContent)
 			ORAS("blob", "push", RegistryRef(ZOTHost, repo, ""), blobPath, "--media-type", mediaType, "--descriptor").
@@ -309,7 +309,7 @@ var _ = Describe("1.1 registry users:", func() {
 		})
 
 		It("should push a blob from a stdin and output the descriptor with specific media-type", func() {
-			mediaType := "test.media"
+			mediaType := "test/media"
 			repo := fmt.Sprintf(repoFmt, "push", "blob-file-media-type")
 			ORAS("blob", "push", RegistryRef(ZOTHost, repo, pushDigest), "-", "--media-type", mediaType, "--descriptor", "--size", strconv.Itoa(len(pushContent))).
 				WithInput(strings.NewReader(pushContent)).
@@ -433,7 +433,7 @@ var _ = Describe("OCI image layout users:", func() {
 		It("should push a blob from a file and output the descriptor with specific media-type", func() {
 			// prepare
 			tmpRoot := GinkgoT().TempDir()
-			mediaType := "test.media"
+			mediaType := "test/media"
 			blobPath := WriteTempFile("blob", pushContent)
 			// test
 			ORAS("blob", "push", Flags.Layout, LayoutRef(tmpRoot, pushDigest), blobPath, "--media-type", mediaType, "--descriptor").
@@ -449,7 +449,7 @@ var _ = Describe("OCI image layout users:", func() {
 			// prepare
 			tmpRoot := GinkgoT().TempDir()
 			// test
-			mediaType := "test.media"
+			mediaType := "test/media"
 			ORAS("blob", "push", Flags.Layout, LayoutRef(tmpRoot, pushDigest), "-", "--media-type", mediaType, "--descriptor", "--size", strconv.Itoa(len(pushContent))).
 				WithInput(strings.NewReader(pushContent)).
 				MatchContent(fmt.Sprintf(pushDescFmt, mediaType)).Exec()

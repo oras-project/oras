@@ -104,7 +104,7 @@ var _ = Describe("1.1 registry users:", func() {
 			Expect(len(disv.Referrers)).To(Equal(1))
 		})
 		It("should push a blob from a stdin and output the descriptor with specific media-type", func() {
-			mediaType := "test.media"
+			mediaType := "test/media"
 			repo := testRepo("blob/push")
 			ORAS(append([]string{"blob", "push", RegistryRef(mockedHost, repo, pushDigest), "-", "--media-type", mediaType, "--descriptor", "--size", strconv.Itoa(len(pushContent))}, unary...)...).
 				WithInput(strings.NewReader(pushContent)).
