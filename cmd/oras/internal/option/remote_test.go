@@ -906,6 +906,30 @@ func TestRemote_parseResolve_err(t *testing.T) {
 			name: "IPv6 address with destination port out of range",
 			opts: &Remote{resolveFlag: []string{"host:443:[::1]:70000"}},
 		},
+		{
+			name: "IPv6 host without closing bracket",
+			opts: &Remote{resolveFlag: []string{"[::1:5000:127.0.0.1"}},
+		},
+		{
+			name: "IPv6 host without port separator after bracket",
+			opts: &Remote{resolveFlag: []string{"[::1]5000:127.0.0.1"}},
+		},
+		{
+			name: "empty bracketed host",
+			opts: &Remote{resolveFlag: []string{"[]:5000:127.0.0.1"}},
+		},
+		{
+			name: "bracketed IPv4 host",
+			opts: &Remote{resolveFlag: []string{"[127.0.0.1]:5000:127.0.0.1"}},
+		},
+		{
+			name: "bracketed hostname",
+			opts: &Remote{resolveFlag: []string{"[example.com]:5000:127.0.0.1"}},
+		},
+		{
+			name: "IPv6 host missing address",
+			opts: &Remote{resolveFlag: []string{"[::1]:5000"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -956,6 +980,10 @@ func TestRemote_parseResolve_dialAddress(t *testing.T) {
 		{"upper-case host", "REG.example.com:443:192.168.1.1", "reg.example.com:443", "192.168.1.1:443"},
 		{"upper-case dialed host", "reg.example.com:443:192.168.1.1", "Reg.Example.COM:443", "192.168.1.1:443"},
 		{"lowest ports", "host:1:192.168.1.1:1", "host:1", "192.168.1.1:1"},
+		{"IPv6 host to IPv4 address", "[::1]:5000:127.0.0.1", "[::1]:5000", "127.0.0.1:5000"},
+		{"IPv6 host to IPv4 address and port", "[::1]:5000:127.0.0.1:8080", "[::1]:5000", "127.0.0.1:8080"},
+		{"IPv6 host to IPv6 address and port", "[2001:DB8::1]:443:[::1]:5000", "[2001:db8::1]:443", "[::1]:5000"},
+		{"IPv4-mapped IPv6 host", "[::ffff:127.0.0.1]:5000:127.0.0.1:8080", "[::ffff:127.0.0.1]:5000", "127.0.0.1:8080"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
