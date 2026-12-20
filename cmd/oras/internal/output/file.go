@@ -68,6 +68,12 @@ func WriteFile(path string, write func(io.Writer) error) error {
 	// the kernel applies the umask to the requested 0666 mode
 	file, err := createTempFile(filepath.Dir(target))
 	if err != nil {
+		// report the output path given by the user, not the name of the
+		// temporary file, which the user never asked for
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return &fs.PathError{Op: pathErr.Op, Path: path, Err: pathErr.Err}
+		}
 		return err
 	}
 	committed := false
