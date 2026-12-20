@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content/file"
@@ -56,15 +57,11 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 		}
 
 		// get shortest absolute path as unique name
-		name := filepath.Clean(filename)
-		if !filepath.IsAbs(name) {
-			name = filepath.ToSlash(name)
-		}
+		name := cleanFileName(filename)
 
-		if value, ok := annotations[filename]; ok {
-			if nameFromAnnotations, ok := value[ocispec.AnnotationTitle]; ok {
-				name = nameFromAnnotations
-			}
+		fileAnnotations, hasAnnotations := lookupFileAnnotations(annotations, filename)
+		if nameFromAnnotations, ok := fileAnnotations[ocispec.AnnotationTitle]; ok {
+			name = nameFromAnnotations
 		}
 
 		err = displayStatus.OnFileLoading(name)
@@ -80,11 +77,11 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 		if err != nil {
 			return nil, err
 		}
-		if value, ok := annotations[filename]; ok {
+		if hasAnnotations {
 			if file.Annotations == nil {
-				file.Annotations = value
+				file.Annotations = fileAnnotations
 			} else {
-				maps.Copy(file.Annotations, value)
+				maps.Copy(file.Annotations, fileAnnotations)
 			}
 		}
 		files = append(files, file)
@@ -95,6 +92,45 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 		}
 	}
 	return files, nil
+}
+
+// cleanFileName returns the shortest form of a file path, with forward
+// slashes for a relative path.
+func cleanFileName(filename string) string {
+	name := filepath.Clean(filename)
+	if !filepath.IsAbs(name) {
+		name = filepath.ToSlash(name)
+	}
+	return name
+}
+
+// lookupFileAnnotations returns the annotations given for a file in the
+// annotation file. A key that is spelled exactly like the file argument wins,
+// then a key that is spelled like the cleaned path. Otherwise a key that names
+// the same path, such as "./a.txt" for "a.txt", is used.
+func lookupFileAnnotations(annotations map[string]map[string]string, filename string) (map[string]string, bool) {
+	if value, ok := annotations[filename]; ok {
+		return value, true
+	}
+	name := cleanFileName(filename)
+	switch name {
+	case option.AnnotationConfig, option.AnnotationManifest, "-":
+	default:
+		if value, ok := annotations[name]; ok {
+			return value, true
+		}
+	}
+	keys := slices.Sorted(maps.Keys(annotations))
+	for _, key := range keys {
+		switch key {
+		case option.AnnotationConfig, option.AnnotationManifest, "-":
+			continue
+		}
+		if cleanFileName(key) == name {
+			return annotations[key], true
+		}
+	}
+	return nil, false
 }
 
 // reuseConfigFile returns a layer descriptor for a file that has the same

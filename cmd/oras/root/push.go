@@ -265,11 +265,9 @@ func pushCmd() *cobra.Command {
 					if err != nil {
 						return err
 					}
-					name := filepath.Clean(filename)
-					if !filepath.IsAbs(name) {
-						name = filepath.ToSlash(name)
-					}
-					if title, ok := opts.Annotations[filename][ocispec.AnnotationTitle]; ok {
+					name := cleanFileName(filename)
+					fileAnnotations, _ := lookupFileAnnotations(opts.Annotations, filename)
+					if title, ok := fileAnnotations[ocispec.AnnotationTitle]; ok {
 						name = title
 					}
 					if name == opts.stdinName {
@@ -716,7 +714,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		// loadFiles does: the store must know the file by the name used in
 		// the descriptor, or copying fails with "not found".
 		name := fileNode.Path
-		annotations := opts.Annotations[fileNode.Path]
+		annotations, _ := lookupFileAnnotations(opts.Annotations, fileNode.Path)
 		if title, ok := annotations[ocispec.AnnotationTitle]; ok {
 			name = title
 		}
