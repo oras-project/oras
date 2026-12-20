@@ -270,6 +270,40 @@ func TestPacker_parseAnnotations_duplicateKeyInAnnotationFile(t *testing.T) {
 	}
 }
 
+func TestPacker_parseAnnotations_emptyKeyInAnnotationFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"manifest", `{"$manifest":{"":"v"}}`, `empty annotation key in "$manifest"`},
+		{"file", `{"$manifest":{"k":"v"},"a.txt":{"":"v"}}`, `empty annotation key in "a.txt"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testFile := filepath.Join(t.TempDir(), "testAnnotationFile")
+			if err := os.WriteFile(testFile, []byte(tt.content), fs.ModePerm); err != nil {
+				t.Fatalf("Error writing %s: %v", testFile, err)
+			}
+			opts := Packer{
+				AnnotationFilePath: testFile,
+			}
+
+			err := opts.parseAnnotations(nil)
+			var oerr *oerrors.Error
+			if !errors.As(err, &oerr) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !errors.Is(oerr.Err, errAnnotationEmptyKey) {
+				t.Errorf("error should wrap errAnnotationEmptyKey: %v", oerr.Err)
+			}
+			if !strings.HasPrefix(oerr.Err.Error(), "invalid annotation json file") || !strings.HasSuffix(oerr.Err.Error(), tt.wantErr) {
+				t.Errorf("unexpected error message: %q", oerr.Err.Error())
+			}
+		})
+	}
+}
+
 func TestPacker_parseAnnotations_unreadableAnnotationFile(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
@@ -315,6 +349,17 @@ func TestPacker_parseAnnotations_annotationFlag(t *testing.T) {
 		},
 	}
 	err := opts.parseAnnotations(nil)
+	if !errors.Is(err, errAnnotationFormat) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Item has an empty key
+	opts = Packer{
+		Annotation: Annotation{
+			ManifestAnnotations: []string{"=Val"},
+		},
+	}
+	err = opts.parseAnnotations(nil)
 	if !errors.Is(err, errAnnotationFormat) {
 		t.Fatalf("unexpected error: %v", err)
 	}

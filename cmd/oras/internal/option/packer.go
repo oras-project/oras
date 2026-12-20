@@ -26,6 +26,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -213,6 +214,14 @@ func (opts *Packer) parseAnnotations(cmd *cobra.Command) error {
 				Recommendation: `The annotation file must be a JSON object that maps "$manifest", "$config" or a file name to key-value pairs, for example: {"$manifest": {"key": "value"}, "<file>": {"key": "value"}}`,
 			}
 		}
+		for _, target := range slices.Sorted(maps.Keys(opts.Annotations)) {
+			if _, ok := opts.Annotations[target][""]; ok {
+				return &oerrors.Error{
+					Err:            fmt.Errorf("invalid annotation json file: failed to load annotations from %s: %w in %q", opts.AnnotationFilePath, errAnnotationEmptyKey, target),
+					Recommendation: "Every annotation key must be a non-empty string",
+				}
+			}
+		}
 	}
 	if len(opts.ManifestAnnotations) != 0 {
 		return opts.Annotation.Parse(cmd)
@@ -256,6 +265,10 @@ func decodeJSON(filename string, v any) (err error) {
 // errDuplicateJSONKey is returned when an object in a JSON file has the same
 // key more than once.
 var errDuplicateJSONKey = errors.New("duplicate key")
+
+// errAnnotationEmptyKey is returned when an annotation file has an annotation
+// with an empty key.
+var errAnnotationEmptyKey = errors.New("empty annotation key")
 
 // checkDuplicateJSONKeys reads the next JSON value from decoder and returns an
 // error wrapping errDuplicateJSONKey if any object in it repeats a key. parent
