@@ -714,9 +714,18 @@ func getMountPoint(src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *cop
 	if srcRepo.Registry.Reference.Registry != dstRepo.Registry.Reference.Registry {
 		return "", false
 	}
+	if srcRepo.Registry.PlainHTTP != dstRepo.Registry.PlainHTTP {
+		return "", false
+	}
 	srcCred := opts.From.Credential()
 	dstCred := opts.To.Credential()
 	if srcCred != dstCred {
+		return "", false
+	}
+	if !slices.Equal(opts.From.Configs, opts.To.Configs) {
+		return "", false
+	}
+	if opts.From.CertFilePath != opts.To.CertFilePath || opts.From.KeyFilePath != opts.To.KeyFilePath {
 		return "", false
 	}
 	return srcRepo.RepositoryName, true
