@@ -38,3 +38,16 @@ func TestWalk_RejectsFIFO(t *testing.T) {
 		t.Fatalf("got error %v, want unsupported file type error", err)
 	}
 }
+
+func TestWalk_RejectsFIFORoot(t *testing.T) {
+	tmpDir := t.TempDir()
+	fifoPath := filepath.Join(tmpDir, "pipe")
+	if err := syscall.Mkfifo(fifoPath, 0644); err != nil {
+		t.Skipf("mkfifo not supported: %v", err)
+	}
+
+	_, err := Walk(fifoPath, WalkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "unsupported file type") {
+		t.Fatalf("got error %v, want unsupported file type error", err)
+	}
+}
