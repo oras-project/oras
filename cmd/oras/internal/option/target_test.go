@@ -999,3 +999,47 @@ func TestTarget_NewDeleters_preserveScopeHint(t *testing.T) {
 		})
 	}
 }
+
+func TestTarget_ModifyError_noMatchingPlatform(t *testing.T) {
+	tests := []struct {
+		name          string
+		err           error
+		wantModified  bool
+		wantErrPrefix string
+	}{
+		{
+			name:          "platform matches no manifest of the index",
+			err:           fmt.Errorf("sha256:abc: %w: no matching manifest was found in the manifest list", errdef.ErrNotFound),
+			wantModified:  false,
+			wantErrPrefix: "Error:",
+		},
+		{
+			name:          "manifest not found in the registry",
+			err:           fmt.Errorf("sha256:abc: %w", errdef.ErrNotFound),
+			wantModified:  true,
+			wantErrPrefix: oerrors.RegistryErrorPrefix,
+		},
+		{
+			name:          "message without the not found error",
+			err:           errors.New("no matching manifest was found in the manifest list"),
+			wantModified:  false,
+			wantErrPrefix: "Error:",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &Target{Type: TargetTypeRemote, RawReference: "localhost:5000/test:latest"}
+			cmd := &cobra.Command{}
+			modified, got := opts.ModifyError(cmd, tt.err)
+			if modified != tt.wantModified {
+				t.Errorf("Target.ModifyError() modified = %v, want %v", modified, tt.wantModified)
+			}
+			if !errors.Is(got, tt.err) {
+				t.Errorf("Target.ModifyError() got = %v, want %v", got, tt.err)
+			}
+			if cmd.ErrPrefix() != tt.wantErrPrefix {
+				t.Errorf("Target.ModifyError() cmd.ErrPrefix() = %q, want %q", cmd.ErrPrefix(), tt.wantErrPrefix)
+			}
+		})
+	}
+}
