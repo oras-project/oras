@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -150,10 +151,10 @@ func TestBinaryTarget_ModifyError_originIsolation(t *testing.T) {
 		if !errors.As(err, &oerr) {
 			t.Fatalf("ModifyError() error = %T, want *oerrors.Error", err)
 		}
-		if !strings.Contains(oerr.Recommendation, toConfig) {
+		if !strings.Contains(oerr.Recommendation, strconv.Quote(toConfig)) {
 			t.Errorf("Recommendation = %q, want it to reference destination config %q", oerr.Recommendation, toConfig)
 		}
-		if strings.Contains(oerr.Recommendation, fromConfig) {
+		if strings.Contains(oerr.Recommendation, strconv.Quote(fromConfig)) {
 			t.Errorf("Recommendation = %q, unexpectedly referenced source config %q", oerr.Recommendation, fromConfig)
 		}
 	})
