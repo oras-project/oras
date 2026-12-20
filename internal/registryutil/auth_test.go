@@ -73,3 +73,28 @@ func TestWithScopeHint_notRemote(t *testing.T) {
 		t.Error("WithScopeHint() should return the context unchanged for non-remote targets")
 	}
 }
+
+type referenceProvider struct {
+	ref properties.Reference
+}
+
+func (p referenceProvider) Reference() properties.Reference {
+	return p.ref
+}
+
+func TestWithScopeHint_referenceProvider(t *testing.T) {
+	ref, err := properties.NewReference("registry.example.com/team/app")
+	if err != nil {
+		t.Fatalf("NewReference() error = %v", err)
+	}
+	ctx := WithScopeHint(t.Context(), referenceProvider{ref: ref}, auth.ActionPull, auth.ActionDelete)
+	lookup := properties.Resource{Registry: "registry.example.com", Path: "team/app"}
+	var got []string
+	for _, scope := range auth.GetScopesForResource(ctx, lookup) {
+		got = append(got, scope.String())
+	}
+	want := []string{"repository:team/app:delete,pull"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("GetScopesForResource(%v) = %v, want %v", lookup, got, want)
+	}
+}

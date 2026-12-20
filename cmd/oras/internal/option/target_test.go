@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -32,9 +33,11 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/internal/registryutil"
 )
 
 func TestTarget_Parse_oci_path(t *testing.T) {
@@ -947,5 +950,52 @@ func TestTarget_ModifyError_dockerHintTakesPrecedence(t *testing.T) {
 	}
 	if want := "Namespace seems missing"; !strings.HasPrefix(gotErr.Recommendation, want) {
 		t.Errorf("Target.ModifyError() Recommendation = %q, want the docker.io namespace hint", gotErr.Recommendation)
+	}
+}
+
+func TestTarget_NewDeleters_preserveScopeHint(t *testing.T) {
+	opts := Target{
+		RawReference: "registry.example.com/team/app:v1",
+	}
+	cmd := &cobra.Command{}
+	ApplyFlags(&opts, cmd.Flags())
+	if err := opts.Parse(cmd); err != nil {
+		t.Fatalf("Target.Parse() error = %v", err)
+	}
+	lookup := properties.Resource{Registry: "registry.example.com", Path: "team/app"}
+	tests := []struct {
+		name    string
+		create  func() (ResolvableDeleter, error)
+		actions []string
+		want    []string
+	}{
+		{
+			name:    "blob deleter",
+			create:  func() (ResolvableDeleter, error) { return opts.NewBlobDeleter(Common{}, logrus.New()) },
+			actions: []string{auth.ActionPull, auth.ActionDelete},
+			want:    []string{"repository:team/app:delete,pull"},
+		},
+		{
+			name:    "manifest deleter",
+			create:  func() (ResolvableDeleter, error) { return opts.NewManifestDeleter(Common{}, logrus.New()) },
+			actions: []string{auth.ActionPull, auth.ActionDelete, auth.ActionPush},
+			want:    []string{"repository:team/app:delete,pull,push"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deleter, err := tt.create()
+			if err != nil {
+				t.Fatalf("create deleter error = %v", err)
+			}
+			ctx := registryutil.WithScopeHint(t.Context(), deleter, tt.actions...)
+			var got []string
+			for _, scope := range auth.GetScopesForResource(ctx, lookup) {
+				got = append(got, scope.String())
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("GetScopesForResource(%v) = %v, want %v", lookup, got, tt.want)
+			}
+		})
 	}
 }

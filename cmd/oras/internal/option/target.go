@@ -274,6 +274,17 @@ func (target *Target) NewExistingTarget(common Common, logger logrus.FieldLogger
 	)
 }
 
+// scopedDeleter wraps a remote ResolvableDeleter so registryutil.WithScopeHint
+// can derive the repository reference for token scope hints.
+type scopedDeleter struct {
+	ResolvableDeleter
+	repo *remote.Repository
+}
+
+func (d scopedDeleter) Reference() properties.Reference {
+	return d.repo.Reference()
+}
+
 func (target *Target) newDeleter(common Common, logger logrus.FieldLogger, selectDeleter func(*remote.Repository) ResolvableDeleter) (ResolvableDeleter, error) {
 	return resolveByTargetType(
 		target,
@@ -283,7 +294,10 @@ func (target *Target) newDeleter(common Common, logger logrus.FieldLogger, selec
 			if err != nil {
 				return nil, err
 			}
-			return selectDeleter(repo), nil
+			return scopedDeleter{
+				ResolvableDeleter: selectDeleter(repo),
+				repo:              repo,
+			}, nil
 		},
 	)
 }
