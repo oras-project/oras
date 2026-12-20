@@ -39,6 +39,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/file"
+	"oras.land/oras/internal/manifestutil"
 )
 
 type pushBlobOptions struct {
@@ -96,6 +97,9 @@ func pushCmd() *cobra.Command {
 					Err:            fmt.Errorf("invalid --size %d: the blob size must not be negative", opts.size),
 					Recommendation: "omit --size and the size is computed from the content",
 				}
+			}
+			if err := manifestutil.ValidateMediaType(opts.mediaType); err != nil {
+				return fmt.Errorf("invalid --media-type: %w", err)
 			}
 			opts.RawReference = args[0]
 			opts.fileRef = args[1]

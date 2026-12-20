@@ -37,6 +37,7 @@ import (
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
+	"oras.land/oras/internal/manifestutil"
 )
 
 // Pre-defined annotation keys for annotation file
@@ -152,6 +153,23 @@ func (opts *Packer) Parse(cmd *cobra.Command) error {
 		}
 		if len(parentPaths) > 0 {
 			return fmt.Errorf("%w: %v", ErrParentPathValidation, strings.Join(parentPaths, ", "))
+		}
+	}
+	for _, ref := range opts.FileRefs {
+		// <file>[:<media type>]: the media type is written to the manifest
+		// as the layer media type, so it must be valid.
+		path, mediaType, err := fileref.Parse(ref, "")
+		if err != nil {
+			return err
+		}
+		if mediaType == "" {
+			continue
+		}
+		if err := manifestutil.ValidateMediaType(mediaType); err != nil {
+			return &oerrors.Error{
+				Err:            fmt.Errorf("invalid media type of file %q: %w", path, err),
+				Recommendation: `Use the form <file>[:<media type>] with a media type such as "application/vnd.example+json"`,
+			}
 		}
 	}
 	if err := opts.validateManifestExportPath(); err != nil {

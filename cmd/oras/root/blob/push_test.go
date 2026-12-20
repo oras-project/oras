@@ -361,3 +361,14 @@ func (zeroReader) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
 }
+
+func Test_pushCmd_invalidMediaType(t *testing.T) {
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--media-type", "notamediatype", "localhost:5000/hello", "hi.txt"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "invalid --media-type") {
+		t.Fatalf("Execute() error = %v, want an invalid --media-type error", err)
+	}
+}
