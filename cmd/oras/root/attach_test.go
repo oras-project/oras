@@ -537,3 +537,66 @@ func Test_attachCmd_configOnly(t *testing.T) {
 		t.Errorf("config = %s, want %s", got, want)
 	}
 }
+
+func Test_attachCmd_configMediaType(t *testing.T) {
+	tests := []struct {
+		name   string
+		suffix string
+		want   string
+	}{
+		{"no media type", "", oras.MediaTypeUnknownConfig},
+		{"empty media type", ":", oras.MediaTypeUnknownConfig},
+		{"custom media type", ":application/vnd.test.config.v1+json", "application/vnd.test.config.v1+json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+			if err := os.WriteFile("config.json", []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			// prepare the subject in an OCI image layout
+			layoutDir := filepath.Join(tmpDir, "layout")
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Tag(ctx, subject, "v1"); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := &cobra.Command{Use: "oras", SilenceUsage: true, SilenceErrors: true}
+			cmd.AddCommand(attachCmd())
+			cmd.SetArgs([]string{
+				"attach",
+				"--oci-layout",
+				"--artifact-type", "doc/example",
+				"--config", "config.json" + tt.suffix,
+				"--export-manifest", "manifest.json",
+				layoutDir + ":v1",
+			})
+			cmd.SetContext(ctx)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			manifestBytes, err := os.ReadFile("manifest.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest ocispec.Manifest
+			if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if got := manifest.Config.MediaType; got != tt.want {
+				t.Errorf("config media type = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
