@@ -88,6 +88,9 @@ func TestIsParentPath(t *testing.T) {
 		if got := IsParentPath(path); got != want {
 			t.Errorf("IsParentPath(%q) = %v, want %v", path, got, want)
 		}
+	}
+}
+
 func TestPacker_Parse_manifestExportPath(t *testing.T) {
 	tmpDir := t.TempDir()
 	existingFile := filepath.Join(tmpDir, "manifest.json")
