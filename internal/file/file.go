@@ -90,6 +90,9 @@ func PrepareBlobContent(path string, mediaType string, digestString string, size
 	if err != nil {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("failed to stat %s: %w", path, err)
 	}
+	if fi.IsDir() {
+		return ocispec.Descriptor{}, nil, fmt.Errorf("%s is a directory", path)
+	}
 	actualSize := fi.Size()
 	if size >= 0 && size != actualSize {
 		return ocispec.Descriptor{}, nil, fmt.Errorf("input size %d does not match the actual content size %d", size, actualSize)
