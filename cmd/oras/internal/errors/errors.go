@@ -142,26 +142,33 @@ func UnwrapCopyError(err error) error {
 }
 
 // TrimErrBasicCredentialNotFound trims the credentials from err.
-// Caller should make sure the err is auth.ErrBasicCredentialNotFound.
+// If err does not wrap auth.ErrBasicCredentialNotFound, err is returned unchanged.
 func TrimErrBasicCredentialNotFound(err error) error {
+	if !errors.Is(err, auth.ErrBasicCredentialNotFound) {
+		return err
+	}
 	toTrim := err
 	inner := err
 	for {
-		var unwrapper interface{ Unwrap() error }
-		var multiUnwrapper interface{ Unwrap() []error }
-		if errors.As(inner, &unwrapper) {
+		if next := errors.Unwrap(inner); next != nil {
 			toTrim = inner
-			inner = unwrapper.Unwrap()
+			inner = next
 			continue
-		} else if errors.As(inner, &multiUnwrapper) {
+		}
+		var multiUnwrapper interface{ Unwrap() []error }
+		if errors.As(inner, &multiUnwrapper) {
+			var found bool
 			for _, errItem := range multiUnwrapper.Unwrap() {
 				if errors.Is(errItem, auth.ErrBasicCredentialNotFound) {
 					toTrim = errItem
 					inner = errItem
+					found = true
 					break
 				}
 			}
-			continue
+			if found {
+				continue
+			}
 		}
 		break
 	}

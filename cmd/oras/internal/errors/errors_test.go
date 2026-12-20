@@ -363,6 +363,16 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 			err:  fmt.Errorf("Error from source registry for %q: %w", "localhost:5000/repo:v1", requestErr),
 			want: `Error from source registry for "localhost:5000/repo:v1": basic credential not found`,
 		},
+		{
+			name: "multi-error with wrapped sibling preserves outer context",
+			err:  fmt.Errorf("Error from source registry: %w: %w", fmt.Errorf("detail: %w", errors.New("other")), requestErr),
+			want: "Error from source registry: detail: other: basic credential not found",
+		},
+		{
+			name: "wrapped joined error with wrapped sibling trims only credential branch",
+			err:  fmt.Errorf("Error from source registry: %w", errors.Join(fmt.Errorf("detail: %w", errors.New("other")), requestErr)),
+			want: "Error from source registry: detail: other\nbasic credential not found",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -375,6 +385,46 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 			}
 		})
 	}
+}
+
+type multiErrWithIs struct {
+	errs []error
+}
+
+func (e multiErrWithIs) Error() string {
+	return "multi error"
+}
+
+func (e multiErrWithIs) Unwrap() []error {
+	return e.errs
+}
+
+func (e multiErrWithIs) Is(target error) bool {
+	return errors.Is(target, auth.ErrBasicCredentialNotFound)
+}
+
+func TestTrimErrBasicCredentialNotFound_nonMatchingMultiErrorTerminates(t *testing.T) {
+	t.Run("unrelated joined error returned unchanged", func(t *testing.T) {
+		err := errors.Join(errors.New("first"), errors.New("second"))
+		got := TrimErrBasicCredentialNotFound(err)
+		if !errors.Is(got, err) {
+			t.Errorf("TrimErrBasicCredentialNotFound() = %v, want %v", got, err)
+		}
+	})
+
+	t.Run("multi-error matching Is without matching child terminates", func(t *testing.T) {
+		err := fmt.Errorf("outer: %w", multiErrWithIs{errs: []error{errors.New("child")}})
+		got := TrimErrBasicCredentialNotFound(err)
+		if !errors.Is(got, auth.ErrBasicCredentialNotFound) {
+			t.Errorf("TrimErrBasicCredentialNotFound() = %v, want auth.ErrBasicCredentialNotFound", got)
+		}
+	})
+
+	t.Run("nil error", func(t *testing.T) {
+		if got := TrimErrBasicCredentialNotFound(nil); got != nil {
+			t.Errorf("TrimErrBasicCredentialNotFound(nil) = %v, want nil", got)
+		}
+	})
 }
 
 func Test_reWrap_midNotInOuter(t *testing.T) {
