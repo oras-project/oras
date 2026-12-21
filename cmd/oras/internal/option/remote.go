@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -158,7 +159,7 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 	fs.StringVarP(&remo.CertFilePath, remo.flagPrefix+certFileFlag, "", "", "client certificate file for the remote "+description+"registry")
 	fs.StringVarP(&remo.KeyFilePath, remo.flagPrefix+keyFileFlag, "", "", "client private key file for the remote "+description+"registry")
 	fs.StringSliceVar(&remo.KeyExchanges, remo.flagPrefix+tlsKeyExchangeFlag, nil, "TLS key exchanges to offer to the "+description+"registry, e.g. mlkem1024,secp384r1mlkem1024; Go chooses the preference order among them, not the order given here; default: Go's defaults, which prefer hybrid post-quantum key exchanges")
-	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`, with an IPv6 address in brackets")
+	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`, with IPv6 hosts and addresses in brackets")
 	fs.StringArrayVar(&remo.Configs, remo.flagPrefix+"registry-config", nil, "`path` of the authentication file for "+description+"registry")
 	fs.StringArrayVarP(&remo.headerFlags, remo.flagPrefix+"header", shortHeader, nil, "add custom headers to "+description+"requests")
 }
@@ -254,7 +255,8 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 		if afterOpen, ok := strings.CutPrefix(r, "["); ok {
 			var found bool
 			host, rest, found = strings.Cut(afterOpen, "]")
-			if !found || net.ParseIP(host) == nil || !strings.Contains(host, ":") {
+			hostAddr, err := netip.ParseAddr(host)
+			if !found || err != nil || !hostAddr.Is6() || hostAddr.Zone() != "" {
 				return nil, formatError(r, "invalid host IPv6 address")
 			}
 			var hasColon bool
@@ -294,8 +296,8 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 				return nil, formatError(r, "invalid IP address")
 			}
 		}
-		address := net.ParseIP(rawAddress)
-		if address == nil {
+		address, err := netip.ParseAddr(rawAddress)
+		if err != nil || address.Zone() != "" {
 			return nil, formatError(r, "invalid IP address")
 		}
 		addressPort := hostPort
@@ -305,7 +307,7 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 				return nil, formatError(r, "expecting an address port from 1 to 65535")
 			}
 		}
-		dialer.Add(host, hostPort, address, addressPort)
+		dialer.Add(host, hostPort, net.IP(address.AsSlice()), addressPort)
 	}
 	dialer.BaseDialContext = baseDial
 	return dialer.DialContext, nil

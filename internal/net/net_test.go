@@ -64,6 +64,11 @@ func TestDialer_DialContext(t *testing.T) {
 		{"upper-case dialed host", "registry.example.com", "REGISTRY.example.com:443", "192.168.1.1:5000"},
 		{"other host", "registry.example.com", "other.example.com:443", "other.example.com:443"},
 		{"other port", "registry.example.com", "registry.example.com:80", "registry.example.com:80"},
+		{"non-canonical IPv6 rule", "2001:db8:0:0::1", "[2001:db8::1]:443", "192.168.1.1:5000"},
+		{"non-canonical dialed IPv6", "2001:db8::1", "[2001:0DB8::0001]:443", "192.168.1.1:5000"},
+		{"expanded loopback IPv6", "0:0:0:0:0:0:0:1", "[::1]:443", "192.168.1.1:5000"},
+		{"IPv4-mapped IPv6 dotted vs hex", "::ffff:127.0.0.1", "[::ffff:7f00:1]:443", "192.168.1.1:5000"},
+		{"address without port", "registry.example.com", "registry.example.com", "registry.example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

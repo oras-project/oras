@@ -930,6 +930,14 @@ func TestRemote_parseResolve_err(t *testing.T) {
 			name: "IPv6 host missing address",
 			opts: &Remote{resolveFlag: []string{"[::1]:5000"}},
 		},
+		{
+			name: "IPv6 host with zone",
+			opts: &Remote{resolveFlag: []string{"[fe80::1%eth0]:5000:127.0.0.1"}},
+		},
+		{
+			name: "IPv6 address with zone",
+			opts: &Remote{resolveFlag: []string{"host:443:[fe80::1%eth0]:5000"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -984,6 +992,9 @@ func TestRemote_parseResolve_dialAddress(t *testing.T) {
 		{"IPv6 host to IPv4 address and port", "[::1]:5000:127.0.0.1:8080", "[::1]:5000", "127.0.0.1:8080"},
 		{"IPv6 host to IPv6 address and port", "[2001:DB8::1]:443:[::1]:5000", "[2001:db8::1]:443", "[::1]:5000"},
 		{"IPv4-mapped IPv6 host", "[::ffff:127.0.0.1]:5000:127.0.0.1:8080", "[::ffff:127.0.0.1]:5000", "127.0.0.1:8080"},
+		{"IPv4-mapped IPv6 host hex form", "[::ffff:127.0.0.1]:5000:127.0.0.1:8080", "[::ffff:7f00:1]:5000", "127.0.0.1:8080"},
+		{"non-canonical IPv6 host", "[2001:db8:0:0::1]:443:127.0.0.1", "[2001:db8::1]:443", "127.0.0.1:443"},
+		{"expanded loopback IPv6 host", "[0:0:0:0:0:0:0:1]:5000:127.0.0.1", "[::1]:5000", "127.0.0.1:5000"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

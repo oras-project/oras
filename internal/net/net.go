@@ -18,6 +18,7 @@ package net
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -31,20 +32,36 @@ type Dialer struct {
 	resolve         map[string]string
 }
 
-// Add adds an entry for DNS resolve. Host names are case-insensitive, so from
-// matches the dialed host regardless of case.
+// Add adds an entry for DNS resolve. Host names are case-insensitive and IP
+// literals are canonicalized, so from matches the dialed host regardless of
+// case or IPv6 formatting.
 func (d *Dialer) Add(from string, fromPort int, to net.IP, toPort int) {
 	if d.resolve == nil {
 		d.resolve = make(map[string]string)
 	}
-	d.resolve[net.JoinHostPort(strings.ToLower(from), strconv.Itoa(fromPort))] = net.JoinHostPort(to.String(), strconv.Itoa(toPort))
+	d.resolve[net.JoinHostPort(normalizeHost(from), strconv.Itoa(fromPort))] = net.JoinHostPort(to.String(), strconv.Itoa(toPort))
 }
 
 // DialContext connects to the addr on the named network using the provided
 // context.
 func (d *Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if resolved, ok := d.resolve[strings.ToLower(addr)]; ok {
+	if resolved, ok := d.resolve[normalizeAddr(addr)]; ok {
 		addr = resolved
 	}
 	return d.BaseDialContext(ctx, network, addr)
+}
+
+func normalizeHost(host string) string {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.String()
+	}
+	return strings.ToLower(host)
+}
+
+func normalizeAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return strings.ToLower(addr)
+	}
+	return net.JoinHostPort(normalizeHost(host), port)
 }
