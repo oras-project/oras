@@ -55,10 +55,16 @@ var (
 	ErrParentPathValidation = errors.New("file paths outside the current directory are insecure and not recommended, and pulling them requires --allow-path-traversal. If it's intentional, use --disable-path-validation flag to skip this check")
 )
 
+// IsAbsPath is filepath.IsAbs plus Windows paths rooted at the current drive,
+// such as `\a.txt`.
+func IsAbsPath(path string) bool {
+	return filepath.IsAbs(path) || (filepath.VolumeName(path) == "" && len(path) > 0 && os.IsPathSeparator(path[0]))
+}
+
 // IsParentPath reports whether a relative path leads outside the current
 // directory, such as "../a.txt" or "dir/../../a.txt".
 func IsParentPath(path string) bool {
-	if filepath.IsAbs(path) {
+	if IsAbsPath(path) {
 		return false
 	}
 	cleaned := filepath.ToSlash(filepath.Clean(path))
@@ -143,7 +149,7 @@ func (opts *Packer) Parse(cmd *cobra.Command) error {
 			if err != nil {
 				return err
 			}
-			if filepath.IsAbs(path) {
+			if IsAbsPath(path) {
 				failedPaths = append(failedPaths, path)
 			} else if IsParentPath(path) {
 				parentPaths = append(parentPaths, path)
