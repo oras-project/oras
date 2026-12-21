@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -158,7 +159,7 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 	fs.StringVarP(&remo.CertFilePath, remo.flagPrefix+certFileFlag, "", "", "client certificate file for the remote "+description+"registry")
 	fs.StringVarP(&remo.KeyFilePath, remo.flagPrefix+keyFileFlag, "", "", "client private key file for the remote "+description+"registry")
 	fs.StringSliceVar(&remo.KeyExchanges, remo.flagPrefix+tlsKeyExchangeFlag, nil, "TLS key exchanges to offer to the "+description+"registry, e.g. mlkem1024,secp384r1mlkem1024; Go chooses the preference order among them, not the order given here; default: Go's defaults, which prefer hybrid post-quantum key exchanges")
-	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`, with an IPv6 address in brackets")
+	fs.StringArrayVar(&remo.resolveFlag, remo.flagPrefix+"resolve", nil, "customized DNS for "+description+"registry, formatted in `host:port:address[:address_port]`, with IPv6 hosts and addresses in brackets")
 	fs.StringArrayVar(&remo.Configs, remo.flagPrefix+"registry-config", nil, "`path` of the authentication file for "+description+"registry")
 	fs.StringArrayVarP(&remo.headerFlags, remo.flagPrefix+"header", shortHeader, nil, "add custom headers to "+description+"requests")
 }
@@ -256,22 +257,41 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 	}
 	var dialer onet.Dialer
 	for _, r := range remo.resolveFlag {
-		parts := strings.SplitN(r, ":", 3)
-		if len(parts) < 3 {
+		var host, rest string
+		if afterOpen, ok := strings.CutPrefix(r, "["); ok {
+			var found bool
+			host, rest, found = strings.Cut(afterOpen, "]")
+			hostAddr, err := netip.ParseAddr(host)
+			if !found || err != nil || !hostAddr.Is6() || hostAddr.Zone() != "" {
+				return nil, formatError(r, "invalid host IPv6 address")
+			}
+			var hasColon bool
+			rest, hasColon = strings.CutPrefix(rest, ":")
+			if !hasColon {
+				return nil, formatError(r, "expecting host:port:address[:address_port]")
+			}
+		} else {
+			var found bool
+			host, rest, found = strings.Cut(r, ":")
+			if !found {
+				return nil, formatError(r, "expecting host:port:address[:address_port]")
+			}
+		}
+		rawHostPort, rawTarget, found := strings.Cut(rest, ":")
+		if !found {
 			return nil, formatError(r, "expecting host:port:address[:address_port]")
 		}
-		host := parts[0]
 		if host == "" {
 			return nil, formatError(r, "host cannot be empty")
 		}
-		hostPort, err := parseResolvePort(parts[1])
+		hostPort, err := parseResolvePort(rawHostPort)
 		if err != nil {
 			return nil, formatError(r, "expecting a host port from 1 to 65535")
 		}
 		// An IPv6 address contains colons, so it must be enclosed in brackets,
 		// e.g. host:443:[::1]:5000. The ipv6 zone is not parsed.
-		rawAddress, rawAddressPort, hasAddressPort := strings.Cut(parts[2], ":")
-		if rest, ok := strings.CutPrefix(parts[2], "["); ok {
+		rawAddress, rawAddressPort, hasAddressPort := strings.Cut(rawTarget, ":")
+		if rest, ok := strings.CutPrefix(rawTarget, "["); ok {
 			var found bool
 			rawAddress, rest, found = strings.Cut(rest, "]")
 			if !found {
@@ -282,8 +302,8 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 				return nil, formatError(r, "invalid IP address")
 			}
 		}
-		address := net.ParseIP(rawAddress)
-		if address == nil {
+		address, err := netip.ParseAddr(rawAddress)
+		if err != nil || address.Zone() != "" {
 			return nil, formatError(r, "invalid IP address")
 		}
 		addressPort := hostPort
@@ -293,7 +313,7 @@ func (remo *Remote) parseResolve(baseDial onet.DialFunc) (onet.DialFunc, error) 
 				return nil, formatError(r, "expecting an address port from 1 to 65535")
 			}
 		}
-		dialer.Add(host, hostPort, address, addressPort)
+		dialer.Add(host, hostPort, net.IP(address.AsSlice()), addressPort)
 	}
 	dialer.BaseDialContext = baseDial
 	return dialer.DialContext, nil
