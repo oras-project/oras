@@ -126,7 +126,9 @@ type RestoreHandler interface {
 
 	OnTarLoaded(path string, size int64) error
 	OnTagsFound(tags []string, totalCount int) error
-	OnRepositoriesSkipped(repos []string) error
+	// OnRepositoriesSkipped reports the repositories in the backup that
+	// selector, such as --include, does not select.
+	OnRepositoriesSkipped(repos []string, selector string) error
 	OnArtifactPushed(srcRef, dstRef string, referrerCount int) error
 	OnRestoreCompleted(tagsCount int, repo string, duration time.Duration) error
 }
