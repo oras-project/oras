@@ -353,6 +353,18 @@ func (target *Target) EnsureReferenceNotEmpty(cmd *cobra.Command, allowTag bool)
 	return nil
 }
 
+// noMatchingPlatformMessage is the message of the error that oras-go returns
+// when --platform selects no manifest of an index. oras-go reports it as
+// errdef.ErrNotFound, like a manifest that the registry does not have, and
+// does not export a separate error for it.
+const noMatchingPlatformMessage = "no matching manifest was found in the manifest list"
+
+// isNoMatchingPlatform reports whether err is the error for a --platform that
+// matches no manifest of the index.
+func isNoMatchingPlatform(err error) bool {
+	return errors.Is(err, errdef.ErrNotFound) && strings.Contains(err.Error(), noMatchingPlatformMessage)
+}
+
 // ModifyError handles error during cmd execution.
 func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 	if target.Type == TargetTypeOCILayout || target.IsOCILayout {
@@ -366,6 +378,12 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 	}
 	if decorated, ok := target.decorateKeyExchangeError(err); ok {
 		return true, decorated
+	}
+
+	if isNoMatchingPlatform(err) {
+		// the platform is selected by the client from the index it fetched,
+		// so the registry did not return this error
+		return false, err
 	}
 
 	if errors.Is(err, errdef.ErrNotFound) {
