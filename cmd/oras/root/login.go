@@ -106,6 +106,15 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 		return err
 	}
 
+	// A credential read from stdin has consumed all of stdin, so prompting for
+	// it again would only read nothing.
+	if opts.Secret == "" && opts.SecretFromStdin() {
+		if cmd.Flags().Changed("identity-token-stdin") {
+			return errors.New("the identity token read from stdin is empty")
+		}
+		return errors.New("the password read from stdin is empty")
+	}
+
 	// prompt for credential
 	if opts.Secret == "" {
 		if opts.Username == "" {
