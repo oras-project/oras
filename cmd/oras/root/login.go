@@ -180,12 +180,17 @@ func applyLoginScheme(opts *loginOptions) error {
 }
 
 func loginScheme(raw string) string {
-	switch {
-	case strings.HasPrefix(raw, "https://"):
+	// URL schemes are case-insensitive
+	scheme, _, ok := strings.Cut(raw, "://")
+	if !ok {
+		return ""
+	}
+	switch strings.ToLower(scheme) {
+	case "https":
 		return "https"
-	case strings.HasPrefix(raw, "http://"):
+	case "http":
 		return "http"
-	case strings.HasPrefix(raw, "oci://"):
+	case "oci":
 		return "oci"
 	default:
 		return ""
