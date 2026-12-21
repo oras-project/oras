@@ -74,7 +74,6 @@ func ValidateOCILayoutRefNames(refs []string) error {
 	return nil
 }
 
-// ValidateExtraTags validates additional destination tags.
 // UniqueExtraTags returns the extra tags in the order given, without a tag
 // that is repeated or that is the same as a non-empty reference, so that each
 // tag is tagged and reported once. An empty tag is kept for validation to
@@ -98,6 +97,7 @@ func UniqueExtraTags(reference string, tags []string) []string {
 	return unique
 }
 
+// ValidateExtraTags validates additional destination tags.
 func ValidateExtraTags(tags []string) error {
 	for _, tag := range tags {
 		if tag == "" {
