@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -177,9 +178,9 @@ type restorePlan struct {
 }
 
 // apply maps the artifacts stored as srcRefs with the given tags to their
-// targets. It fails before anything is pushed if a source or a tag in the rules
-// is not in the backup, or if two artifacts are restored to the same tag of a
-// target repository.
+// targets. It fails before anything is pushed if the backup records only tags,
+// if a source or a tag in the rules is not in the backup, or if two artifacts
+// are restored to the same tag of a target repository.
 func (r *restoreRules) apply(srcRefs, tags []string) (restorePlan, error) {
 	rules := make(map[string]*restoreRule, len(r.Mappings))
 	for i := range r.Mappings {
@@ -193,8 +194,12 @@ func (r *restoreRules) apply(srcRefs, tags []string) (restorePlan, error) {
 	var conflicts []string
 	for i, srcRef := range srcRefs {
 		if isTagOnlyRefName(srcRef) {
-			// a backup created by an earlier version records no repository
-			continue
+			// a backup created by an earlier version records no repository,
+			// so no rule can map it
+			return restorePlan{}, &oerrors.Error{
+				Err:            fmt.Errorf("tag %q in the backup has no repository for the rules to match", srcRef),
+				Recommendation: "Backups created by earlier versions record only tags. Restore them to a target <registry>/<repository> instead of using --rules",
+			}
 		}
 		ref, err := properties.NewReference(srcRef)
 		if err != nil {
@@ -243,6 +248,11 @@ func (r *restoreRules) apply(srcRefs, tags []string) (restorePlan, error) {
 		for _, tag := range rule.Tags {
 			if !foundTags[rule.Source+":"+tag] {
 				missing = append(missing, fmt.Sprintf("tag %q of %q", tag, rule.Source))
+			}
+		}
+		for _, tag := range slices.Sorted(maps.Keys(rule.TagMappings)) {
+			if !foundTags[rule.Source+":"+tag] {
+				missing = append(missing, fmt.Sprintf("tag %q in tag-mappings of %q", tag, rule.Source))
 			}
 		}
 	}

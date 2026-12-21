@@ -18,6 +18,7 @@ package root
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/sirupsen/logrus"
@@ -176,9 +178,8 @@ func Test_restoreRules_apply(t *testing.T) {
 		"docker.io/library/nginx:1.26",
 		"docker.io/library/alpine:3.19",
 		"mirror.gcr.io/library/nginx:1.25",
-		"v1", // a backup created by an earlier version records no repository
 	}
-	tags := []string{"1.25", "1.26", "3.19", "1.25", "v1"}
+	tags := []string{"1.25", "1.26", "3.19", "1.25"}
 	excluded, included := true, false
 
 	tests := []struct {
@@ -236,6 +237,11 @@ func Test_restoreRules_apply(t *testing.T) {
 			]}`,
 			wantErr: `not found in the backup: source "docker.io/library/redis"; tag "1.24" of "docker.io/library/nginx"`,
 		},
+		{
+			name:    "tag-mappings key not in the backup",
+			rules:   `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"1.25": "stable", "1.52": "next"}}]}`,
+			wantErr: `not found in the backup: tag "1.52" in tag-mappings of "docker.io/library/nginx"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -257,6 +263,19 @@ func Test_restoreRules_apply(t *testing.T) {
 				t.Errorf("apply() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_restoreRules_applyTagOnlyBackup(t *testing.T) {
+	rules, _, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a backup created by an earlier version records only tags
+	_, err = rules.apply([]string{"docker.io/library/nginx:1.25", "v1"}, []string{"1.25", "v1"})
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(err.Error(), `tag "v1" in the backup has no repository`) || !strings.Contains(oerr.Recommendation, "instead of using --rules") {
+		t.Fatalf("apply() error = %v, want a tag-only backup error", err)
 	}
 }
 
@@ -334,6 +353,31 @@ func Test_doRestore_rules(t *testing.T) {
 			t.Errorf("restored to %v, want nothing pushed", stores)
 		}
 	})
+}
+
+// pushFailTarget is a memory store that fails to push.
+type pushFailTarget struct {
+	*memory.Store
+}
+
+func (pushFailTarget) Push(context.Context, ocispec.Descriptor, io.Reader) error {
+	return errors.New("push failed")
+}
+
+func Test_doRestore_rulesFailureNamesRenamedTag(t *testing.T) {
+	rules, registry, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "tag-mappings": {"1.25": "stable"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, "docker.io/library/nginx:1.25"), target: registry, rules: rules}
+	newTarget := func(string) (oras.GraphTarget, error) {
+		return pushFailTarget{memory.New()}, nil
+	}
+	recorder := &displaytest.CallRecorder{}
+	err = doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+	if err == nil || !strings.Contains(err.Error(), `to "registry.example.com/web/nginx:stable"`) {
+		t.Fatalf("doRestore() error = %v, want the renamed target reference", err)
+	}
 }
 
 func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
@@ -417,25 +461,39 @@ func Test_doRestore_rulesTagMappingsKeepReferrerLists(t *testing.T) {
 		t.Fatal("referrer list not stored in the backup")
 	}
 
-	// a rule that names the referrer list tag must not rename the list
-	rules, registry, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "tag-mappings": {"v1": "stable", "`+listTag+`": "renamed"}}]}`))
+	restore := func(rulesContent string) (map[string]*memory.Store, error) {
+		t.Helper()
+		rules, registry, err := loadRestoreRules(writeRulesFile(t, rulesContent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: layout, target: registry, rules: rules}
+		logger, _ := logrustest.NewNullLogger()
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		err = doRestore(ctx, opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+		return stores, err
+	}
+
+	// the referrer list is not a tag, so tag-mappings cannot name it
+	stores, err := restore(`{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "tag-mappings": {"v1": "stable", "` + listTag + `": "renamed"}}]}`)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("tag %q in tag-mappings", listTag)) {
+		t.Fatalf("doRestore() error = %v, want the referrer list rejected as a tag", err)
+	}
+	if len(stores) != 0 {
+		t.Errorf("restored to %v, want nothing pushed", stores)
+	}
+
+	stores, err = restore(`{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "tag-mappings": {"v1": "stable"}}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := &restoreOptions{input: layout, target: registry, rules: rules}
-	logger, _ := logrustest.NewNullLogger()
-	recorder := &displaytest.CallRecorder{}
-	newTarget, stores := newRestoreTestTargets()
-	if err := doRestore(ctx, opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
-		t.Fatal(err)
-	}
-
 	store := stores["localhost:6000/x"]
 	if _, err := store.Resolve(ctx, "stable"); err != nil {
 		t.Errorf("tag v1 not restored as stable: %v", err)
 	}
 	assertReferrers(t, store, manifest, signature.Digest)
-	for _, tag := range []string{"v1", listTag, "renamed"} {
+	for _, tag := range []string{"v1", listTag} {
 		if _, err := store.Resolve(ctx, tag); err == nil {
 			t.Errorf("tag %q pushed, want only stable", tag)
 		}
@@ -472,6 +530,16 @@ func Test_restoreCmd_rulesValidation(t *testing.T) {
 			name:    "invalid rules file",
 			args:    []string{"--rules", writeRulesFile(t, `{"mappings": []}`)},
 			wantErr: "no mappings",
+		},
+		{
+			name:    "empty rules file path",
+			args:    []string{"--rules="},
+			wantErr: "the rules file path cannot be empty",
+		},
+		{
+			name:    "empty rules file path with a target",
+			args:    []string{"--rules=", "localhost:5000"},
+			wantErr: "the rules file path cannot be empty",
 		},
 		{
 			name:    "neither rules nor a target",

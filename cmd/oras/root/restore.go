@@ -81,7 +81,26 @@ any sequence of characters within the repository or the tag.
 
 With --rules, a JSON rules file maps each source repository <registry>/<repository> in the backup to a target
 repository instead, and no target is given. Repositories that no rule maps are not restored. All targets must be on
-the same registry.
+the same registry. For example:
+
+  {
+    "settings": {"exclude-referrers": false},
+    "mappings": [
+      {
+        "source": "docker.io/library/nginx",
+        "target": "registry.example.com/web/nginx",
+        "tags": ["1.25", "1.26"],
+        "tag-mappings": {"1.25": "stable"},
+        "exclude-referrers": true
+      },
+      {"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
+    ]
+  }
+
+Each mapping restores its "source" repository to its "target" repository, both given as <registry>/<repository>.
+The optional "tags" restores only the listed tags, "tag-mappings" renames tags in the target, and "exclude-referrers"
+overrides the setting of the same name. The optional "settings" apply to every mapping; "fail-fast" only supports
+true, the default.
 
 Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.`,
 		Example: `  # Restore all tagged artifacts from a tar archive
@@ -124,6 +143,9 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
   oras restore --input hello --concurrency 6 localhost:5000`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("rules") {
+				if opts.rulesPath == "" {
+					return errors.New("the rules file path cannot be empty")
+				}
 				if len(args) > 0 {
 					return rulesConflictError(fmt.Sprintf("the target %q", args[0]))
 				}
@@ -373,7 +395,7 @@ func doRestore(
 			tagOpts.FindPredecessors = lists.findPredecessors(repository)
 			return recursiveCopy(ctx, srcOCI, trackedDst, dstTag, roots[i], tagOpts)
 		}(); err != nil {
-			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRepos[i], oerrors.UnwrapCopyError(err))
+			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRef, oerrors.UnwrapCopyError(err))
 		}
 
 		if err := metadataHandler.OnArtifactPushed(srcRefs[i], dstRef, referrerCount); err != nil {
