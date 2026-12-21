@@ -77,7 +77,7 @@ func (h *RecordingRestoreMetadataHandler) OnTagsFound([]string, int) error {
 	return h.TagsFoundErr
 }
 
-func (h *RecordingRestoreMetadataHandler) OnRepositoriesSkipped([]string) error {
+func (h *RecordingRestoreMetadataHandler) OnRepositoriesSkipped([]string, string) error {
 	h.Recorder.Record("OnRepositoriesSkipped")
 	return h.RepositoriesSkippedErr
 }

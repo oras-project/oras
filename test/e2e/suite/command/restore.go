@@ -742,6 +742,69 @@ var _ = Describe("ORAS users:", func() {
 				MatchErrKeyWords("Error response from registry:", "not found").
 				Exec()
 		})
+
+		// writeRules writes a rules file and returns its path.
+		writeRules := func(content string) string {
+			path := filepath.Join(GinkgoT().TempDir(), "rules.json")
+			Expect(os.WriteFile(path, []byte(content), 0600)).To(Succeed())
+			return path
+		}
+
+		It("should restore repositories to the targets mapped in a rules file", func() {
+			ns := restoreTestRepo("multi-repo-rules")
+			backupDir := newMultiRepoBackup("backup-rules",
+				"src.example.com/"+ns+"/a:"+foobar.Tag,
+				"src.example.com/"+ns+"/b:"+foobar.Tag,
+				"src.example.com/"+ns+"/c:"+foobar.Tag)
+			target := RegistryRef(ZOTHost, restoreTestRepo("multi-repo-rules-target"), "")
+			// a and b are restored to one target, with the tag of a renamed; c is not mapped
+			rules := writeRules(fmt.Sprintf(`{"mappings": [
+				{"source": "src.example.com/%[1]s/a", "target": %[2]q, "tag-mappings": {%[3]q: "stable"}},
+				{"source": "src.example.com/%[1]s/b", "target": %[2]q}
+			]}`, ns, target, foobar.Tag))
+
+			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules).
+				MatchKeyWords("Skipped 1 repository(ies) not selected by the rules file", "src.example.com/"+ns+"/c", "Successfully restored 2 tag(s)").
+				Exec()
+
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			CompareRef(srcRef, target+":stable")
+			CompareRef(srcRef, target+":"+foobar.Tag)
+			tags := ORAS("repo", "tags", target).Exec().Out.Contents()
+			Expect(strings.Fields(string(tags))).To(ConsistOf(foobar.Tag, "stable"))
+		})
+
+		It("should fail before pushing when a rules file maps two repositories to the same tag", func() {
+			ns := restoreTestRepo("multi-repo-rules-conflict")
+			backupDir := newMultiRepoBackup("backup-rules-conflict",
+				"src.example.com/"+ns+"/a:"+foobar.Tag,
+				"src.example.com/"+ns+"/b:"+foobar.Tag)
+			target := RegistryRef(ZOTHost, restoreTestRepo("multi-repo-rules-conflict-target"), "")
+			rules := writeRules(fmt.Sprintf(`{"mappings": [
+				{"source": "src.example.com/%[1]s/a", "target": %[2]q},
+				{"source": "src.example.com/%[1]s/b", "target": %[2]q}
+			]}`, ns, target))
+
+			for _, dryRun := range [][]string{nil, {"--dry-run"}} {
+				args := append([]string{"restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules}, dryRun...)
+				ORAS(args...).ExpectFailure().
+					MatchErrKeyWords("Error:", "tag conflicts in the target", fmt.Sprintf("both restore to %q", target+":"+foobar.Tag)).
+					Exec()
+			}
+
+			// Verify nothing was pushed
+			ORAS("manifest", "fetch", target+":"+foobar.Tag).
+				ExpectFailure().
+				MatchErrKeyWords("Error response from registry:", "not found").
+				Exec()
+		})
+
+		It("should fail when a rules file is used with a target", func() {
+			rules := writeRules(`{"mappings": [{"source": "src.example.com/a", "target": "localhost:5000/a"}]}`)
+			ORAS("restore", "--input", GinkgoT().TempDir(), "--rules", rules, ZOTHost).ExpectFailure().
+				MatchErrKeyWords("Error:", "--rules cannot be used with the target").
+				Exec()
+		})
 	})
 
 	When("handling error cases", func() {

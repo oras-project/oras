@@ -56,16 +56,18 @@ type restoreOptions struct {
 	dryRun                 bool
 	preserveSourceRegistry bool
 	includes               []string
+	rulesPath              string
 
 	// derived options
 	target          string // target registry, optionally with a namespace
 	includePatterns []includePattern
+	rules           *restoreRules
 }
 
 func restoreCmd() *cobra.Command {
 	var opts restoreOptions
 	cmd := &cobra.Command{
-		Use:   "restore [flags] --input <path> <registry>[/<namespace>]",
+		Use:   "restore [flags] --input <path> {<registry>[/<namespace>]|--rules <file>}",
 		Short: "[Experimental] Restore artifacts to a registry from an OCI image layout",
 		Long: `[Experimental] Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
 
@@ -76,6 +78,10 @@ Backups created by earlier versions record only tags, so they are restored to th
 All artifacts in the backup are restored unless --include is used. Each --include pattern
 [<registry>/]<repository>[:<tag>] selects the artifacts whose source reference matches it, where '*' matches
 any sequence of characters within the repository or the tag.
+
+With --rules, a JSON rules file maps each source repository <registry>/<repository> in the backup to a target
+repository instead, and no target is given. Repositories that no rule maps are not restored. All targets must be on
+the same registry.
 
 Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.`,
 		Example: `  # Restore all tagged artifacts from a tar archive
@@ -96,6 +102,9 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
   # Keep the source registry in the target repository path, e.g. restore localhost:5001/app to localhost:5000/localhost_5001/app
   oras restore --input hello --preserve-source-registry localhost:5000
 
+  # Restore repositories to the targets mapped in a rules file
+  oras restore --input hello --rules rules.json
+
   # Exclude referrers when restoring artifacts
   oras restore --input hello --exclude-referrers localhost:5000
 
@@ -113,14 +122,37 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
 
   # Set custom concurrency level
   oras restore --input hello --concurrency 6 localhost:5000`,
-		Args: oerrors.CheckArgs(argument.Exactly(1), "the targets to restore to"),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("rules") {
+				if len(args) > 0 {
+					return rulesConflictError(fmt.Sprintf("the target %q", args[0]))
+				}
+				return nil
+			}
+			return oerrors.CheckArgs(argument.Exactly(1), "the targets to restore to")(cmd, args)
+		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
 
-			// parse target
 			var err error
+			if opts.rulesPath != "" {
+				for _, flag := range []string{"include", "preserve-source-registry"} {
+					if cmd.Flags().Changed(flag) {
+						return rulesConflictError("--" + flag)
+					}
+				}
+				// the rules name every target, all on one registry
+				opts.rules, opts.target, err = loadRestoreRules(opts.rulesPath)
+				if err != nil {
+					return err
+				}
+				opts.DisableTTY(opts.Debug, false)
+				return nil
+			}
+
+			// parse target
 			opts.target, err = parseRestoreTarget(args[0])
 			if err != nil {
 				return err
@@ -147,6 +179,7 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
 	cmd.Flags().BoolVar(&opts.excludeReferrers, "exclude-referrers", false, "restore artifacts excluding their referrers")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the restore process without actually uploading any artifacts")
 	cmd.Flags().BoolVar(&opts.preserveSourceRegistry, "preserve-source-registry", false, "keep the source registry as the first path component of each target repository, lowercased and with ':' replaced by '_' (e.g. localhost_5000)")
+	cmd.Flags().StringVar(&opts.rulesPath, "rules", "", "restore the repositories mapped in a JSON rules `file` to their targets, instead of to a target argument")
 	cmd.Flags().StringArrayVar(&opts.includes, "include", nil, "restore only the artifacts whose source reference matches the `pattern` [<registry>/]<repository>[:<tag>], where '*' matches any characters; repeatable")
 	opts.Concurrency.Concurrency = 5
 	opts.EnableDistributionSpecFlag()
@@ -228,7 +261,21 @@ func doRestore(
 	// selected artifacts are checked for collisions
 	totalTags := len(tags)
 	var skipped []string
-	if len(opts.includePatterns) > 0 {
+	var dstRepos, dstTags []string
+	var excludeReferrers []bool
+	switch {
+	case opts.rules != nil:
+		plan, err := opts.rules.apply(srcRefs, tags)
+		if err != nil {
+			return err
+		}
+		selectedRefs, selectedTags, selectedRoots := make([]string, len(plan.selected)), make([]string, len(plan.selected)), make([]ocispec.Descriptor, len(plan.selected))
+		for j, i := range plan.selected {
+			selectedRefs[j], selectedTags[j], selectedRoots[j] = srcRefs[i], tags[i], roots[i]
+		}
+		srcRefs, tags, roots = selectedRefs, selectedTags, selectedRoots
+		dstRepos, dstTags, excludeReferrers, skipped = plan.dstRepos, plan.dstTags, plan.excludeReferrers, plan.skipped
+	case len(opts.includePatterns) > 0:
 		var selected []int
 		selected, skipped, err = selectRestoreRefs(opts.includePatterns, srcRefs, tags)
 		if err != nil {
@@ -240,20 +287,28 @@ func doRestore(
 		}
 		srcRefs, tags, roots = selectedRefs, selectedTags, selectedRoots
 	}
-	// map each artifact to its target repository before pushing anything
-	dstRepos, err := restoreTargets(opts.target, srcRefs, opts.preserveSourceRegistry)
-	if err != nil {
-		var oerr *oerrors.Error
-		if len(opts.includePatterns) > 0 && errors.Is(err, errRepositoryCollision) && errors.As(err, &oerr) {
-			oerr.Recommendation += ", or add the source registry to the --include pattern, e.g. --include <registry>/<repository>"
+	if opts.rules == nil {
+		// map each artifact to its target repository before pushing anything
+		dstRepos, err = restoreTargets(opts.target, srcRefs, opts.preserveSourceRegistry)
+		if err != nil {
+			var oerr *oerrors.Error
+			if len(opts.includePatterns) > 0 && errors.Is(err, errRepositoryCollision) && errors.As(err, &oerr) {
+				oerr.Recommendation += ", or add the source registry to the --include pattern, e.g. --include <registry>/<repository>"
+			}
+			return err
 		}
-		return err
+		dstTags = tags
+		excludeReferrers = make([]bool, len(tags))
 	}
 	if err := metadataHandler.OnTagsFound(tags, totalTags); err != nil {
 		return err
 	}
 	if len(skipped) > 0 {
-		if err := metadataHandler.OnRepositoriesSkipped(skipped); err != nil {
+		selector := "--include"
+		if opts.rules != nil {
+			selector = "the rules file"
+		}
+		if err := metadataHandler.OnRepositoriesSkipped(skipped, selector); err != nil {
 			return err
 		}
 	}
@@ -269,12 +324,13 @@ func doRestore(
 	}
 	targets := make(map[string]oras.GraphTarget)
 	for i, tag := range tags {
-		dstRef := dstRepos[i] + ":" + tag
+		dstTag := dstTags[i]
+		dstRef := dstRepos[i] + ":" + dstTag
 		repository, err := repositoryFromBackupRef(srcRefs[i])
 		if err != nil {
 			return err
 		}
-		referrerCount, copyReferrers, err := restoreReferrerPlan(ctx, logger, opts, srcOCI, lists, repository, srcRefs[i], roots[i])
+		referrerCount, copyReferrers, err := restoreReferrerPlan(ctx, logger, opts.excludeReferrers || excludeReferrers[i], srcOCI, lists, repository, srcRefs[i], roots[i])
 		if err != nil {
 			return err
 		}
@@ -286,7 +342,7 @@ func doRestore(
 			}
 			targets[dstRepos[i]] = dstRepo
 		}
-		warnIfReplacingIndex(ctx, dstRepo, tag, roots[i], "restoring", logger)
+		warnIfReplacingIndex(ctx, dstRepo, dstTag, roots[i], "restoring", logger)
 		if opts.dryRun {
 			if err := metadataHandler.OnArtifactPushed(srcRefs[i], dstRef, referrerCount); err != nil {
 				return err
@@ -307,7 +363,7 @@ func doRestore(
 			}()
 
 			if !copyReferrers {
-				_, err := oras.Copy(ctx, srcOCI, srcRefs[i], trackedDst, tag, copyOpts)
+				_, err := oras.Copy(ctx, srcOCI, srcRefs[i], trackedDst, dstTag, copyOpts)
 				return err
 			}
 			// Copy only the referrers named by this repository's lists. The
@@ -315,7 +371,7 @@ func doRestore(
 			// repositories.
 			tagOpts := extCopyGraphOpts
 			tagOpts.FindPredecessors = lists.findPredecessors(repository)
-			return recursiveCopy(ctx, srcOCI, trackedDst, tag, roots[i], tagOpts)
+			return recursiveCopy(ctx, srcOCI, trackedDst, dstTag, roots[i], tagOpts)
 		}(); err != nil {
 			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRepos[i], oerrors.UnwrapCopyError(err))
 		}
@@ -348,11 +404,11 @@ func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag stri
 
 // restoreReferrerPlan decides how many referrers of root to restore for
 // repository, and whether to copy them. Referrer lists are ignored when
-// referrers are excluded. When this repository has no list for root and the
+// excludeReferrers is set. When this repository has no list for root and the
 // layout still holds referrers of root that no list names, those referrers
 // are skipped and a warning recommends creating the backup again.
-func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, opts *restoreOptions, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
-	if opts.excludeReferrers {
+func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, excludeReferrers bool, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
+	if excludeReferrers {
 		return 0, false, nil
 	}
 	count, err = lists.count(ctx, src, repository, root)

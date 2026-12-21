@@ -1,0 +1,515 @@
+/*
+Copyright The ORAS Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package root
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content/memory"
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
+	"github.com/spf13/cobra"
+	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
+)
+
+// writeRulesFile writes content to a rules file and returns its path.
+func writeRulesFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rules.json")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func Test_loadRestoreRules(t *testing.T) {
+	longRepository := strings.Repeat("a", maxRepositoryLength+1)
+	tests := []struct {
+		name         string
+		content      string
+		wantRegistry string
+		wantErr      string
+	}{
+		{
+			name: "all fields",
+			content: `{
+				"settings": {"exclude-referrers": true, "fail-fast": true},
+				"mappings": [
+					{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "tag-mappings": {"1.25": "stable"}, "exclude-referrers": false},
+					{"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
+				]
+			}`,
+			wantRegistry: "registry.example.com",
+		},
+		{
+			name:    "unknown field",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "exlude-referrers": true}]}`,
+			wantErr: `unknown field "exlude-referrers"`,
+		},
+		{
+			name:    "invalid JSON",
+			content: `{"mappings": [`,
+			wantErr: "invalid rules file",
+		},
+		{
+			name:    "data after the rules",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]} {}`,
+			wantErr: "unexpected data after the rules",
+		},
+		{
+			name:    "no mappings",
+			content: `{"settings": {"exclude-referrers": true}}`,
+			wantErr: "no mappings",
+		},
+		{
+			name:    "fail-fast false",
+			content: `{"settings": {"fail-fast": false}, "mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`,
+			wantErr: `"fail-fast": false is not supported yet`,
+		},
+		{
+			name:    "source without a registry",
+			content: `{"mappings": [{"source": "nginx", "target": "registry.example.com/nginx"}]}`,
+			wantErr: "mapping 1: invalid source",
+		},
+		{
+			name:    "target with a tag",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx:v1"}]}`,
+			wantErr: "mapping 1: invalid target",
+		},
+		{
+			name:    "invalid target repository",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/Nginx"}]}`,
+			wantErr: "mapping 1: invalid target",
+		},
+		{
+			name:    "target with a URL scheme",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "https://registry.example.com/nginx"}]}`,
+			wantErr: "mapping 1: invalid target",
+		},
+		{
+			name:    "target too long",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/` + longRepository + `"}]}`,
+			wantErr: "longer than 255 characters",
+		},
+		{
+			name: "source mapped twice",
+			content: `{"mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/a"},
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/b"}
+			]}`,
+			wantErr: `mapping 2: source "docker.io/library/nginx" is mapped more than once`,
+		},
+		{
+			name: "targets on two registries",
+			content: `{"mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"},
+				{"source": "docker.io/library/alpine", "target": "ghcr.io/example/alpine"}
+			]}`,
+			wantErr: "targets on more than one registry are not supported yet",
+		},
+		{
+			name:    "invalid tag",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["not a tag"]}]}`,
+			wantErr: `mapping 1: invalid tag "not a tag"`,
+		},
+		{
+			name:    "invalid tag in tag-mappings",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"v1": "not a tag"}}]}`,
+			wantErr: `mapping 1: invalid tag "not a tag" in tag-mappings`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rules, registry, err := loadRestoreRules(writeRulesFile(t, tt.content))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("loadRestoreRules() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadRestoreRules() error = %v", err)
+			}
+			if registry != tt.wantRegistry {
+				t.Errorf("loadRestoreRules() registry = %q, want %q", registry, tt.wantRegistry)
+			}
+			if len(rules.Mappings) != 2 || rules.Mappings[0].TagMappings["1.25"] != "stable" || !rules.Settings.ExcludeReferrers {
+				t.Errorf("loadRestoreRules() rules = %+v", rules)
+			}
+		})
+	}
+}
+
+func Test_loadRestoreRules_missingFile(t *testing.T) {
+	if _, _, err := loadRestoreRules(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "failed to read rules file") {
+		t.Fatalf("loadRestoreRules() error = %v, want a read error", err)
+	}
+}
+
+func Test_restoreRules_apply(t *testing.T) {
+	srcRefs := []string{
+		"docker.io/library/nginx:1.25",
+		"docker.io/library/nginx:1.26",
+		"docker.io/library/alpine:3.19",
+		"mirror.gcr.io/library/nginx:1.25",
+		"v1", // a backup created by an earlier version records no repository
+	}
+	tags := []string{"1.25", "1.26", "3.19", "1.25", "v1"}
+	excluded, included := true, false
+
+	tests := []struct {
+		name    string
+		rules   string
+		want    restorePlan
+		wantErr string
+	}{
+		{
+			name: "rename, select and rename tags",
+			rules: `{"settings": {"exclude-referrers": true}, "mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "tag-mappings": {"1.25": "stable"}, "exclude-referrers": false},
+				{"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
+			]}`,
+			want: restorePlan{
+				selected:         []int{0, 2},
+				dstRepos:         []string{"registry.example.com/web/nginx", "registry.example.com/base/alpine"},
+				dstTags:          []string{"stable", "3.19"},
+				excludeReferrers: []bool{included, excluded},
+				skipped:          []string{"mirror.gcr.io/library/nginx"},
+			},
+		},
+		{
+			name: "consolidate into one target",
+			rules: `{"mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/unified"},
+				{"source": "docker.io/library/alpine", "target": "registry.example.com/unified"}
+			]}`,
+			want: restorePlan{
+				selected:         []int{0, 1, 2},
+				dstRepos:         []string{"registry.example.com/unified", "registry.example.com/unified", "registry.example.com/unified"},
+				dstTags:          []string{"1.25", "1.26", "3.19"},
+				excludeReferrers: []bool{false, false, false},
+				skipped:          []string{"mirror.gcr.io/library/nginx"},
+			},
+		},
+		{
+			name: "two sources write the same tag",
+			rules: `{"mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"},
+				{"source": "mirror.gcr.io/library/nginx", "target": "registry.example.com/nginx"}
+			]}`,
+			wantErr: `"docker.io/library/nginx:1.25" and "mirror.gcr.io/library/nginx:1.25" both restore to "registry.example.com/nginx:1.25"`,
+		},
+		{
+			name:    "two tags renamed to the same tag",
+			rules:   `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"1.25": "latest", "1.26": "latest"}}]}`,
+			wantErr: `both restore to "registry.example.com/nginx:latest"`,
+		},
+		{
+			name: "source and tag not in the backup",
+			rules: `{"mappings": [
+				{"source": "docker.io/library/redis", "target": "registry.example.com/redis"},
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["1.24"]}
+			]}`,
+			wantErr: `not found in the backup: source "docker.io/library/redis"; tag "1.24" of "docker.io/library/nginx"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rules, _, err := loadRestoreRules(writeRulesFile(t, tt.rules))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := rules.apply(srcRefs, tags)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("apply() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("apply() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("apply() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_restoreRules_applyInvalidReference(t *testing.T) {
+	rules, _, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rules.apply([]string{"docker.io/library/nginx:not a tag"}, []string{"not a tag"}); err == nil || !strings.Contains(err.Error(), "invalid reference") {
+		t.Fatalf("apply() error = %v, want an invalid reference error", err)
+	}
+}
+
+func Test_doRestore_rules(t *testing.T) {
+	refs := []string{"docker.io/library/nginx:1.25", "docker.io/library/nginx:1.26", "mirror.gcr.io/library/nginx:1.25"}
+	run := func(t *testing.T, rulesContent string, dryRun bool) (map[string]*memory.Store, []string, error) {
+		t.Helper()
+		rules, registry, err := loadRestoreRules(writeRulesFile(t, rulesContent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), target: registry, rules: rules, dryRun: dryRun}
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		err = doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+		return stores, recorder.Snapshot(), err
+	}
+
+	t.Run("rename a repository and a tag", func(t *testing.T) {
+		stores, calls, err := run(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tag-mappings": {"1.25": "stable"}}]}`, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, ok := stores["registry.example.com/web/nginx"]
+		if !ok || len(stores) != 1 {
+			t.Fatalf("restored to %v, want only registry.example.com/web/nginx", stores)
+		}
+		for _, tag := range []string{"stable", "1.26"} {
+			if _, err := store.Resolve(context.Background(), tag); err != nil {
+				t.Errorf("tag %q not restored: %v", tag, err)
+			}
+		}
+		if _, err := store.Resolve(context.Background(), "1.25"); err == nil {
+			t.Error("tag 1.25 restored without renaming")
+		}
+		if !slices.Contains(calls, "OnRepositoriesSkipped") {
+			t.Errorf("handler calls = %v, want OnRepositoriesSkipped", calls)
+		}
+	})
+
+	t.Run("dry run pushes nothing", func(t *testing.T) {
+		stores, calls, err := run(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx"}]}`, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for repo, store := range stores {
+			if _, err := store.Resolve(context.Background(), "1.25"); err == nil {
+				t.Errorf("dry run pushed tag 1.25 to %s", repo)
+			}
+		}
+		if !slices.Contains(calls, "OnArtifactPushed") {
+			t.Errorf("handler calls = %v, want OnArtifactPushed", calls)
+		}
+	})
+
+	t.Run("tag conflict fails before pushing", func(t *testing.T) {
+		stores, _, err := run(t, `{"mappings": [
+			{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"},
+			{"source": "mirror.gcr.io/library/nginx", "target": "registry.example.com/nginx"}
+		]}`, false)
+		if err == nil || !strings.Contains(err.Error(), "tag conflicts") {
+			t.Fatalf("doRestore() error = %v, want a tag conflict", err)
+		}
+		if len(stores) != 0 {
+			t.Errorf("restored to %v, want nothing pushed", stores)
+		}
+	})
+}
+
+func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	copyTestDescriptor(t, base, repoB, manifest, "v1")
+	sigA := packTestManifest(t, repoA, "application/vnd.example.sig", &manifest)
+	sigB := packTestManifest(t, repoB, "application/vnd.example.sig", &manifest)
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB})
+
+	tests := []struct {
+		name         string
+		flag         bool
+		rules        string
+		wantA, wantB bool // whether the signature is restored
+	}{
+		{
+			name:  "referrers follow their repository to its target",
+			rules: `{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x"}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`,
+			wantA: true, wantB: true,
+		},
+		{
+			name:  "mapping overrides the setting",
+			rules: `{"settings": {"exclude-referrers": true}, "mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "exclude-referrers": false}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`,
+			wantA: true,
+		},
+		{
+			name:  "flag excludes every referrer",
+			flag:  true,
+			rules: `{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "exclude-referrers": false}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rules, registry, err := loadRestoreRules(writeRulesFile(t, tt.rules))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := &restoreOptions{input: layout, target: registry, rules: rules, excludeReferrers: tt.flag}
+			logger, _ := logrustest.NewNullLogger()
+			recorder := &displaytest.CallRecorder{}
+			newTarget, stores := newRestoreTestTargets()
+			if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+				t.Fatal(err)
+			}
+			for repo, want := range map[string]bool{"localhost:6000/x": tt.wantA, "localhost:6000/y": tt.wantB} {
+				if want {
+					wantSig := sigA
+					if repo == "localhost:6000/y" {
+						wantSig = sigB
+					}
+					assertReferrers(t, stores[repo], manifest, wantSig.Digest)
+				} else {
+					assertReferrers(t, stores[repo], manifest)
+				}
+			}
+		})
+	}
+}
+
+func Test_doRestore_rulesTagMappingsKeepReferrerLists(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repo := memory.New()
+	copyTestDescriptor(t, base, repo, manifest, "v1")
+	signature := packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+	listTag, err := referrersTag(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(layoutRefNames(t, layout), "localhost:5000/a:"+listTag) {
+		t.Fatal("referrer list not stored in the backup")
+	}
+
+	// a rule that names the referrer list tag must not rename the list
+	rules, registry, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "tag-mappings": {"v1": "stable", "`+listTag+`": "renamed"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &restoreOptions{input: layout, target: registry, rules: rules}
+	logger, _ := logrustest.NewNullLogger()
+	recorder := &displaytest.CallRecorder{}
+	newTarget, stores := newRestoreTestTargets()
+	if err := doRestore(ctx, opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+		t.Fatal(err)
+	}
+
+	store := stores["localhost:6000/x"]
+	if _, err := store.Resolve(ctx, "stable"); err != nil {
+		t.Errorf("tag v1 not restored as stable: %v", err)
+	}
+	assertReferrers(t, store, manifest, signature.Digest)
+	for _, tag := range []string{"v1", listTag, "renamed"} {
+		if _, err := store.Resolve(ctx, tag); err == nil {
+			t.Errorf("tag %q pushed, want only stable", tag)
+		}
+	}
+}
+
+func Test_restoreCmd_rulesValidation(t *testing.T) {
+	rulesPath := writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`)
+	tests := []struct {
+		name             string
+		args             []string
+		wantErr          string
+		wantAlternatives bool
+	}{
+		{
+			name:             "with a target",
+			args:             []string{"--rules", rulesPath, "localhost:5000"},
+			wantErr:          `--rules cannot be used with the target "localhost:5000"`,
+			wantAlternatives: true,
+		},
+		{
+			name:             "with --include",
+			args:             []string{"--rules", rulesPath, "--include", "library/nginx"},
+			wantErr:          "--rules cannot be used with --include",
+			wantAlternatives: true,
+		},
+		{
+			name:             "with --preserve-source-registry",
+			args:             []string{"--rules", rulesPath, "--preserve-source-registry"},
+			wantErr:          "--rules cannot be used with --preserve-source-registry",
+			wantAlternatives: true,
+		},
+		{
+			name:    "invalid rules file",
+			args:    []string{"--rules", writeRulesFile(t, `{"mappings": []}`)},
+			wantErr: "no mappings",
+		},
+		{
+			name:    "neither rules nor a target",
+			args:    nil,
+			wantErr: "requires exactly 1 argument but got 0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The usage in an argument error names the parent command.
+			cmd := &cobra.Command{Use: "oras"}
+			cmd.AddCommand(restoreCmd())
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(append([]string{"restore", "--input", t.TempDir()}, tt.args...))
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Execute() error = %v, want %q", err, tt.wantErr)
+			}
+			if tt.wantAlternatives {
+				var oerr *oerrors.Error
+				if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "--include library/alpine registry.io") || !strings.Contains(oerr.Recommendation, "--rules rules.json") {
+					t.Errorf("Execute() error = %v, want a recommendation showing both alternatives", err)
+				}
+			}
+		})
+	}
+}
+
+func Test_restoreCmd_rulesRestores(t *testing.T) {
+	// The input is not a backup, so the restore fails after the rules are
+	// accepted.
+	cmd := restoreCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--input", t.TempDir(), "--rules", writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`)})
+	err := cmd.Execute()
+	if err == nil || errors.Is(err, errRepositoryCollision) || !strings.Contains(err.Error(), "failed to prepare OCI store") {
+		t.Fatalf("Execute() error = %v, want the restore to run", err)
+	}
+}

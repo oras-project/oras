@@ -70,8 +70,8 @@ func (rh *RestoreHandler) OnTagsFound(tags []string, totalCount int) error {
 }
 
 // OnRepositoriesSkipped implements metadata.RestoreHandler.
-func (rh *RestoreHandler) OnRepositoriesSkipped(repos []string) error {
-	return rh.printer.Printf("Skipped %d repository(ies) not selected by --include: %s\n", len(repos), strings.Join(repos, ", "))
+func (rh *RestoreHandler) OnRepositoriesSkipped(repos []string, selector string) error {
+	return rh.printer.Printf("Skipped %d repository(ies) not selected by %s: %s\n", len(repos), selector, strings.Join(repos, ", "))
 }
 
 // OnArtifactPushed implements metadata.RestoreHandler.

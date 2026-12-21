@@ -196,7 +196,7 @@ func TestRestoreHandler_OnRepositoriesSkipped(t *testing.T) {
 
 	out := &bytes.Buffer{}
 	handler := NewRestoreHandler(output.NewPrinter(out, os.Stderr), false)
-	if err := handler.OnRepositoriesSkipped(repos); err != nil {
+	if err := handler.OnRepositoriesSkipped(repos, "--include"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := out.String(), "Skipped 2 repository(ies) not selected by --include: docker.io/library/nginx, ghcr.io/oras-project/oras\n"; got != want {
