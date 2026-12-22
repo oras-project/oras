@@ -541,6 +541,90 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 	}
 }
 
+// TestDoPull_ConfigMediaTypeInIndex checks that --config <file>:<type> saves the
+// config of the manifest of an index that matches the media type, whichever
+// manifest is reached first.
+func TestDoPull_ConfigMediaTypeInIndex(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	push := func(mediaType string, data []byte, annotations map[string]string) ocispec.Descriptor {
+		t.Helper()
+		desc := ocispec.Descriptor{
+			MediaType:   mediaType,
+			Digest:      digest.FromBytes(data),
+			Size:        int64(len(data)),
+			Annotations: annotations,
+		}
+		if err := src.Push(ctx, desc, bytes.NewReader(data)); err != nil {
+			t.Fatalf("Push() error = %v", err)
+		}
+		return desc
+	}
+	pushJSON := func(mediaType string, v any) ocispec.Descriptor {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		return push(mediaType, data, nil)
+	}
+	configs := map[string][]byte{
+		"application/vnd.test.a": []byte(`{"config":"a"}`),
+		"application/vnd.test.b": []byte(`{"config":"b"}`),
+	}
+	manifests := make(map[string]ocispec.Descriptor)
+	for _, name := range []string{"a", "b"} {
+		configType := "application/vnd.test." + name
+		manifests[name] = pushJSON(ocispec.MediaTypeImageManifest, ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageManifest,
+			Config:    push(configType, configs[configType], nil),
+			Layers: []ocispec.Descriptor{
+				push(ocispec.MediaTypeImageLayer, []byte(name), map[string]string{ocispec.AnnotationTitle: name + ".txt"}),
+			},
+		})
+	}
+	// Both orders of the manifests are pulled with one worker, so for one of
+	// them the config that does not match is reached first.
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		index := pushJSON(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageIndex,
+			Manifests: []ocispec.Descriptor{manifests[order[0]], manifests[order[1]]},
+		})
+		tag := "index-" + strings.Join(order, "")
+		if err := src.Tag(ctx, index, tag); err != nil {
+			t.Fatalf("Tag() error = %v", err)
+		}
+		for _, configType := range []string{"application/vnd.test.a", "application/vnd.test.b"} {
+			t.Run(tag+" "+configType, func(t *testing.T) {
+				output := t.TempDir()
+				dst, err := file.New(output)
+				if err != nil {
+					t.Fatalf("file.New() error = %v", err)
+				}
+				cleanup, err := newPullCleanup(output)
+				if err != nil {
+					t.Fatalf("newPullCleanup() error = %v", err)
+				}
+				po := &pullOptions{
+					Target:            option.Target{Reference: tag},
+					Output:            output,
+					ManifestConfigRef: "config.json:" + configType,
+				}
+				copyOpts := oras.CopyOptions{}
+				copyOpts.Concurrency = 1
+				if _, err := doPull(ctx, src, dst, copyOpts, pullMetadataHandler{}, status.NewDiscardHandler(), po, cleanup); err != nil {
+					t.Fatalf("doPull() error = %v", err)
+				}
+				if got, err := os.ReadFile(filepath.Join(output, "config.json")); err != nil || !bytes.Equal(got, configs[configType]) {
+					t.Fatalf("config.json = %q, %v, want %q", got, err, configs[configType])
+				}
+			})
+		}
+	}
+}
+
 // A file referenced by more than one pulled manifest is written once, so it
 // is reported once. A different name with the same content is still reported.
 func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
