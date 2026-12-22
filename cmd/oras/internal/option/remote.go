@@ -25,7 +25,6 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
@@ -117,8 +116,7 @@ type Remote struct {
 	// configuration and registers only the flags that name a host. backup
 	// and restore use it because they can talk to more than one registry.
 	containersRegistryConfig bool
-	insecurePlainHTTP        map[string]bool
-	insecurePlainHTTPMu      sync.Mutex
+	insecurePlainHTTP        *insecurePlainHTTPCache
 }
 
 // UseContainersRegistryConfig makes backup and restore read containers

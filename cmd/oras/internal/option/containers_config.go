@@ -209,20 +209,28 @@ func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool
 
 const insecureProbeTimeout = 5 * time.Second
 
+// insecurePlainHTTPCache stores the per-host HTTP fallback decision. Remote is
+// copied by value, so the mutex lives on this pointer rather than on Remote.
+type insecurePlainHTTPCache struct {
+	mu    sync.Mutex
+	hosts map[string]bool
+}
+
 // insecureRegistryUsesPlainHTTP probes registry once: a successful TLS
 // handshake keeps HTTPS; a handshake failure after the TCP connection means
 // the host is serving HTTP.
 func (remo *Remote) insecureRegistryUsesPlainHTTP(registry string) bool {
-	remo.insecurePlainHTTPMu.Lock()
-	defer remo.insecurePlainHTTPMu.Unlock()
 	if remo.insecurePlainHTTP == nil {
-		remo.insecurePlainHTTP = make(map[string]bool)
+		remo.insecurePlainHTTP = &insecurePlainHTTPCache{hosts: make(map[string]bool)}
 	}
-	if plain, ok := remo.insecurePlainHTTP[registry]; ok {
+	cache := remo.insecurePlainHTTP
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if plain, ok := cache.hosts[registry]; ok {
 		return plain
 	}
 	plain := remo.probeInsecurePlainHTTP(registry)
-	remo.insecurePlainHTTP[registry] = plain
+	cache.hosts[registry] = plain
 	return plain
 }
 
