@@ -18,6 +18,7 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -556,13 +557,14 @@ var _ = Describe("ORAS users:", func() {
 		})
 	})
 
-	When("using --distribution-spec flag", func() {
-		It("should backup using referrers API with --distribution-spec v1.1-referrers-api", func() {
+	When("using registries.conf referrers-api", func() {
+		It("should backup using referrers API with referrers-api supported", func() {
+			WriteE2ERegistriesDropIn("oras-e2e-referrers-api.conf", E2ERegistryDropIn(ZOTHost, `referrers-api = "supported"`))
 			tmpDir := GinkgoT().TempDir()
 			outDir := filepath.Join(tmpDir, "backup-referrers-api")
 			srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
 
-			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, Flags.DistributionSpec, "v1.1-referrers-api", srcRef).
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, srcRef).
 				MatchKeyWords("2 referrer(s)").
 				Exec()
 
@@ -576,12 +578,13 @@ var _ = Describe("ORAS users:", func() {
 			}
 		})
 
-		It("should backup using tag schema with --distribution-spec v1.1-referrers-tag", func() {
+		It("should backup using tag schema with referrers-api unsupported", func() {
+			WriteE2ERegistriesDropIn("oras-e2e-referrers-tag.conf", E2ERegistryDropIn(FallbackHost, `referrers-api = "unsupported"`))
 			tmpDir := GinkgoT().TempDir()
 			outDir := filepath.Join(tmpDir, "backup-referrers-tag")
 			srcRef := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
 
-			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, Flags.DistributionSpec, "v1.1-referrers-tag", srcRef).
+			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, srcRef).
 				MatchKeyWords("2 referrer(s)").
 				Exec()
 
@@ -791,12 +794,52 @@ var _ = Describe("ORAS users:", func() {
 			Expect(discover(RegistryRef(ZOTHost, dstRepo+"/"+repoB, foobar.Tag))).To(Equal("0"))
 		})
 
-		It("should fail to back up repositories from more than one registry", func() {
+		It("should back up repositories from more than one registry", func() {
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-registry")
-			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)).
-				ExpectFailure().
-				MatchErrKeyWords("Error:", "more than one registry").
+			zotRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			fallbackRef := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
+			ORAS("backup", "--output", outDir, zotRef, fallbackRef).
+				MatchKeyWords("Pulled tag").
 				Exec()
+			verifyBackupDirectoryStructure(outDir)
+			compareBackupRef(zotRef, outDir, zotRef)
+			compareBackupRef(fallbackRef, outDir, fallbackRef)
+		})
+
+		It("should reject removed global registry flags", func() {
+			ORAS("backup", "--output", filepath.Join(GinkgoT().TempDir(), "removed-flag"), "--plain-http", RegistryRef(ZOTHost, ImageRepo, foobar.Tag)).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "oras login", "--registry-config", "registries.conf").
+				Exec()
+		})
+
+		It("should back up from an HTTP registry marked insecure in registries.conf", func() {
+			aliasHost := "oras-e2e-http.example:5000"
+			WriteE2ERegistriesDropIn("oras-e2e-insecure-http.conf", fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = true\n", aliasHost))
+			hostname, port, err := net.SplitHostPort(ZOTHost)
+			Expect(err).NotTo(HaveOccurred())
+			addrs, err := net.LookupIP(hostname)
+			Expect(err).NotTo(HaveOccurred())
+			var ip string
+			for _, addr := range addrs {
+				if v4 := addr.To4(); v4 != nil {
+					ip = v4.String()
+					break
+				}
+			}
+			Expect(ip).NotTo(BeEmpty())
+			resolve := fmt.Sprintf("%s:%s:%s", aliasHost, ip, port)
+
+			ORAS("login", aliasHost, "-u", Username, "-p", Password, "--plain-http", "--resolve", resolve).Exec()
+
+			tmpDir := GinkgoT().TempDir()
+			outDir := filepath.Join(tmpDir, "backup-insecure-http")
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			aliasRef := RegistryRef(aliasHost, ImageRepo, foobar.Tag)
+			ORAS("backup", "--output", outDir, "--resolve", resolve, aliasRef).
+				Exec()
+			verifyBackupDirectoryStructure(outDir)
+			compareBackupRef(srcRef, outDir, aliasRef)
 		})
 	})
 

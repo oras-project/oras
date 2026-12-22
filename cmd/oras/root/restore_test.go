@@ -1068,6 +1068,17 @@ func Test_doRestore_include(t *testing.T) {
 	})
 }
 
+func Test_restoreCmd_removedRegistryFlags(t *testing.T) {
+	cmd := restoreCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--input", t.TempDir(), "--plain-http", "localhost:5000"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "oras login") || !strings.Contains(err.Error(), "registries.conf") {
+		t.Fatalf("Execute() error = %v, want a removed-flag error naming oras login and registries.conf", err)
+	}
+}
+
 func Test_restoreCmd_invalidInclude(t *testing.T) {
 	cmd := restoreCmd()
 	cmd.SetOut(io.Discard)

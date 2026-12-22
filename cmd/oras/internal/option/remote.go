@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
@@ -111,6 +112,26 @@ type Remote struct {
 	forceTLS              bool
 	store                 credentials.Store
 	authCaches            *authCacheStore
+
+	// containersRegistryConfig makes this remote always read containers
+	// configuration and registers only the flags that name a host. backup
+	// and restore use it because they can talk to more than one registry.
+	containersRegistryConfig bool
+	insecurePlainHTTP        map[string]bool
+	insecurePlainHTTPMu      sync.Mutex
+}
+
+// UseContainersRegistryConfig makes backup and restore read containers
+// configuration without ORAS_EXPERIMENTAL_CONTAINERS_CONFIG, and registers
+// only --registry-config, --resolve and --tls-key-exchange.
+func (remo *Remote) UseContainersRegistryConfig() {
+	remo.containersRegistryConfig = true
+}
+
+// usesContainersConfig reports whether this remote reads registries.conf,
+// certs.d, containers auth.json, policy.json and registries.d.
+func (remo *Remote) usesContainersConfig() bool {
+	return remo.containersRegistryConfig || containersConfigEnabled()
 }
 
 // EnableDistributionSpecFlag set distribution specification flag as applicable.
@@ -120,8 +141,79 @@ func (remo *Remote) EnableDistributionSpecFlag() {
 
 // ApplyFlags applies flags to a command flag set.
 func (remo *Remote) ApplyFlags(fs *pflag.FlagSet) {
+	if remo.containersRegistryConfig {
+		remo.applyContainersRegistryFlags(fs)
+		return
+	}
 	remo.ApplyFlagsWithPrefix(fs, "", "")
 	remo.applyStdinFlags(fs)
+}
+
+// applyContainersRegistryFlags registers the flags that remain valid when a
+// command can talk to more than one registry. The removed global registry
+// flags are registered as hidden so Parse can reject them with a replacement
+// instead of cobra's unknown-flag error. plainHTTP is set even though
+// --plain-http is not offered: isPlainHTTP calls it without a nil check.
+func (remo *Remote) applyContainersRegistryFlags(fs *pflag.FlagSet) {
+	remo.plainHTTP = func() (bool, bool) { return false, false }
+	fs.StringSliceVar(&remo.KeyExchanges, tlsKeyExchangeFlag, nil, "TLS key exchanges to offer to the registry, e.g. mlkem1024,secp384r1mlkem1024; Go chooses the preference order among them, not the order given here; default: Go's defaults, which prefer hybrid post-quantum key exchanges")
+	fs.StringArrayVar(&remo.resolveFlag, "resolve", nil, "customized DNS for registry, formatted in `host:port:address[:address_port]`, with IPv6 hosts and addresses in brackets")
+	fs.StringArrayVar(&remo.Configs, "registry-config", nil, "`path` of the authentication file for registry")
+	remo.applyRemovedRegistryFlags(fs)
+}
+
+// removedRegistryFlags are the global registry flags that backup and restore
+// no longer accept.
+var removedRegistryFlags = []string{
+	usernameFlag,
+	passwordFlag,
+	identityTokenFlag,
+	passwordFromStdinFlag,
+	identityTokenFromStdinFlag,
+	"header",
+	certFileFlag,
+	keyFileFlag,
+	caFileFlag,
+	"insecure",
+	"plain-http",
+	"distribution-spec",
+}
+
+func (remo *Remote) applyRemovedRegistryFlags(fs *pflag.FlagSet) {
+	var unusedString string
+	var unusedBool bool
+	var unusedStrings []string
+	fs.StringVarP(&unusedString, usernameFlag, "u", "", "removed")
+	fs.StringVarP(&unusedString, passwordFlag, "p", "", "removed")
+	fs.StringVar(&unusedString, identityTokenFlag, "", "removed")
+	fs.BoolVar(&unusedBool, passwordFromStdinFlag, false, "removed")
+	fs.BoolVar(&unusedBool, identityTokenFromStdinFlag, false, "removed")
+	fs.StringArrayVarP(&unusedStrings, "header", "H", nil, "removed")
+	fs.StringVar(&unusedString, certFileFlag, "", "removed")
+	fs.StringVar(&unusedString, keyFileFlag, "", "removed")
+	fs.StringVar(&unusedString, caFileFlag, "", "removed")
+	fs.BoolVar(&unusedBool, "insecure", false, "removed")
+	fs.BoolVar(&unusedBool, "plain-http", false, "removed")
+	fs.StringVar(&unusedString, "distribution-spec", "", "removed")
+	for _, name := range removedRegistryFlags {
+		_ = fs.MarkHidden(name)
+	}
+}
+
+func (remo *Remote) rejectRemovedRegistryFlags(cmd *cobra.Command) error {
+	var used []string
+	for _, name := range removedRegistryFlags {
+		if cmd.Flags().Changed(name) {
+			used = append(used, "--"+name)
+		}
+	}
+	if len(used) == 0 {
+		return nil
+	}
+	return &oerrors.Error{
+		Err:            fmt.Errorf("%s cannot be used with %s: the command can talk to more than one registry", strings.Join(used, ", "), cmd.CommandPath()),
+		Recommendation: `Log in with "oras login", pass credentials with --registry-config, and configure TLS, plain HTTP, and referrers support per host in registries.conf and certs.d. Custom headers have no replacement`,
+	}
 }
 
 func (remo *Remote) applyStdinFlags(fs *pflag.FlagSet) {
@@ -184,6 +276,12 @@ func (remo *Remote) SecretFromStdin() bool {
 
 // Parse tries to read password with optional cmd prompt.
 func (remo *Remote) Parse(cmd *cobra.Command) error {
+	if remo.containersRegistryConfig {
+		if err := remo.rejectRemovedRegistryFlags(cmd); err != nil {
+			return err
+		}
+		return remo.parseKeyExchanges()
+	}
 	usernameAndIDTokenFlags := []string{remo.flagPrefix + usernameFlag, remo.flagPrefix + identityTokenFlag}
 	passwordAndIDTokenFlags := []string{remo.flagPrefix + passwordFlag, remo.flagPrefix + identityTokenFlag}
 	certFileAndKeyFileFlags := []string{remo.flagPrefix + certFileFlag, remo.flagPrefix + keyFileFlag}
@@ -410,7 +508,7 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.Fi
 	// Bind the invocation's auth cache before a path builds a client, so that
 	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
-	if containersConfigEnabled() {
+	if remo.usesContainersConfig() {
 		return remo.newConfiguredRegistry(registry, common, logger)
 	}
 	return remo.newClientBuilderRegistry(registry, common, logger)
@@ -424,7 +522,7 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 	// Bind the invocation's auth cache before a path builds a client, so that
 	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
-	if containersConfigEnabled() {
+	if remo.usesContainersConfig() {
 		return remo.newConfiguredRepository(reference, common, logger)
 	}
 	return remo.newClientBuilderRepository(reference, common, logger)

@@ -559,9 +559,10 @@ var _ = Describe("ORAS users:", func() {
 		})
 	})
 
-	When("using --distribution-spec options", func() {
+	When("using registries.conf referrers-api", func() {
 
-		It("should restore using referrers API with --distribution-spec v1.1-referrers-api", func() {
+		It("should restore using referrers API with referrers-api supported", func() {
+			WriteE2ERegistriesDropIn("oras-e2e-restore-referrers-api.conf", E2ERegistryDropIn(ZOTHost, `referrers-api = "supported"`))
 			tmpDir := GinkgoT().TempDir()
 			backupDir := filepath.Join(tmpDir, "backup-referrers-api")
 			srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
@@ -574,7 +575,7 @@ var _ = Describe("ORAS users:", func() {
 			restoredRepo := testRepo + "/" + ArtifactRepo
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.DistributionSpec, "v1.1-referrers-api", dstRef).
+			ORAS("restore", "--input", backupDir, dstRef).
 				MatchKeyWords("2 referrer(s)").
 				Exec()
 
@@ -588,7 +589,8 @@ var _ = Describe("ORAS users:", func() {
 			}
 		})
 
-		It("should restore using tag schema with --distribution-spec v1.1-referrers-tag", func() {
+		It("should restore using tag schema with referrers-api unsupported", func() {
+			WriteE2ERegistriesDropIn("oras-e2e-restore-referrers-tag.conf", E2ERegistryDropIn(FallbackHost, `referrers-api = "unsupported"`))
 			tmpDir := GinkgoT().TempDir()
 			backupDir := filepath.Join(tmpDir, "backup-referrers-tag")
 			srcRef := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
@@ -601,7 +603,7 @@ var _ = Describe("ORAS users:", func() {
 			restoredRepo := testRepo + "/" + ArtifactRepo
 			dstRef := fmt.Sprintf("%s/%s", FallbackHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.DistributionSpec, "v1.1-referrers-tag", dstRef).
+			ORAS("restore", "--input", backupDir, dstRef).
 				MatchKeyWords("2 referrer(s)").
 				Exec()
 
@@ -926,6 +928,16 @@ var _ = Describe("ORAS users:", func() {
 			ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo+"/"+ImageRepo, foobar.Tag)).
 				ExpectFailure().
 				MatchErrKeyWords("Error response from registry:", "not found").
+				Exec()
+		})
+
+		It("should reject removed global registry flags", func() {
+			tmpDir := GinkgoT().TempDir()
+			backupDir := filepath.Join(tmpDir, "backup-removed-flag")
+			ORAS("backup", "--output", backupDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag)).Exec()
+			ORAS("restore", "--input", backupDir, "--plain-http", ZOTHost).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "oras login", "--registry-config", "registries.conf").
 				Exec()
 		})
 

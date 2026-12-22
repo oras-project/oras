@@ -39,6 +39,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/spf13/cobra"
 )
 
 // useContainersConfig enables the containers configuration for the test and
@@ -655,5 +656,112 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 	}
 	if got := transport.Header.Values("X-Empty"); len(got) != 0 {
 		t.Errorf("Header[X-Empty] = %q, want no values", got)
+	}
+}
+
+func TestRemote_containersRegistryConfigWithoutEnv(t *testing.T) {
+	useContainersConfig(t, rewriteRegistriesConf)
+	t.Setenv(ContainersConfigEnv, "")
+	opts := Remote{containersRegistryConfig: true, plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if got, want := repo.Reference().Registry, "localhost:5000"; got != want {
+		t.Errorf("registry = %q, want %q: backup/restore must read registries.conf without %s", got, want, ContainersConfigEnv)
+	}
+}
+
+func TestRemote_insecureRegistryFallsBackToPlainHTTP(t *testing.T) {
+	const manifest = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/app/manifests/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		w.Header().Set("Content-Length", fmt.Sprint(len(manifest)))
+		w.Header().Set("Docker-Content-Digest", digest.FromString(manifest).String())
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(manifest))
+		}
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want registries.conf insecure to fall back to HTTP")
+	}
+	if _, err := repo.Resolve(context.Background(), "v1"); err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+}
+
+func TestRemote_insecureRegistryKeepsHTTPS(t *testing.T) {
+	const manifest = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/app/manifests/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		w.Header().Set("Content-Length", fmt.Sprint(len(manifest)))
+		w.Header().Set("Docker-Content-Digest", digest.FromString(manifest).String())
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(manifest))
+		}
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = true, want registries.conf insecure to keep HTTPS when TLS succeeds")
+	}
+	if _, err := repo.Resolve(context.Background(), "v1"); err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+}
+
+func TestRemote_UseContainersRegistryConfigFlags(t *testing.T) {
+	opts := Remote{}
+	opts.UseContainersRegistryConfig()
+	cmd := &cobra.Command{Use: "backup"}
+	opts.ApplyFlags(cmd.Flags())
+	for _, name := range []string{"registry-config", "resolve", "tls-key-exchange"} {
+		if cmd.Flags().Lookup(name) == nil {
+			t.Errorf("flag --%s is not registered", name)
+		}
+	}
+	if err := cmd.Flags().Parse([]string{"--plain-http"}); err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if err := opts.Parse(cmd); err == nil || !strings.Contains(err.Error(), "oras login") {
+		t.Fatalf("Parse() error = %v, want a removed-flag error", err)
 	}
 }
