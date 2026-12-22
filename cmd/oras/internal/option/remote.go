@@ -150,8 +150,8 @@ func (remo *Remote) ApplyFlags(fs *pflag.FlagSet) {
 // applyContainersRegistryFlags registers the flags that remain valid when a
 // command can talk to more than one registry. The removed global registry
 // flags are registered as hidden so Parse can reject them with a replacement
-// instead of cobra's unknown-flag error. plainHTTP is set even though
-// --plain-http is not offered: isPlainHTTP calls it without a nil check.
+// instead of cobra's unknown-flag error. plainHTTP reports --plain-http as
+// unset, so localhost keeps its plain-HTTP auto-detection.
 func (remo *Remote) applyContainersRegistryFlags(fs *pflag.FlagSet) {
 	remo.plainHTTP = func() (bool, bool) { return false, false }
 	fs.StringSliceVar(&remo.KeyExchanges, tlsKeyExchangeFlag, nil, "TLS key exchanges to offer to the registry, e.g. mlkem1024,secp384r1mlkem1024; Go chooses the preference order among them, not the order given here; default: Go's defaults, which prefer hybrid post-quantum key exchanges")
@@ -619,8 +619,7 @@ func (remo *Remote) isPlainHTTP(registry string) bool {
 	if remo.forceTLS {
 		return false
 	}
-	host, _, _ := net.SplitHostPort(registry)
-	if strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost") {
+	if isLocalhostRegistry(registry) {
 		// not specified, defaults to plain http for localhost
 		return true
 	}

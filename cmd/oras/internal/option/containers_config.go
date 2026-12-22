@@ -166,9 +166,8 @@ func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger
 
 // configuredClientBuilder returns a ClientBuilder whose client already applies
 // the CLI flags for the primary registry in props. Flags are written onto
-// props.Transport after the registries.conf and certs.d values. Mirrors are
-// not modified: they are built from their own transport, without the primary
-// credential.
+// props.Transport after the registries.conf and certs.d values. Mirrors keep
+// their own transport and do not receive the primary credential or --plain-http.
 func (remo *Remote) configuredClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
 		// Keep the distribution-spec token flow that oras uses without the
@@ -184,7 +183,9 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, confInsecure)
 	for i := range props.Mirrors {
 		mirror := &props.Mirrors[i]
-		mirror.Transport.PlainHTTP = remo.configuredPlainHTTP(mirror.Location, mirror.Transport.Insecure)
+		// --plain-http applies only to the primary registry. A mirror uses
+		// localhost auto-detection and its own insecure fallback.
+		mirror.Transport.PlainHTTP = remo.configuredMirrorPlainHTTP(mirror.Location, mirror.Transport.Insecure)
 	}
 
 	return remo.newClientBuilder(props, common, logger, fallbackStore)
@@ -192,8 +193,9 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 
 // configuredPlainHTTP reports whether a containers-config registry should use
 // plain HTTP. Localhost keeps its auto-detection. A host marked insecure in
-// registries.conf tries unverified HTTPS first and falls back to HTTP when
-// the TLS handshake fails. The decision is cached per host for this command.
+// registries.conf tries unverified HTTPS first and falls back to HTTP when the
+// peer replies with plaintext. That fallback is the HTTPS-to-HTTP behavior
+// deferred to v2.0 in #914. The decision is cached per host for this command.
 func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool {
 	if remo.isPlainHTTP(registry) {
 		return true
@@ -207,6 +209,28 @@ func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool
 	return remo.insecureRegistryUsesPlainHTTP(registry)
 }
 
+// configuredMirrorPlainHTTP reports whether a mirror should use plain HTTP.
+// --plain-http applies only to the primary registry. Localhost mirrors keep
+// auto-detection. An insecure mirror uses the same HTTPS-then-HTTP probe as
+// an insecure primary.
+func (remo *Remote) configuredMirrorPlainHTTP(registry string, confInsecure bool) bool {
+	if !remo.forceTLS && isLocalhostRegistry(registry) {
+		return true
+	}
+	if !confInsecure {
+		return false
+	}
+	return remo.insecureRegistryUsesPlainHTTP(registry)
+}
+
+func isLocalhostRegistry(registry string) bool {
+	host, _, _ := net.SplitHostPort(registry)
+	return strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost")
+}
+
+// insecureProbeTimeout bounds the HTTPS-then-HTTP probe of each insecure host.
+// The probe runs once per host per command and uses the same dialer as the
+// registry client, including --resolve.
 const insecureProbeTimeout = 5 * time.Second
 
 // insecurePlainHTTPCache stores the per-host HTTP fallback decision. Remote is
@@ -217,8 +241,8 @@ type insecurePlainHTTPCache struct {
 }
 
 // insecureRegistryUsesPlainHTTP probes registry once: a successful TLS
-// handshake keeps HTTPS; a handshake failure after the TCP connection means
-// the host is serving HTTP.
+// handshake keeps HTTPS; a plaintext reply after the TCP connection means the
+// host is serving HTTP. Other handshake failures keep HTTPS.
 func (remo *Remote) insecureRegistryUsesPlainHTTP(registry string) bool {
 	if remo.insecurePlainHTTP == nil {
 		remo.insecurePlainHTTP = &insecurePlainHTTPCache{hosts: make(map[string]bool)}
@@ -235,21 +259,26 @@ func (remo *Remote) insecureRegistryUsesPlainHTTP(registry string) bool {
 }
 
 func (remo *Remote) probeInsecurePlainHTTP(registry string) bool {
-	dial, err := remo.parseResolve((&net.Dialer{Timeout: insecureProbeTimeout}).DialContext)
+	dial, err := remo.parseResolve(clientDialContext())
 	if err != nil {
 		return false
 	}
 	return probeInsecurePlainHTTP(dial, registry)
 }
 
-func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
-	host, port, err := net.SplitHostPort(registry)
-	if err != nil {
-		host, port = registry, "443"
+// clientDialContext returns the same base dialer the registry HTTP client uses.
+func clientDialContext() onet.DialFunc {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok && transport.DialContext != nil {
+		return transport.DialContext
 	}
+	return (&net.Dialer{Timeout: insecureProbeTimeout}).DialContext
+}
+
+func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
 	defer cancel()
-	conn, err := dial(ctx, "tcp", net.JoinHostPort(host, port))
+	host, _ := splitRegistryHostPort(registry)
+	conn, err := dial(ctx, "tcp", insecureProbeAddress(registry))
 	if err != nil {
 		// Keep HTTPS so the later request reports the connection error.
 		return false
@@ -260,10 +289,27 @@ func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
 		ServerName:         host,
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		return true
+		var recordErr tls.RecordHeaderError
+		return errors.As(err, &recordErr)
 	}
 	_ = tlsConn.Close()
 	return false
+}
+
+// insecureProbeAddress returns the host:port dialed by the insecure probe.
+// A registry without a port uses 443. Bracketed IPv6 hosts are unwrapped so
+// JoinHostPort does not add a second pair of brackets.
+func insecureProbeAddress(registry string) string {
+	host, port := splitRegistryHostPort(registry)
+	return net.JoinHostPort(host, port)
+}
+
+func splitRegistryHostPort(registry string) (host, port string) {
+	host, port, err := net.SplitHostPort(registry)
+	if err != nil {
+		return strings.Trim(registry, "[]"), "443"
+	}
+	return host, port
 }
 
 // newClientBuilder returns a ClientBuilder for the primary registry in props.
