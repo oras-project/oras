@@ -220,13 +220,9 @@ func (s *referrerSeen) direct(dgst digest.Digest) []ocispec.Descriptor {
 // taken from those lists. Manifests an index itself lists are not referrers.
 func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repository string, root ocispec.Descriptor, seen *referrerSeen) (int, error) {
 	count, err := walkReferrerSubjects(ctx, dst, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-		refs := seen.direct(desc.Digest)
-		if descriptor.IsIndex(desc) {
-			children, err := indexManifests(ctx, dst, desc)
-			if err != nil {
-				return nil, err
-			}
-			refs = withoutDigests(refs, children)
+		refs, err := recordedReferrers(ctx, dst, desc, seen.direct(desc.Digest))
+		if err != nil {
+			return nil, err
 		}
 		if len(refs) == 0 {
 			return nil, nil
@@ -240,6 +236,19 @@ func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repos
 		return 0, fmt.Errorf("failed to record referrer lists for %s: %w", repository, err)
 	}
 	return count, nil
+}
+
+// recordedReferrers returns the referrers of desc that a backup records in the
+// list of desc: refs without the manifests desc lists when it is an index.
+func recordedReferrers(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor, refs []ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if !descriptor.IsIndex(desc) {
+		return refs, nil
+	}
+	children, err := indexManifests(ctx, fetcher, desc)
+	if err != nil {
+		return nil, err
+	}
+	return withoutDigests(refs, children), nil
 }
 
 // skipReferrerListTags drops tags that use the referrers tag schema.
@@ -540,8 +549,8 @@ func withoutDigests(refs, drop []ocispec.Descriptor) []ocispec.Descriptor {
 }
 
 // tagReferrers returns the referrers of root in src, including referrers of
-// the manifests root lists when root is an index. This is the set countReferrers
-// counts, independent of which repository's list names them.
+// the manifests root lists when root is an index, independent of which
+// repository's list names them.
 func tagReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 	referrers, err := graph.RecursiveFindReferrers(ctx, src, []ocispec.Descriptor{root}, oras.DefaultExtendedCopyGraphOptions)
 	if err != nil {

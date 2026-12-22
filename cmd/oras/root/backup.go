@@ -45,7 +45,6 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
-	"oras.land/oras/internal/graph"
 	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/repository"
@@ -254,7 +253,7 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
 	}
-	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, dstOCI, opts.dryRun)
+	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, dstOCI, false)
 	return doBackup(ctx, opts, logger, newSource, dstOCI, dstRoot, startTime, statusHandler, metadataHandler)
 }
 
@@ -393,20 +392,30 @@ func dryRunBackup(
 	startTime time.Time,
 	metadataHandler metadata.BackupHandler,
 ) error {
-	findOpts := oras.DefaultExtendedCopyGraphOptions
-	findOpts.Concurrency = opts.Concurrency.Concurrency
 	var size int64
 	counted := make(map[digest.Digest]bool)
 	for i, tag := range tags {
 		nodes := []ocispec.Descriptor{roots[i]}
 		var referrerCount int
 		if opts.includeReferrers {
-			referrers, err := findReferrersOfTag(ctx, srcRepos[i], tag, roots[i], findOpts)
+			// Count the referrers as a backup does when it records the lists.
+			seen := &referrerSeen{}
+			var err error
+			referrerCount, err = walkReferrerSubjects(ctx, srcRepos[i], roots[i], func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				refs, err := seen.find(ctx, srcRepos[i], desc)
+				if err != nil {
+					return nil, err
+				}
+				refs, err = recordedReferrers(ctx, srcRepos[i], desc, refs)
+				if err != nil {
+					return nil, err
+				}
+				nodes = append(nodes, refs...)
+				return refs, nil
+			})
 			if err != nil {
-				return err
+				return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, repositories[i], err)
 			}
-			referrerCount = len(referrers)
-			nodes = append(nodes, referrers...)
 		}
 		n, err := graphSize(ctx, srcRepos[i], nodes, counted)
 		if err != nil {
@@ -446,14 +455,30 @@ func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Des
 }
 
 // checkBackupOutput runs the checks a backup runs on the output path before
-// writing it, without creating or changing anything.
+// writing it, without creating or changing the output.
 func checkBackupOutput(output string, format outputFormat) error {
 	fi, err := os.Stat(output)
-	if errors.Is(err, fs.ErrNotExist) {
-		if format != outputFormatTar {
-			// a backup creates a directory output with its missing parents
-			return nil
+	if err == nil {
+		switch {
+		case format == outputFormatTar && fi.IsDir():
+			return errTarOutputIsDirectory(output)
+		case format == outputFormatTar:
+			// a backup opens an existing tar archive output for writing
+			fp, err := os.OpenFile(output, os.O_WRONLY, 0)
+			if err != nil {
+				return fmt.Errorf("unable to create output file %s: %w", output, err)
+			}
+			return fp.Close()
+		case !fi.IsDir():
+			return fmt.Errorf("failed to prepare OCI store for backup: the output path %q already exists and is not a directory", output)
 		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("unable to access output path %s: %w", output, err)
+	}
+
+	if format == outputFormatTar {
 		// a backup creates a tar archive output, but not its parent directory
 		parent := filepath.Dir(output)
 		pi, err := os.Stat(parent)
@@ -463,18 +488,40 @@ func checkBackupOutput(output string, format outputFormat) error {
 		if !pi.IsDir() {
 			return fmt.Errorf("unable to create output file %s: %q is not a directory", output, parent)
 		}
+		if err := checkWritable(parent); err != nil {
+			return fmt.Errorf("unable to create output file %s: %w", output, err)
+		}
 		return nil
 	}
+	// a backup creates a directory output with its missing parents, which
+	// fails if the nearest existing one is a file
+	for dir := filepath.Dir(output); ; dir = filepath.Dir(dir) {
+		di, err := os.Stat(dir)
+		if errors.Is(err, fs.ErrNotExist) && filepath.Dir(dir) != dir {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("unable to access output path %s: %w", output, err)
+		}
+		if !di.IsDir() {
+			return fmt.Errorf("failed to prepare OCI store for backup: %q in the output path is not a directory", dir)
+		}
+		return nil
+	}
+}
+
+// checkWritable checks that a file can be created in dir by creating and
+// removing a temporary file.
+func checkWritable(dir string) error {
+	fp, err := os.CreateTemp(dir, ".oras-backup-*")
 	if err != nil {
-		return fmt.Errorf("unable to access output path %s: %w", output, err)
+		return err
 	}
-	switch {
-	case format == outputFormatTar && fi.IsDir():
-		return errTarOutputIsDirectory(output)
-	case format == outputFormatDir && !fi.IsDir():
-		return fmt.Errorf("failed to prepare OCI store for backup: the output path %q already exists and is not a directory", output)
+	name := fp.Name()
+	if err := fp.Close(); err != nil {
+		return err
 	}
-	return nil
+	return os.Remove(name)
 }
 
 // errTarOutputIsDirectory returns the error for a tar archive output path
@@ -604,55 +651,6 @@ func backupTag(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Graph
 		return fmt.Errorf("failed to tag %q with %q: %w", root.Digest.String(), tag, err)
 	}
 	return nil
-}
-
-// countReferrers counts the total number of referrers for the given artifact identified by tag, including the referrers
-// of its children manifests if the artifact is an image index or manifest list.
-func countReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) (int, error) {
-	referrers, err := findReferrersOfTag(ctx, target, tag, root, extCopyGraphOpts)
-	return len(referrers), err
-}
-
-// findReferrersOfTag finds the referrers of the given artifact identified by tag recursively, including the referrers
-// of its children manifests if the artifact is an image index or manifest list, as a backup with referrers copies them.
-func findReferrersOfTag(ctx context.Context, target oras.ReadOnlyGraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) ([]ocispec.Descriptor, error) {
-	referrers, err := graph.RecursiveFindReferrers(ctx, target, []ocispec.Descriptor{root}, extCopyGraphOpts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find referrers for tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	if root.MediaType != ocispec.MediaTypeImageIndex && root.MediaType != docker.MediaTypeManifestList {
-		// If the root is not an image index or manifest list, we have found all referrers
-		return referrers, nil
-	}
-
-	// find referrers of children manifests
-	manifestBytes, err := content.FetchAll(ctx, target, root)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch content of tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	var index ocispec.Index
-	if err = json.Unmarshal(manifestBytes, &index); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal index for tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	childrenReferrers, err := graph.RecursiveFindReferrers(ctx, target, index.Manifests, extCopyGraphOpts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find referrers for children manifests of tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	// A registry without Referrers API support may report the children of an
-	// index as its referrers; they are not referrers. See prepareCopyOption.
-	found := make(map[digest.Digest]bool)
-	for _, child := range index.Manifests {
-		found[child.Digest] = true
-	}
-	var all []ocispec.Descriptor
-	for _, referrer := range append(referrers, childrenReferrers...) {
-		if found[referrer.Digest] {
-			continue
-		}
-		found[referrer.Digest] = true
-		all = append(all, referrer)
-	}
-	return all, nil
 }
 
 // finalizeBackupOutput finalizes the backup output by removing temporary directories and exporting to a tar archive if needed.
