@@ -143,11 +143,16 @@ func (r *restoreRules) validate() (string, error) {
 				return "", fmt.Errorf("mapping %d: invalid tag %q: %w", i+1, tag, err)
 			}
 		}
-		for from, to := range rule.TagMappings {
-			for _, tag := range []string{from, to} {
+		for _, from := range slices.Sorted(maps.Keys(rule.TagMappings)) {
+			for _, tag := range []string{from, rule.TagMappings[from]} {
 				if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
 					return "", fmt.Errorf("mapping %d: invalid tag %q in tag-mappings: %w", i+1, tag, err)
 				}
+			}
+			// a tag that "tags" leaves out is not restored, so its mapping
+			// would silently do nothing
+			if len(rule.Tags) > 0 && !slices.Contains(rule.Tags, from) {
+				return "", fmt.Errorf(`mapping %d: tag %q in tag-mappings is not in "tags", so it would not be restored`, i+1, from)
 			}
 		}
 	}

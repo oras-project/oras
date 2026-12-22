@@ -134,6 +134,11 @@ func Test_loadRestoreRules(t *testing.T) {
 			wantErr: "targets on more than one registry are not supported yet",
 		},
 		{
+			name:    "tag-mappings key not in tags",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["1.26"], "tag-mappings": {"1.25": "stable"}}]}`,
+			wantErr: `mapping 1: tag "1.25" in tag-mappings is not in "tags", so it would not be restored`,
+		},
+		{
 			name:    "invalid tag",
 			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["not a tag"]}]}`,
 			wantErr: `mapping 1: invalid tag "not a tag"`,
@@ -204,6 +209,21 @@ func Test_loadRestoreRules_tagMappingsCaseSensitive(t *testing.T) {
 func Test_loadRestoreRules_missingFile(t *testing.T) {
 	if _, _, err := loadRestoreRules(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "failed to read rules file") {
 		t.Fatalf("loadRestoreRules() error = %v, want a read error", err)
+	}
+}
+
+// Test_loadRestoreRules_firstUnselectedTagMapping checks that, when several
+// tag-mappings keys are not in "tags", the error always names the
+// lexicographically first of them, whatever order the map is iterated in.
+func Test_loadRestoreRules_firstUnselectedTagMapping(t *testing.T) {
+	path := writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["1.26"], "tag-mappings": {"1.26": "latest", "1.25": "stable", "1.23": "older", "1.24": "old", "1.22": "oldest"}}]}`)
+	want := `mapping 1: tag "1.22" in tag-mappings is not in "tags", so it would not be restored`
+	// Go randomizes map iteration order, so repeated loads would report
+	// different keys if the keys were not sorted.
+	for range 20 {
+		if _, _, err := loadRestoreRules(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("loadRestoreRules() error = %v, want %q", err, want)
+		}
 	}
 }
 
