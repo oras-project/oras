@@ -44,6 +44,10 @@ import (
 // from earlier versions have no lists; restoring them skips those referrers.
 const skippedReferrersWarning = "the backup has referrers but no referrer list for this repository; create the backup again with the current version of oras"
 
+// unnamedReferrersWarning is shown when a backup layout holds referrers that
+// no referrer list names, such as referrers attached after the backup.
+const unnamedReferrersWarning = "the layout has referrers not recorded in any referrer list"
+
 // referrersTagEncodedLen is the maximum length of the encoded digest in a
 // referrers tag. Shorter encodings are not referrers tags: sha256 uses all 64
 // characters, and longer digests are truncated to 64.
@@ -70,13 +74,9 @@ func (s referrerListSet) namesReferrer(dgst digest.Digest) bool {
 }
 
 // hasUnnamedReferrers reports whether the layout holds referrers of root that
-// no list names, and this repository has no list for root. Referrers named by
-// another repository's list are that repository's, so a shared manifest does
-// not warn.
-func (s referrerListSet) hasUnnamedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, repository string, root ocispec.Descriptor) (bool, error) {
-	if _, ok := s.direct(repository, root.Digest); ok {
-		return false, nil
-	}
+// no list names. Referrers named by another repository's list are that
+// repository's, so a shared manifest does not warn.
+func (s referrerListSet) hasUnnamedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) (bool, error) {
 	referrers, err := tagReferrers(ctx, src, root)
 	if err != nil {
 		return false, err
@@ -630,10 +630,13 @@ func fullBackupRefRepository(name string) (string, bool) {
 
 // scopeBackupReferrers wraps target so that registry.Referrers uses the
 // per-repository referrer lists when targetOpt names an OCI layout whose
-// references are all full references (as written by `oras backup`). Plain OCI
-// layouts, tag-only backups from earlier versions, digest lookups, and remote
-// targets are returned unchanged.
-func scopeBackupReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, targetOpt option.Target) (oras.ReadOnlyGraphTarget, error) {
+// references are all full references and that holds at least one referrer list
+// (as written by `oras backup --include-referrers`). Plain OCI layouts
+// (including those with full references), layouts with no referrer lists,
+// tag-only backups from earlier versions, digest lookups, and remote targets
+// are returned unchanged. When the wrapped layout holds referrers of the
+// target subject that no list names, a warning is logged.
+func scopeBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform) (oras.ReadOnlyGraphTarget, error) {
 	if targetOpt.Type != option.TargetTypeOCILayout {
 		return target, nil
 	}
@@ -660,9 +663,37 @@ func scopeBackupReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, 
 	if err != nil {
 		return nil, err
 	}
+	if len(lists.lists) == 0 {
+		return target, nil
+	}
+	if err := warnUnnamedBackupReferrers(ctx, logger, target, lists, targetOpt.Reference, targetPlatform); err != nil {
+		return nil, err
+	}
 	return &backupReferrerTarget{
 		ReadOnlyGraphTarget: target,
 		repository:          repository,
 		lists:               lists,
 	}, nil
+}
+
+// warnUnnamedBackupReferrers warns when target holds referrers of reference
+// that no referrer list names, such as referrers attached after backup.
+func warnUnnamedBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target oras.ReadOnlyGraphTarget, lists referrerListSet, reference string, targetPlatform *ocispec.Platform) error {
+	resolveOpts := oras.DefaultResolveOptions
+	resolveOpts.TargetPlatform = targetPlatform
+	root, err := oras.Resolve(ctx, target, reference, resolveOpts)
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	unnamed, err := lists.hasUnnamedReferrers(ctx, target, root)
+	if err != nil {
+		return err
+	}
+	if unnamed {
+		logger.Warnf("skipping referrers of %s: %s", reference, unnamedReferrersWarning)
+	}
+	return nil
 }

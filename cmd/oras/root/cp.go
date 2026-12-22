@@ -177,7 +177,11 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 		return err
 	}
 	if opts.recursive || opts.referrersOnly {
-		src, err = scopeBackupReferrers(ctx, src, opts.From)
+		var targetPlatform *ocispec.Platform
+		if len(opts.Platforms.Platforms) == 1 {
+			targetPlatform = opts.Platforms.Platforms[0]
+		}
+		src, err = scopeBackupReferrers(ctx, logger, src, opts.From, targetPlatform)
 		if err != nil {
 			return err
 		}

@@ -1026,13 +1026,13 @@ func tarBackupDir(t *testing.T, dir string) string {
 	return archivePath
 }
 
-func runDiscoverJSON(t *testing.T, layoutPath, ref string, extraArgs ...string) model.Node {
+func runDiscoverJSONWithStderr(t *testing.T, layoutPath, ref string, extraArgs ...string) (model.Node, string) {
 	t.Helper()
 	cmd := discoverCmd()
 	cmd.SetContext(context.Background())
-	var out bytes.Buffer
+	var out, stderr bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetErr(io.Discard)
+	cmd.SetErr(&stderr)
 	args := append([]string{"--format", "json", "--oci-layout-path", layoutPath}, extraArgs...)
 	args = append(args, ref)
 	cmd.SetArgs(args)
@@ -1043,6 +1043,12 @@ func runDiscoverJSON(t *testing.T, layoutPath, ref string, extraArgs ...string) 
 	if err := json.Unmarshal(out.Bytes(), &root); err != nil {
 		t.Fatalf("failed to decode discover JSON %q: %v", out.String(), err)
 	}
+	return root, stderr.String()
+}
+
+func runDiscoverJSON(t *testing.T, layoutPath, ref string, extraArgs ...string) model.Node {
+	t.Helper()
+	root, _ := runDiscoverJSONWithStderr(t, layoutPath, ref, extraArgs...)
 	return root
 }
 
@@ -1067,13 +1073,14 @@ func assertDiscoverDigests(t *testing.T, node model.Node, want ...digest.Digest)
 	}
 }
 
-func runCopyFromOCILayoutPath(t *testing.T, layoutPath, ref, dstRef string, extraArgs ...string) *oci.Store {
+func runCopyFromOCILayoutPathWithStderr(t *testing.T, layoutPath, ref, dstRef string, extraArgs ...string) (*oci.Store, string) {
 	t.Helper()
 	dstPath := filepath.Join(t.TempDir(), "dst")
 	cmd := copyCmd()
 	cmd.SetContext(context.Background())
 	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
+	var stderr bytes.Buffer
+	cmd.SetErr(&stderr)
 	args := append([]string{"--from-oci-layout-path", layoutPath, "--to-oci-layout"}, extraArgs...)
 	args = append(args, ref, dstPath+dstRef)
 	cmd.SetArgs(args)
@@ -1084,7 +1091,37 @@ func runCopyFromOCILayoutPath(t *testing.T, layoutPath, ref, dstRef string, extr
 	if err != nil {
 		t.Fatal(err)
 	}
+	return store, stderr.String()
+}
+
+func runCopyFromOCILayoutPath(t *testing.T, layoutPath, ref, dstRef string, extraArgs ...string) *oci.Store {
+	t.Helper()
+	store, _ := runCopyFromOCILayoutPathWithStderr(t, layoutPath, ref, dstRef, extraArgs...)
 	return store
+}
+
+func runAttachOCILayoutPath(t *testing.T, layoutPath, ref, artifactType, filePath string) ocispec.Descriptor {
+	t.Helper()
+	cmd := attachCmd()
+	cmd.SetContext(context.Background())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{
+		"--format", "json",
+		"--oci-layout-path", layoutPath,
+		"--disable-path-validation",
+		"--artifact-type", artifactType,
+		ref, filePath,
+	})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("attach to %q in %q failed: %v", ref, layoutPath, err)
+	}
+	var desc ocispec.Descriptor
+	if err := json.Unmarshal(out.Bytes(), &desc); err != nil {
+		t.Fatalf("failed to decode attach JSON %q: %v", out.String(), err)
+	}
+	return desc
 }
 
 func Test_backup_discoverAndCopyScopeReferrersByRepository(t *testing.T) {
@@ -1120,16 +1157,30 @@ func Test_backup_discoverAndCopyScopeReferrersByRepository(t *testing.T) {
 		{name: "tar", path: backupTar},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refB))
-			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refA), sbom.Digest, sig.Digest, sbomSig.Digest)
+			nodeB, stderrB := runDiscoverJSONWithStderr(t, tc.path, refB)
+			assertDiscoverDigests(t, nodeB)
+			if strings.Contains(stderrB, unnamedReferrersWarning) {
+				t.Fatalf("discover %s stderr = %q, want no unnamed-referrers warning", refB, stderrB)
+			}
+			nodeA, stderrA := runDiscoverJSONWithStderr(t, tc.path, refA)
+			assertDiscoverDigests(t, nodeA, sbom.Digest, sig.Digest, sbomSig.Digest)
+			if strings.Contains(stderrA, unnamedReferrersWarning) {
+				t.Fatalf("discover %s stderr = %q, want no unnamed-referrers warning", refA, stderrA)
+			}
 			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refA, "--artifact-type", sbomType), sbom.Digest)
 			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refB, "--artifact-type", sbomType))
 
-			dstB := runCopyFromOCILayoutPath(t, tc.path, refB, ":v1", "--include-referrers")
+			dstB, cpStderrB := runCopyFromOCILayoutPathWithStderr(t, tc.path, refB, ":v1", "--include-referrers")
+			if strings.Contains(cpStderrB, unnamedReferrersWarning) {
+				t.Fatalf("cp %s stderr = %q, want no unnamed-referrers warning", refB, cpStderrB)
+			}
 			assertExists(t, dstB, true, map[string]ocispec.Descriptor{"manifest": manifest})
 			assertExists(t, dstB, false, map[string]ocispec.Descriptor{"sbom": sbom, "sig": sig, "sbomSig": sbomSig})
 
-			dstA := runCopyFromOCILayoutPath(t, tc.path, refA, ":v1", "--include-referrers")
+			dstA, cpStderrA := runCopyFromOCILayoutPathWithStderr(t, tc.path, refA, ":v1", "--include-referrers")
+			if strings.Contains(cpStderrA, unnamedReferrersWarning) {
+				t.Fatalf("cp %s stderr = %q, want no unnamed-referrers warning", refA, cpStderrA)
+			}
 			assertExists(t, dstA, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom, "sig": sig, "sbomSig": sbomSig})
 
 			dstRefB := runCopyFromOCILayoutPath(t, tc.path, refB, "", "--referrers-only")
@@ -1195,24 +1246,215 @@ func Test_backup_discoverAndCopyPlainLayoutUsesSubjectScan(t *testing.T) {
 	})
 }
 
+func Test_backup_discoverAndCopyFullRefPushAttachUsesSubjectScan(t *testing.T) {
+	const (
+		ref      = "localhost:5000/hello:v1"
+		sbomType = "application/spdx+json"
+	)
+	workDir := t.TempDir()
+	layoutDir := filepath.Join(workDir, "layout")
+	hiFile := filepath.Join(workDir, "hi.txt")
+	sbomFile := filepath.Join(workDir, "sbom.json")
+	if err := os.WriteFile(hiFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sbomFile, []byte(`{"spdxVersion":"SPDX-2.3"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	push := pushCmd()
+	push.SetContext(context.Background())
+	var pushOut bytes.Buffer
+	push.SetOut(&pushOut)
+	push.SetErr(io.Discard)
+	push.SetArgs([]string{
+		"--format", "json",
+		"--oci-layout-path", layoutDir,
+		"--disable-path-validation",
+		ref, hiFile,
+	})
+	if err := push.Execute(); err != nil {
+		t.Fatalf("push %q failed: %v", ref, err)
+	}
+	var manifest ocispec.Descriptor
+	if err := json.Unmarshal(pushOut.Bytes(), &manifest); err != nil {
+		t.Fatalf("failed to decode push JSON %q: %v", pushOut.String(), err)
+	}
+
+	sbom := runAttachOCILayoutPath(t, layoutDir, ref, sbomType, sbomFile)
+
+	node, discoverStderr := runDiscoverJSONWithStderr(t, layoutDir, ref)
+	assertDiscoverDigests(t, node, sbom.Digest)
+	if strings.Contains(discoverStderr, unnamedReferrersWarning) {
+		t.Fatalf("discover stderr = %q, want no unnamed-referrers warning", discoverStderr)
+	}
+
+	dst, cpStderr := runCopyFromOCILayoutPathWithStderr(t, layoutDir, ref, ":v1", "-r")
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom})
+	if strings.Contains(cpStderr, unnamedReferrersWarning) {
+		t.Fatalf("cp -r stderr = %q, want no unnamed-referrers warning", cpStderr)
+	}
+
+	dstRefOnly, refOnlyStderr := runCopyFromOCILayoutPathWithStderr(t, layoutDir, ref, "", "--referrers-only")
+	assertExists(t, dstRefOnly, true, map[string]ocispec.Descriptor{"sbom": sbom})
+	assertExists(t, dstRefOnly, false, map[string]ocispec.Descriptor{"manifest": manifest})
+	if strings.Contains(refOnlyStderr, unnamedReferrersWarning) {
+		t.Fatalf("cp --referrers-only stderr = %q, want no unnamed-referrers warning", refOnlyStderr)
+	}
+}
+
 func Test_backup_discoverAndCopyWithoutIncludeReferrersFindsNone(t *testing.T) {
 	base := memory.New()
 	manifest := packTestManifest(t, base, "application/example", nil)
-	sbom := packTestManifest(t, base, "application/spdx+json", &manifest)
 	repoA := memory.New()
 	copyTestDescriptor(t, base, repoA, manifest, "v1")
-	copyTestDescriptor(t, base, repoA, sbom, "sbom")
+	sbom := packTestManifest(t, repoA, "application/spdx+json", &manifest)
 
 	backupDir := backupTestRepositories(t, false, []backupSource{
-		{repository: "localhost:5000/source/a", tags: []string{"v1", "sbom"}},
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
 	}, map[string]oras.GraphTarget{
 		"localhost:5000/source/a": repoA,
 	})
 
-	assertDiscoverDigests(t, runDiscoverJSON(t, backupDir, "localhost:5000/source/a:v1"))
-	dst := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers")
+	node, discoverStderr := runDiscoverJSONWithStderr(t, backupDir, "localhost:5000/source/a:v1")
+	assertDiscoverDigests(t, node)
+	if strings.Contains(discoverStderr, unnamedReferrersWarning) {
+		t.Fatalf("discover stderr = %q, want no unnamed-referrers warning", discoverStderr)
+	}
+	dst, cpStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers")
 	assertExists(t, dst, true, map[string]ocispec.Descriptor{"manifest": manifest})
 	assertExists(t, dst, false, map[string]ocispec.Descriptor{"sbom": sbom})
+	if strings.Contains(cpStderr, unnamedReferrersWarning) {
+		t.Fatalf("cp stderr = %q, want no unnamed-referrers warning", cpStderr)
+	}
+}
+
+func Test_backup_discoverAndCopyWarnsOnPostBackupAttachedReferrers(t *testing.T) {
+	const (
+		sbomType = "application/spdx+json"
+		postType = "application/vnd.example.post"
+		refA     = "localhost:5000/source/a:v1"
+		refB     = "localhost:5000/source/b:v1"
+		refC     = "localhost:5000/source/c:v1"
+	)
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	otherManifest := packTestManifest(t, base, "application/example.other", nil)
+	repoA, repoB, repoC := memory.New(), memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	copyTestDescriptor(t, base, repoB, manifest, "v1")
+	copyTestDescriptor(t, base, repoC, otherManifest, "v1")
+	sbom := packTestManifest(t, repoA, sbomType, &manifest)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/source/b", tags: []string{"v1"}},
+		{repository: "localhost:5000/source/c", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+		"localhost:5000/source/b": repoB,
+		"localhost:5000/source/c": repoC,
+	})
+
+	postFile := filepath.Join(t.TempDir(), "post.txt")
+	if err := os.WriteFile(postFile, []byte("attached-after-backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	post := runAttachOCILayoutPath(t, backupDir, refA, postType, postFile)
+
+	// source/a already had a referrer list; post is not in any list, so discover
+	// and recursive copy keep returning sbom and warn about the unlisted referrer.
+	nodeA, discoverStderrA := runDiscoverJSONWithStderr(t, backupDir, refA)
+	assertDiscoverDigests(t, nodeA, sbom.Digest)
+	if !strings.Contains(discoverStderrA, unnamedReferrersWarning) {
+		t.Fatalf("discover %s stderr = %q, want warning %q", refA, discoverStderrA, unnamedReferrersWarning)
+	}
+
+	dstA, cpStderrA := runCopyFromOCILayoutPathWithStderr(t, backupDir, refA, ":v1", "--include-referrers")
+	assertExists(t, dstA, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom})
+	assertExists(t, dstA, false, map[string]ocispec.Descriptor{"post": post})
+	if !strings.Contains(cpStderrA, unnamedReferrersWarning) {
+		t.Fatalf("cp --include-referrers %s stderr = %q, want warning %q", refA, cpStderrA, unnamedReferrersWarning)
+	}
+
+	dstRefA, cpRefStderrA := runCopyFromOCILayoutPathWithStderr(t, backupDir, refA, "", "--referrers-only")
+	assertExists(t, dstRefA, true, map[string]ocispec.Descriptor{"sbom": sbom})
+	assertExists(t, dstRefA, false, map[string]ocispec.Descriptor{"manifest": manifest, "post": post})
+	if !strings.Contains(cpRefStderrA, unnamedReferrersWarning) {
+		t.Fatalf("cp --referrers-only %s stderr = %q, want warning %q", refA, cpRefStderrA, unnamedReferrersWarning)
+	}
+
+	// Plain cp without referrer flags does not warn.
+	dstPlainA, cpPlainStderrA := runCopyFromOCILayoutPathWithStderr(t, backupDir, refA, ":v1")
+	assertExists(t, dstPlainA, true, map[string]ocispec.Descriptor{"manifest": manifest})
+	if strings.Contains(cpPlainStderrA, unnamedReferrersWarning) {
+		t.Fatalf("plain cp %s stderr = %q, want no unnamed-referrers warning", refA, cpPlainStderrA)
+	}
+
+	// source/b shares the manifest and has no list; it also warns about post.
+	nodeB, discoverStderrB := runDiscoverJSONWithStderr(t, backupDir, refB)
+	assertDiscoverDigests(t, nodeB)
+	if !strings.Contains(discoverStderrB, unnamedReferrersWarning) {
+		t.Fatalf("discover %s stderr = %q, want warning %q", refB, discoverStderrB, unnamedReferrersWarning)
+	}
+
+	dstB, cpStderrB := runCopyFromOCILayoutPathWithStderr(t, backupDir, refB, ":v1", "--include-referrers")
+	assertExists(t, dstB, true, map[string]ocispec.Descriptor{"manifest": manifest})
+	assertExists(t, dstB, false, map[string]ocispec.Descriptor{"sbom": sbom, "post": post})
+	if !strings.Contains(cpStderrB, unnamedReferrersWarning) {
+		t.Fatalf("cp --include-referrers %s stderr = %q, want warning %q", refB, cpStderrB, unnamedReferrersWarning)
+	}
+
+	// source/c points to an unrelated manifest with no unnamed referrers, so it does not warn.
+	nodeC, discoverStderrC := runDiscoverJSONWithStderr(t, backupDir, refC)
+	assertDiscoverDigests(t, nodeC)
+	if strings.Contains(discoverStderrC, unnamedReferrersWarning) {
+		t.Fatalf("discover %s stderr = %q, want no warning", refC, discoverStderrC)
+	}
+	dstC, cpStderrC := runCopyFromOCILayoutPathWithStderr(t, backupDir, refC, ":v1", "--include-referrers")
+	assertExists(t, dstC, true, map[string]ocispec.Descriptor{"otherManifest": otherManifest})
+	if strings.Contains(cpStderrC, unnamedReferrersWarning) {
+		t.Fatalf("cp --include-referrers %s stderr = %q, want no warning", refC, cpStderrC)
+	}
+
+	// restore warns for the affected references and skips the unlisted post-backup referrer.
+	_, restoreHook := restoreTestLayout(t, backupDir, false)
+	var warnedA, warnedB, warnedC bool
+	for _, entry := range restoreHook.AllEntries() {
+		if !strings.Contains(entry.Message, skippedReferrersWarning) {
+			continue
+		}
+		switch {
+		case strings.Contains(entry.Message, refA):
+			warnedA = true
+		case strings.Contains(entry.Message, refB):
+			warnedB = true
+		case strings.Contains(entry.Message, refC):
+			warnedC = true
+		}
+	}
+	if !warnedA || !warnedB || warnedC {
+		t.Fatalf("restore warnings = %v, want warnings for a and b only", restoreHook.AllEntries())
+	}
+
+	// Missing reference still fails normally without emitting an unnamed-referrers warning.
+	missingCmd := copyCmd()
+	missingCmd.SetContext(context.Background())
+	missingCmd.SetOut(io.Discard)
+	var missingStderr bytes.Buffer
+	missingCmd.SetErr(&missingStderr)
+	missingCmd.SetArgs([]string{
+		"--from-oci-layout-path", backupDir,
+		"--to-oci-layout",
+		"--include-referrers",
+		"localhost:5000/source/missing:v1", filepath.Join(t.TempDir(), "dst") + ":v1",
+	})
+	if err := missingCmd.Execute(); err == nil {
+		t.Fatal("cp of missing reference succeeded, want error")
+	}
+	if strings.Contains(missingStderr.String(), unnamedReferrersWarning) {
+		t.Fatalf("missing ref stderr = %q, want no unnamed-referrers warning", missingStderr.String())
+	}
 }
 
 func Test_backup_cpIncludeReferrersSharedIndexChildReferrer(t *testing.T) {
@@ -1242,6 +1484,14 @@ func Test_backup_cpIncludeReferrersSharedIndexChildReferrer(t *testing.T) {
 
 	dstA := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers")
 	assertExists(t, dstA, true, map[string]ocispec.Descriptor{"index": index, "amd64": amd64, "arm64": arm64, "childRef": childRef})
+
+	dstSingleA := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers", "--platform", "linux/amd64")
+	assertExists(t, dstSingleA, true, map[string]ocispec.Descriptor{"amd64": amd64, "childRef": childRef})
+	assertExists(t, dstSingleA, false, map[string]ocispec.Descriptor{"index": index, "arm64": arm64})
+
+	dstSingleB := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/b:v1", ":v1", "--include-referrers", "--platform", "linux/amd64")
+	assertExists(t, dstSingleB, true, map[string]ocispec.Descriptor{"amd64": amd64})
+	assertExists(t, dstSingleB, false, map[string]ocispec.Descriptor{"index": index, "arm64": arm64, "childRef": childRef})
 }
 
 func Test_backup_cpIncludeReferrersMultiplePlatforms(t *testing.T) {
@@ -1299,6 +1549,9 @@ func Test_backup_cpIncludeReferrersMultiplePlatforms(t *testing.T) {
 	if !strings.Contains(stderrA, indexWarning) {
 		t.Fatalf("source/a stderr = %q, want warning %q", stderrA, indexWarning)
 	}
+	if strings.Contains(stderrA, unnamedReferrersWarning) {
+		t.Fatalf("source/a stderr = %q, want no unnamed-referrers warning", stderrA)
+	}
 	if got, err := dstA.Resolve(ctx, "v1"); err != nil {
 		t.Fatal(err)
 	} else if got.Digest == index.Digest {
@@ -1310,6 +1563,9 @@ func Test_backup_cpIncludeReferrersMultiplePlatforms(t *testing.T) {
 	dstB, stderrB := copySubset("localhost:5000/source/b:v1")
 	if strings.Contains(stderrB, indexWarning) {
 		t.Fatalf("source/b stderr = %q, want no source-index referrer warning", stderrB)
+	}
+	if strings.Contains(stderrB, unnamedReferrersWarning) {
+		t.Fatalf("source/b stderr = %q, want no unnamed-referrers warning", stderrB)
 	}
 	if got, err := dstB.Resolve(ctx, "v1"); err != nil {
 		t.Fatal(err)
