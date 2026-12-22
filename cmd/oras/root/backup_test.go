@@ -2122,6 +2122,10 @@ func Test_checkBackupOutput(t *testing.T) {
 		{name: "existing tar archive", output: file, format: outputFormatTar},
 		{name: "tar archive is a directory", output: dir, format: outputFormatTar, wantErr: "already exists and is a directory"},
 		{name: "directory is a file", output: file, format: outputFormatDir, wantErr: "already exists and is not a directory"},
+		// a backup creates the missing parents of a directory, but not of a tar archive
+		{name: "new directory in a missing directory", output: filepath.Join(dir, "missing", "new"), format: outputFormatDir},
+		{name: "new tar archive in a missing directory", output: filepath.Join(dir, "missing", "new.tar"), format: outputFormatTar, wantErr: "unable to create output file"},
+		{name: "new tar archive in a file", output: filepath.Join(file, "new.tar"), format: outputFormatTar, wantErr: "is not a directory"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

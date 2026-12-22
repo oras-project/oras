@@ -450,6 +450,19 @@ func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Des
 func checkBackupOutput(output string, format outputFormat) error {
 	fi, err := os.Stat(output)
 	if errors.Is(err, fs.ErrNotExist) {
+		if format != outputFormatTar {
+			// a backup creates a directory output with its missing parents
+			return nil
+		}
+		// a backup creates a tar archive output, but not its parent directory
+		parent := filepath.Dir(output)
+		pi, err := os.Stat(parent)
+		if err != nil {
+			return fmt.Errorf("unable to create output file %s: %w", output, err)
+		}
+		if !pi.IsDir() {
+			return fmt.Errorf("unable to create output file %s: %q is not a directory", output, parent)
+		}
 		return nil
 	}
 	if err != nil {
