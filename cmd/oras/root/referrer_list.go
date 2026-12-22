@@ -34,6 +34,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
+	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/graph"
 )
@@ -121,6 +122,26 @@ func (s referrerListSet) findPredecessors(repository string) func(context.Contex
 		}
 		return refs, nil
 	}
+}
+
+// referrers returns the direct referrers of subject in repository, filtered by
+// artifactType when non-empty. A subject with no list has no referrers in that
+// repository.
+func (s referrerListSet) referrers(repository string, subject digest.Digest, artifactType string) []ocispec.Descriptor {
+	refs, ok := s.direct(repository, subject)
+	if !ok || len(refs) == 0 {
+		return nil
+	}
+	if artifactType == "" {
+		return slices.Clone(refs)
+	}
+	var filtered []ocispec.Descriptor
+	for _, ref := range refs {
+		if ref.ArtifactType == artifactType {
+			filtered = append(filtered, ref)
+		}
+	}
+	return filtered
 }
 
 // add records the direct referrers of subject in repository.
@@ -571,4 +592,77 @@ func isReferrerSubject(desc ocispec.Descriptor) bool {
 func repositoryFromBackupRef(name string) (string, error) {
 	repository, _, _, err := backupRefParts(name)
 	return repository, err
+}
+
+// backupReferrerTarget wraps an OCI layout backup so that registry.Referrers
+// reads the repository's referrer lists instead of scanning the layout by
+// subject.
+type backupReferrerTarget struct {
+	oras.ReadOnlyGraphTarget
+	repository string
+	lists      referrerListSet
+}
+
+// Referrers implements registry.ReferrerLister using the backup's referrer
+// lists for t.repository.
+func (t *backupReferrerTarget) Referrers(_ context.Context, desc ocispec.Descriptor, artifactType string, fn func(referrers []ocispec.Descriptor) error) error {
+	refs := t.lists.referrers(t.repository, desc.Digest, artifactType)
+	if len(refs) == 0 {
+		return nil
+	}
+	return fn(refs)
+}
+
+// Unwrap returns the underlying target.
+func (t *backupReferrerTarget) Unwrap() oras.ReadOnlyGraphTarget {
+	return t.ReadOnlyGraphTarget
+}
+
+// fullBackupRefRepository returns the repository of name when name is a full
+// backup reference (<registry>/<repository>:<tag>).
+func fullBackupRefRepository(name string) (string, bool) {
+	repository, _, full, err := backupRefParts(name)
+	if err != nil || !full {
+		return "", false
+	}
+	return repository, true
+}
+
+// scopeBackupReferrers wraps target so that registry.Referrers uses the
+// per-repository referrer lists when targetOpt names an OCI layout whose
+// references are all full references (as written by `oras backup`). Plain OCI
+// layouts, tag-only backups from earlier versions, digest lookups, and remote
+// targets are returned unchanged.
+func scopeBackupReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, targetOpt option.Target) (oras.ReadOnlyGraphTarget, error) {
+	if targetOpt.Type != option.TargetTypeOCILayout {
+		return target, nil
+	}
+	repository, ok := fullBackupRefRepository(targetOpt.Reference)
+	if !ok {
+		return target, nil
+	}
+	if _, ok := target.(registry.TagLister); !ok {
+		return target, nil
+	}
+	refs, roots, err := resolveTags(ctx, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(refs) == 0 {
+		return target, nil
+	}
+	for _, ref := range refs {
+		if _, ok := fullBackupRefRepository(ref); !ok {
+			return target, nil
+		}
+	}
+	_, _, _, lists, err := partitionReferrerLists(ctx, target, refs, roots)
+	if err != nil {
+		return nil, err
+	}
+	return &backupReferrerTarget{
+		ReadOnlyGraphTarget: target,
+		repository:          repository,
+		lists:               lists,
+	}, nil
 }

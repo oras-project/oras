@@ -159,7 +159,11 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	if err != nil {
 		return err
 	}
-	return doDiscover(ctx, repo, desc, opts.artifactType, opts.depth, handler)
+	discoverTarget, err := scopeBackupReferrers(ctx, repo, opts.Target)
+	if err != nil {
+		return err
+	}
+	return doDiscover(ctx, discoverTarget, desc, opts.artifactType, opts.depth, handler)
 }
 
 // findAbsentSubject returns the descriptor of a subject that is not in repo

@@ -168,12 +168,19 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 
 	// Prepare source
+	var src oras.ReadOnlyGraphTarget
 	src, err := opts.From.NewReadonlyTarget(ctx, opts.Common, logger)
 	if err != nil {
 		return err
 	}
 	if err := opts.EnsureSourceTargetReferenceNotEmpty(cmd); err != nil {
 		return err
+	}
+	if opts.recursive || opts.referrersOnly {
+		src, err = scopeBackupReferrers(ctx, src, opts.From)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Prepare destination

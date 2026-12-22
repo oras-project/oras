@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha512"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,6 +39,8 @@ import (
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	orasio "oras.land/oras/internal/io"
 )
 
 func Test_referrersTag(t *testing.T) {
@@ -1004,4 +1007,239 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func tarBackupDir(t *testing.T, dir string) string {
+	t.Helper()
+	archivePath := filepath.Join(t.TempDir(), "backup.tar")
+	tarFile, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orasio.TarDirectory(tarFile, dir); err != nil {
+		_ = tarFile.Close()
+		t.Fatal(err)
+	}
+	if err := tarFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archivePath
+}
+
+func runDiscoverJSON(t *testing.T, layoutPath, ref string, extraArgs ...string) model.Node {
+	t.Helper()
+	cmd := discoverCmd()
+	cmd.SetContext(context.Background())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	args := append([]string{"--format", "json", "--oci-layout-path", layoutPath}, extraArgs...)
+	args = append(args, ref)
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("discover %q in %q failed: %v", ref, layoutPath, err)
+	}
+	var root model.Node
+	if err := json.Unmarshal(out.Bytes(), &root); err != nil {
+		t.Fatalf("failed to decode discover JSON %q: %v", out.String(), err)
+	}
+	return root
+}
+
+func collectDiscoverDigests(node *model.Node, out map[digest.Digest]struct{}) {
+	for _, child := range node.Referrers {
+		out[child.Digest] = struct{}{}
+		collectDiscoverDigests(child, out)
+	}
+}
+
+func assertDiscoverDigests(t *testing.T, node model.Node, want ...digest.Digest) {
+	t.Helper()
+	got := make(map[digest.Digest]struct{})
+	collectDiscoverDigests(&node, got)
+	if len(got) != len(want) {
+		t.Fatalf("discovered referrers = %v, want %v", got, want)
+	}
+	for _, dgst := range want {
+		if _, ok := got[dgst]; !ok {
+			t.Fatalf("discovered referrers = %v, missing %s", got, dgst)
+		}
+	}
+}
+
+func runCopyFromOCILayoutPath(t *testing.T, layoutPath, ref, dstRef string, extraArgs ...string) *oci.Store {
+	t.Helper()
+	dstPath := filepath.Join(t.TempDir(), "dst")
+	cmd := copyCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	args := append([]string{"--from-oci-layout-path", layoutPath, "--to-oci-layout"}, extraArgs...)
+	args = append(args, ref, dstPath+dstRef)
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("cp %q from %q failed: %v", ref, layoutPath, err)
+	}
+	store, err := oci.New(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func Test_backup_discoverAndCopyScopeReferrersByRepository(t *testing.T) {
+	const (
+		sbomType = "application/spdx+json"
+		sigType  = "application/vnd.example.sig"
+		refA     = "localhost:5000/source/a:v1"
+		refB     = "localhost:5000/source/b:v1"
+	)
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	copyTestDescriptor(t, base, repoB, manifest, "v1")
+	sbom := packTestManifest(t, repoA, sbomType, &manifest)
+	sig := packTestManifest(t, repoA, sigType, &manifest)
+	sbomSig := packTestManifest(t, repoA, sigType, &sbom)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/source/b", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+		"localhost:5000/source/b": repoB,
+	})
+	backupTar := tarBackupDir(t, backupDir)
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "directory", path: backupDir},
+		{name: "tar", path: backupTar},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refB))
+			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refA), sbom.Digest, sig.Digest, sbomSig.Digest)
+			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refA, "--artifact-type", sbomType), sbom.Digest)
+			assertDiscoverDigests(t, runDiscoverJSON(t, tc.path, refB, "--artifact-type", sbomType))
+
+			dstB := runCopyFromOCILayoutPath(t, tc.path, refB, ":v1", "--include-referrers")
+			assertExists(t, dstB, true, map[string]ocispec.Descriptor{"manifest": manifest})
+			assertExists(t, dstB, false, map[string]ocispec.Descriptor{"sbom": sbom, "sig": sig, "sbomSig": sbomSig})
+
+			dstA := runCopyFromOCILayoutPath(t, tc.path, refA, ":v1", "--include-referrers")
+			assertExists(t, dstA, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom, "sig": sig, "sbomSig": sbomSig})
+
+			dstRefB := runCopyFromOCILayoutPath(t, tc.path, refB, "", "--referrers-only")
+			assertExists(t, dstRefB, false, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom, "sig": sig, "sbomSig": sbomSig})
+
+			dstRefA := runCopyFromOCILayoutPath(t, tc.path, refA, "", "--referrers-only", "--artifact-type", sbomType)
+			assertExists(t, dstRefA, true, map[string]ocispec.Descriptor{"sbom": sbom})
+			assertExists(t, dstRefA, false, map[string]ocispec.Descriptor{"manifest": manifest, "sig": sig, "sbomSig": sbomSig})
+		})
+	}
+}
+
+func Test_backup_discoverAndCopyPlainLayoutUsesSubjectScan(t *testing.T) {
+	ctx := context.Background()
+	t.Run("tag-only layout", func(t *testing.T) {
+		layoutDir := t.TempDir()
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest := packTestManifest(t, store, "application/example", nil)
+		if err := store.Tag(ctx, manifest, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		sbom := packTestManifest(t, store, "application/spdx+json", &manifest)
+
+		assertDiscoverDigests(t, runDiscoverJSON(t, layoutDir, "v1"), sbom.Digest)
+		dst := runCopyFromOCILayoutPath(t, layoutDir, "v1", ":v1", "--include-referrers")
+		assertExists(t, dst, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom})
+	})
+
+	t.Run("colon ref name not a full backup reference", func(t *testing.T) {
+		layoutDir := t.TempDir()
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest := packTestManifest(t, store, "application/example", nil)
+		if err := store.Tag(ctx, manifest, "example.com:v1"); err != nil {
+			t.Fatal(err)
+		}
+		sbom := packTestManifest(t, store, "application/spdx+json", &manifest)
+
+		assertDiscoverDigests(t, runDiscoverJSON(t, layoutDir, "example.com:v1"), sbom.Digest)
+	})
+
+	t.Run("mixed full and tag-only layout falls back to subject scan", func(t *testing.T) {
+		layoutDir := t.TempDir()
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest := packTestManifest(t, store, "application/example", nil)
+		if err := store.Tag(ctx, manifest, "localhost:5000/source/a:v1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Tag(ctx, manifest, "v2"); err != nil {
+			t.Fatal(err)
+		}
+		sbom := packTestManifest(t, store, "application/spdx+json", &manifest)
+
+		assertDiscoverDigests(t, runDiscoverJSON(t, layoutDir, "localhost:5000/source/a:v1"), sbom.Digest)
+	})
+}
+
+func Test_backup_discoverAndCopyWithoutIncludeReferrersFindsNone(t *testing.T) {
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	sbom := packTestManifest(t, base, "application/spdx+json", &manifest)
+	repoA := memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	copyTestDescriptor(t, base, repoA, sbom, "sbom")
+
+	backupDir := backupTestRepositories(t, false, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1", "sbom"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+	})
+
+	assertDiscoverDigests(t, runDiscoverJSON(t, backupDir, "localhost:5000/source/a:v1"))
+	dst := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers")
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"manifest": manifest})
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{"sbom": sbom})
+}
+
+func Test_backup_cpIncludeReferrersSharedIndexChildReferrer(t *testing.T) {
+	base := memory.New()
+	amd64 := packTestManifest(t, base, "application/vnd.example.amd64", nil)
+	arm64 := packTestManifest(t, base, "application/vnd.example.arm64", nil)
+	amd64.Platform = &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	arm64.Platform = &ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	index := pushTestIndex(t, base, amd64, arm64)
+
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, index, "v1")
+	copyTestDescriptor(t, base, repoB, index, "v1")
+	childRef := packTestManifest(t, repoA, "application/vnd.example.sig", &amd64)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/source/b", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+		"localhost:5000/source/b": repoB,
+	})
+
+	dstB := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/b:v1", ":v1", "--include-referrers")
+	assertExists(t, dstB, true, map[string]ocispec.Descriptor{"index": index, "amd64": amd64, "arm64": arm64})
+	assertExists(t, dstB, false, map[string]ocispec.Descriptor{"childRef": childRef})
+
+	dstA := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers")
+	assertExists(t, dstA, true, map[string]ocispec.Descriptor{"index": index, "amd64": amd64, "arm64": arm64, "childRef": childRef})
 }
