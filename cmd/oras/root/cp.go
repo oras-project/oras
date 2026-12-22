@@ -125,6 +125,7 @@ func copyCmd() *cobra.Command {
 			if err := opts.To.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
+			opts.extraRefs = opts.To.UniqueExtraTags(opts.extraRefs)
 			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
 				return err
 			}

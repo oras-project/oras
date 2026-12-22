@@ -111,6 +111,7 @@ func createCmd() *cobra.Command {
 				}
 			}
 
+			opts.extraRefs = opts.UniqueExtraTags(opts.extraRefs)
 			return option.ValidateExtraTags(opts.extraRefs)
 		},
 		Aliases: []string{"pack"},
