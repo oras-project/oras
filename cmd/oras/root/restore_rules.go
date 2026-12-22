@@ -86,8 +86,10 @@ func loadRestoreRules(path string) (*restoreRules, string, error) {
 		return nil, "", fmt.Errorf("invalid rules file %q: unexpected data after the rules", path)
 	}
 	// encoding/json keeps only the last value of a repeated key, so a repeated
-	// key, e.g. a second "target", would silently replace the earlier value
-	if err := jsonutil.CheckDuplicateKeys(data); err != nil {
+	// key, e.g. a second "target" or a "Target", would silently replace the
+	// earlier value. Tags are case-sensitive, so "v1" and "V1" can both be in
+	// "tag-mappings".
+	if err := jsonutil.CheckDuplicateFields(data, "tag-mappings"); err != nil {
 		return nil, "", fmt.Errorf("invalid rules file %q: %w", path, err)
 	}
 	registry, err := rules.validate()

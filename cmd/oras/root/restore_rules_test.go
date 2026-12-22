@@ -149,6 +149,11 @@ func Test_loadRestoreRules(t *testing.T) {
 			wantErr: `duplicate key "target" in "mappings"`,
 		},
 		{
+			name:    "duplicate target in another case",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/prod/nginx", "Target": "registry.example.com/test/nginx"}]}`,
+			wantErr: `duplicate key "Target" (same as "target") in "mappings"`,
+		},
+		{
 			name:    "duplicate tag in tag-mappings",
 			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"1.25": "stable", "1.25": "old"}}]}`,
 			wantErr: `duplicate key "1.25" in "tag-mappings"`,
@@ -183,6 +188,16 @@ func Test_loadRestoreRules(t *testing.T) {
 				t.Errorf("loadRestoreRules() rules = %+v", rules)
 			}
 		})
+	}
+}
+
+func Test_loadRestoreRules_tagMappingsCaseSensitive(t *testing.T) {
+	rules, _, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"v1": "lower", "V1": "upper"}}]}`))
+	if err != nil {
+		t.Fatalf("loadRestoreRules() error = %v", err)
+	}
+	if got := rules.Mappings[0].TagMappings; got["v1"] != "lower" || got["V1"] != "upper" {
+		t.Errorf("loadRestoreRules() tag-mappings = %v", got)
 	}
 }
 

@@ -62,3 +62,34 @@ func TestCheckDuplicateKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckDuplicateFields(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		// wantErr is the error message, or "" for no error
+		wantErr string
+	}{
+		{name: "no duplicates", data: `{"name":"1","list":[{"name":"2"},{"NAME":"3"}]}`},
+		{name: "same case", data: `{"name":"1","name":"2"}`, wantErr: `duplicate key "name"`},
+		{name: "different case", data: `{"name":"1","Name":"2"}`, wantErr: `duplicate key "Name" (same as "name")`},
+		{name: "different case in an array", data: `{"list":[{"name":"1","NAME":"2"}]}`, wantErr: `duplicate key "NAME" (same as "name") in "list"`},
+		{name: "map keys differing in case", data: `{"map":{"v1":"1","V1":"2"}}`},
+		{name: "map keys differing in case in a field with another case", data: `{"Map":{"v1":"1","V1":"2"}}`},
+		{name: "duplicate map key", data: `{"map":{"v1":"1","v1":"2"}}`, wantErr: `duplicate key "v1" in "map"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckDuplicateFields([]byte(tt.data), "map")
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("CheckDuplicateFields() error = %v, want nil", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrDuplicateKey) || err.Error() != tt.wantErr {
+				t.Fatalf("CheckDuplicateFields() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
