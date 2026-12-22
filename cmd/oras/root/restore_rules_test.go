@@ -134,6 +134,11 @@ func Test_loadRestoreRules(t *testing.T) {
 			wantErr: "targets on more than one registry are not supported yet",
 		},
 		{
+			name:    "tag-mappings key not in tags",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["1.26"], "tag-mappings": {"1.25": "stable"}}]}`,
+			wantErr: `mapping 1: tag "1.25" in tag-mappings is not in "tags", so it would not be restored`,
+		},
+		{
 			name:    "invalid tag",
 			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["not a tag"]}]}`,
 			wantErr: `mapping 1: invalid tag "not a tag"`,
