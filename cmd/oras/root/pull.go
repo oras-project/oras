@@ -304,8 +304,9 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	// A file may be named by multiple manifests or by both --config and a manifest.
 	var reported sync.Map
 	// The name supplied by --config may be absent from the manifest,
-	// so report the config when it is copied.
+	// so report the config after the copy, if it was copied.
 	var titledConfig atomic.Pointer[ocispec.Descriptor]
+	var configCopied atomic.Bool
 	opts.FindSuccessors = func(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		statusFetcher := content.FetcherFunc(func(ctx context.Context, target ocispec.Descriptor) (fetched io.ReadCloser, fetchErr error) {
 			if _, ok := printed.LoadOrStore(descriptor.GenerateContentKey(target), true); ok {
@@ -397,13 +398,20 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		return notifyOnce(&printed, desc, statusHandler.OnNodeDownloading)
 	}
 	reportFile := func(desc ocispec.Descriptor) error {
-		return metadataHandler.OnFilePulled(desc.Annotations[ocispec.AnnotationTitle], po.Output, desc, po.Path)
+		name := desc.Annotations[ocispec.AnnotationTitle]
+		// Names such as a.txt and ./a.txt are the same file, so compare paths.
+		path := filepath.Clean(name)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cleanup.root, path)
+		}
+		if _, loaded := reported.LoadOrStore(desc.Digest.String()+path, true); loaded {
+			return nil
+		}
+		return metadataHandler.OnFilePulled(name, po.Output, desc, po.Path)
 	}
 	opts.PostCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if config := titledConfig.Load(); config != nil && content.Equal(desc, *config) && desc.Annotations[ocispec.AnnotationTitle] == configPath {
-			if err := notifyOnce(&reported, desc, reportFile); err != nil {
-				return err
-			}
+			configCopied.Store(true)
 		}
 		// restore named but deduplicated successor nodes
 		successors, err := content.Successors(ctx, dst, desc)
@@ -412,7 +420,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		}
 		for _, s := range successors {
 			if _, ok := s.Annotations[ocispec.AnnotationTitle]; ok {
-				if err = notifyOnce(&reported, s, reportFile); err != nil {
+				if err = reportFile(s); err != nil {
 					return err
 				}
 
@@ -435,6 +443,15 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 
 	// Copy
 	desc, err := oras.Copy(ctx, src, po.Reference, dst, po.Reference, opts)
+	if config := titledConfig.Load(); err == nil && config != nil {
+		// Copy writes the same content once, so a named layer may have been
+		// written instead of the config. The file store restores such a file
+		// by its name in the manifest, but this name is given by --config.
+		// Nothing is copied if the config has been written.
+		if err = oras.CopyGraph(ctx, src, dst, *config, opts.CopyGraphOptions); err == nil && configCopied.Load() {
+			err = reportFile(*config)
+		}
+	}
 	return desc, oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 }
 
