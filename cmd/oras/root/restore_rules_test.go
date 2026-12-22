@@ -143,6 +143,26 @@ func Test_loadRestoreRules(t *testing.T) {
 			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"v1": "not a tag"}}]}`,
 			wantErr: `mapping 1: invalid tag "not a tag" in tag-mappings`,
 		},
+		{
+			name:    "duplicate target",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/prod/nginx", "target": "registry.example.com/test/nginx"}]}`,
+			wantErr: `duplicate key "target" in "mappings"`,
+		},
+		{
+			name:    "duplicate tag in tag-mappings",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"1.25": "stable", "1.25": "old"}}]}`,
+			wantErr: `duplicate key "1.25" in "tag-mappings"`,
+		},
+		{
+			name:    "duplicate settings",
+			content: `{"settings": {"exclude-referrers": true}, "settings": {}, "mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`,
+			wantErr: `duplicate key "settings"`,
+		},
+		{
+			name:    "duplicate mappings",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}], "mappings": [{"source": "docker.io/library/alpine", "target": "registry.example.com/alpine"}]}`,
+			wantErr: `duplicate key "mappings"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

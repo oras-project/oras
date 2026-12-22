@@ -38,6 +38,7 @@ import (
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
+	"oras.land/oras/internal/jsonutil"
 	"oras.land/oras/internal/manifestutil"
 )
 
@@ -227,7 +228,7 @@ func (opts *Packer) parseAnnotations(cmd *cobra.Command) error {
 			if errors.As(err, &pathErr) {
 				return fmt.Errorf("failed to read the annotation file: %w", pathErr)
 			}
-			if errors.Is(err, errDuplicateJSONKey) {
+			if errors.Is(err, jsonutil.ErrDuplicateKey) {
 				return &oerrors.Error{
 					Err:            fmt.Errorf("invalid annotation json file: failed to load annotations from %s: %w", opts.AnnotationFilePath, err),
 					Recommendation: "Each key can appear only once in the same object. Merge the repeated entries into one",
@@ -283,57 +284,9 @@ func decodeJSON(filename string, v any) (err error) {
 	}
 	// encoding/json keeps only the last value of a repeated key, so a
 	// repeated key would silently drop the earlier values.
-	return checkDuplicateJSONKeys(json.NewDecoder(bytes.NewReader(data)), "")
+	return jsonutil.CheckDuplicateKeys(data)
 }
-
-// errDuplicateJSONKey is returned when an object in a JSON file has the same
-// key more than once.
-var errDuplicateJSONKey = errors.New("duplicate key")
 
 // errAnnotationEmptyKey is returned when an annotation file has an annotation
 // with an empty key.
 var errAnnotationEmptyKey = errors.New("empty annotation key")
-
-// checkDuplicateJSONKeys reads the next JSON value from decoder and returns an
-// error wrapping errDuplicateJSONKey if any object in it repeats a key. parent
-// is the key that holds the value, or "" for the top-level value.
-func checkDuplicateJSONKeys(decoder *json.Decoder, parent string) error {
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := make(map[string]struct{})
-		for decoder.More() {
-			token, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			key, _ := token.(string)
-			if _, ok := seen[key]; ok {
-				if parent == "" {
-					return fmt.Errorf("%w %q", errDuplicateJSONKey, key)
-				}
-				return fmt.Errorf("%w %q in %q", errDuplicateJSONKey, key, parent)
-			}
-			seen[key] = struct{}{}
-			if err := checkDuplicateJSONKeys(decoder, key); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for decoder.More() {
-			if err := checkDuplicateJSONKeys(decoder, parent); err != nil {
-				return err
-			}
-		}
-	}
-	// consume the closing delimiter
-	_, err = decoder.Token()
-	return err
-}

@@ -28,6 +28,7 @@ import (
 
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/internal/jsonutil"
 	"oras.land/oras/internal/repository"
 )
 
@@ -83,6 +84,11 @@ func loadRestoreRules(path string) (*restoreRules, string, error) {
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, "", fmt.Errorf("invalid rules file %q: unexpected data after the rules", path)
+	}
+	// encoding/json keeps only the last value of a repeated key, so a repeated
+	// key, e.g. a second "target", would silently replace the earlier value
+	if err := jsonutil.CheckDuplicateKeys(data); err != nil {
+		return nil, "", fmt.Errorf("invalid rules file %q: %w", path, err)
 	}
 	registry, err := rules.validate()
 	if err != nil {

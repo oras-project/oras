@@ -16,7 +16,6 @@ limitations under the License.
 package option
 
 import (
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -30,6 +29,7 @@ import (
 	oras "github.com/oras-project/oras-go/v3"
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/internal/jsonutil"
 )
 
 const testContent = `{"$config":{"hello":"world"},"$manifest":{"foo":"bar"},"cake.txt":{"fun":"more cream"}}`
@@ -283,8 +283,8 @@ func TestPacker_parseAnnotations_duplicateKeyInAnnotationFile(t *testing.T) {
 			if !errors.As(err, &oerr) {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if !errors.Is(oerr.Err, errDuplicateJSONKey) {
-				t.Errorf("error should wrap errDuplicateJSONKey: %v", oerr.Err)
+			if !errors.Is(oerr.Err, jsonutil.ErrDuplicateKey) {
+				t.Errorf("error should wrap jsonutil.ErrDuplicateKey: %v", oerr.Err)
 			}
 			if !strings.HasPrefix(oerr.Err.Error(), "invalid annotation json file") || !strings.HasSuffix(oerr.Err.Error(), tt.wantErr) {
 				t.Errorf("unexpected error message: %q", oerr.Err.Error())
@@ -516,40 +516,13 @@ func TestPacker_decodeJSON_duplicateKeys(t *testing.T) {
 			path := givenTestFile(t, tt.data)
 			err := decodeJSON(path, &annotations)
 			if tt.wantErr {
-				if !errors.Is(err, errDuplicateJSONKey) {
-					t.Fatalf("decodeJSON() error = %v, want errDuplicateJSONKey", err)
+				if !errors.Is(err, jsonutil.ErrDuplicateKey) {
+					t.Fatalf("decodeJSON() error = %v, want jsonutil.ErrDuplicateKey", err)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("decodeJSON() error = %v, want nil", err)
-			}
-		})
-	}
-}
-
-func Test_checkDuplicateJSONKeys(t *testing.T) {
-	tests := []struct {
-		name    string
-		data    string
-		wantDup bool
-		wantErr bool
-	}{
-		{"scalar", `"value"`, false, false},
-		{"array without duplicates", `[{"k":"1"},{"k":"2"}]`, false, false},
-		{"duplicate inside an array", `[{"k":"1","k":"2"}]`, true, true},
-		{"empty input", ``, false, true},
-		{"invalid key", `{1:"2"}`, false, true},
-		{"unterminated object", `{"k":"1"`, false, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := checkDuplicateJSONKeys(json.NewDecoder(strings.NewReader(tt.data)), "")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("checkDuplicateJSONKeys() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got := errors.Is(err, errDuplicateJSONKey); got != tt.wantDup {
-				t.Fatalf("checkDuplicateJSONKeys() error = %v, want errDuplicateJSONKey %v", err, tt.wantDup)
 			}
 		})
 	}
