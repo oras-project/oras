@@ -177,6 +177,21 @@ func Test_loadRestoreRules_missingFile(t *testing.T) {
 	}
 }
 
+// Test_loadRestoreRules_firstUnselectedTagMapping checks that, when several
+// tag-mappings keys are not in "tags", the error always names the
+// lexicographically first of them, whatever order the map is iterated in.
+func Test_loadRestoreRules_firstUnselectedTagMapping(t *testing.T) {
+	path := writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["1.26"], "tag-mappings": {"1.26": "latest", "1.25": "stable", "1.23": "older", "1.24": "old", "1.22": "oldest"}}]}`)
+	want := `mapping 1: tag "1.22" in tag-mappings is not in "tags", so it would not be restored`
+	// Go randomizes map iteration order, so repeated loads would report
+	// different keys if the keys were not sorted.
+	for range 20 {
+		if _, _, err := loadRestoreRules(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("loadRestoreRules() error = %v, want %q", err, want)
+		}
+	}
+}
+
 func Test_restoreRules_apply(t *testing.T) {
 	srcRefs := []string{
 		"docker.io/library/nginx:1.25",
