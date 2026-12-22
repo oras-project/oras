@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -239,6 +240,10 @@ func pushIndex(ctx context.Context, displayStatus status.ManifestIndexCreateHand
 	var err error
 	if ref := opts.Reference; ref == "" || contentutil.IsDigest(ref) {
 		err = target.Push(ctx, desc, bytes.NewReader(content))
+		if errors.Is(err, errdef.ErrAlreadyExists) {
+			// an OCI layout, unlike a registry, reports an index it already has
+			err = nil
+		}
 	} else {
 		_, err = oras.TagBytes(ctx, target, desc.MediaType, content, ref)
 	}
