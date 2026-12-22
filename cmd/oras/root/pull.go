@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -302,7 +303,6 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	var printed sync.Map
 	// A file may be named by multiple manifests or by both --config and a manifest.
 	var reported sync.Map
-	var getConfigOnce sync.Once
 	// The name supplied by --config may be absent from the manifest,
 	// so report the config when it is copied.
 	var titledConfig atomic.Pointer[ocispec.Descriptor]
@@ -336,15 +336,20 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		// configIndex is the position of the config in nodes, or -1.
 		configIndex := -1
 		if config != nil {
-			getConfigOnce.Do(func() {
-				if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) {
-					if config.Annotations == nil {
-						config.Annotations = make(map[string]string)
-					}
-					config.Annotations[ocispec.AnnotationTitle] = configPath
-					titledConfig.Store(config)
+			// --config names the first config it selects. A config with
+			// another media type is not selected, so a later manifest, such
+			// as another manifest of an index, can still provide it.
+			if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) && titledConfig.Load() == nil {
+				titled := *config
+				titled.Annotations = maps.Clone(config.Annotations)
+				if titled.Annotations == nil {
+					titled.Annotations = make(map[string]string)
 				}
-			})
+				titled.Annotations[ocispec.AnnotationTitle] = configPath
+				if titledConfig.CompareAndSwap(nil, &titled) {
+					config = &titled
+				}
+			}
 			if config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "" {
 				configIndex = len(nodes)
 				nodes = append(nodes, *config)
