@@ -435,6 +435,13 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 
 	// Copy
 	desc, err := oras.Copy(ctx, src, po.Reference, dst, po.Reference, opts)
+	if config := titledConfig.Load(); err == nil && config != nil {
+		// Copy writes the same content once, so a named layer may have been
+		// written instead of the config. The file store restores such a file
+		// by its name in the manifest, but this name is given by --config.
+		// Nothing is copied if the config has been written.
+		err = oras.CopyGraph(ctx, src, dst, *config, opts.CopyGraphOptions)
+	}
 	return desc, oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 }
 
