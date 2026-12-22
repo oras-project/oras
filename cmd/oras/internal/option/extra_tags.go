@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -74,18 +75,13 @@ func ValidateOCILayoutRefNames(refs []string) error {
 	return nil
 }
 
-// UniqueExtraTags returns the extra tags in the order given, without a tag
-// that is repeated or that is the same as a non-empty reference, so that each
-// tag is tagged and reported once. An empty tag is kept for validation to
-// reject.
-func UniqueExtraTags(reference string, tags []string) []string {
+// UniqueTags returns the tags in the order given without repeats. An empty tag
+// is kept for validation to reject.
+func UniqueTags(tags []string) []string {
 	if len(tags) == 0 {
 		return tags
 	}
-	seen := make(map[string]struct{}, len(tags)+1)
-	if reference != "" {
-		seen[reference] = struct{}{}
-	}
+	seen := make(map[string]struct{}, len(tags))
 	unique := make([]string, 0, len(tags))
 	for _, tag := range tags {
 		if _, ok := seen[tag]; ok {
@@ -95,6 +91,18 @@ func UniqueExtraTags(reference string, tags []string) []string {
 		unique = append(unique, tag)
 	}
 	return unique
+}
+
+// UniqueExtraTags is UniqueTags without the tags that are stored under the
+// reference of the target, which is tagged and reported already.
+func (target *Target) UniqueExtraTags(tags []string) []string {
+	unique := UniqueTags(tags)
+	if target.Reference == "" {
+		return unique
+	}
+	return slices.DeleteFunc(unique, func(tag string) bool {
+		return target.ExtraTagReference(tag) == target.Reference
+	})
 }
 
 // ValidateExtraTags validates additional destination tags.

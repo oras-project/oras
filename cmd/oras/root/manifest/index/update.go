@@ -105,7 +105,7 @@ When using --merge, only the manifests of the merged index are added. Its annota
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
-			opts.tags = option.UniqueExtraTags(opts.Reference, opts.tags)
+			opts.tags = opts.UniqueExtraTags(opts.tags)
 			return option.ValidateExtraTags(opts.tags)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {

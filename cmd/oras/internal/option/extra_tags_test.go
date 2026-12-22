@@ -279,25 +279,29 @@ func TestValidateOCILayoutRefNames(t *testing.T) {
 	}
 }
 
-func TestUniqueExtraTags(t *testing.T) {
+func TestTarget_UniqueExtraTags(t *testing.T) {
+	remote := Target{Type: TargetTypeRemote, Reference: "v1"}
+	noReference := Target{Type: TargetTypeRemote}
+	layoutPath := Target{Type: TargetTypeOCILayout, Reference: "example.com/foo:v1"}
 	tests := []struct {
-		name      string
-		reference string
-		tags      []string
-		want      []string
+		name   string
+		target Target
+		tags   []string
+		want   []string
 	}{
-		{"no tags", "v1", nil, nil},
-		{"distinct tags", "v1", []string{"a", "b"}, []string{"a", "b"}},
-		{"repeated tag", "v1", []string{"a", "b", "a", "a"}, []string{"a", "b"}},
-		{"same as the reference", "v1", []string{"a", "v1"}, []string{"a"}},
-		{"no reference", "", []string{"a", "a"}, []string{"a"}},
-		{"empty tags are kept for validation", "", []string{"a", ""}, []string{"a", ""}},
-		{"empty reference does not hide an empty tag", "", []string{""}, []string{""}},
+		{"no tags", remote, nil, nil},
+		{"distinct tags", remote, []string{"a", "b"}, []string{"a", "b"}},
+		{"repeated tag", remote, []string{"a", "b", "a", "a"}, []string{"a", "b"}},
+		{"same as the reference", remote, []string{"a", "v1"}, []string{"a"}},
+		{"no reference", noReference, []string{"a", "a"}, []string{"a"}},
+		{"empty tags are kept for validation", noReference, []string{"a", ""}, []string{"a", ""}},
+		{"empty reference does not hide an empty tag", noReference, []string{""}, []string{""}},
+		{"stored under the reference with --oci-layout-path", layoutPath, []string{"v1", "v2", "v2"}, []string{"v2"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := UniqueExtraTags(tt.reference, tt.tags); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("UniqueExtraTags(%q, %v) = %v, want %v", tt.reference, tt.tags, got, tt.want)
+			if got := tt.target.UniqueExtraTags(tt.tags); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Target.UniqueExtraTags(%v) = %v, want %v", tt.tags, got, tt.want)
 			}
 		})
 	}

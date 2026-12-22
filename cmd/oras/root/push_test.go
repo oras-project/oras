@@ -2556,3 +2556,31 @@ func Test_pushCmd_repeatedExtraTagListedOnce(t *testing.T) {
 		t.Errorf("referenceAsTags = %q, want %q", got, want)
 	}
 }
+
+func Test_pushCmd_repeatedExtraTagListedOnceWithLayoutPath(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := pushCmd()
+	var out strings.Builder
+	cmd.SetArgs([]string{"--oci-layout-path", filepath.Join(tempDir, "layout"), "--format", "json", "--disable-path-validation", "example.com/foo:v1,v1", filePath})
+	cmd.SetOut(&out)
+	cmd.SetErr(&strings.Builder{})
+	cmd.SetContext(context.Background())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var doc struct {
+		ReferenceAsTags []string `json:"referenceAsTags"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+	}
+	if len(doc.ReferenceAsTags) != 1 {
+		t.Errorf("referenceAsTags = %q, want one entry", doc.ReferenceAsTags)
+	}
+}

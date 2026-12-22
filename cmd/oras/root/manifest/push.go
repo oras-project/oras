@@ -109,7 +109,7 @@ func pushCmd() *cobra.Command {
 			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
-			opts.extraRefs = option.UniqueExtraTags(opts.Reference, opts.extraRefs)
+			opts.extraRefs = opts.UniqueExtraTags(opts.extraRefs)
 			return option.ValidateExtraTags(opts.extraRefs)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
