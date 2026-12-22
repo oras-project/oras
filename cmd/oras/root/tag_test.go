@@ -318,3 +318,34 @@ func Test_tagCmd_invalidRemoteTargetRefsNoPartialWrite(t *testing.T) {
 		}
 	})
 }
+
+func Test_tagCmd_repeatedTagListedOnce(t *testing.T) {
+	ctx := t.Context()
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/vnd.unknown.artifact.v1", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Tag(ctx, desc, "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	cmd := tagCmd()
+	cmd.SetContext(ctx)
+	cmd.SetOut(&out)
+	// the source tag is still tagged and reported when it is asked for
+	cmd.SetArgs([]string{"--oci-layout", layoutDir + ":v1", "v2", "v2", "v1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("tag command error = %v", err)
+	}
+	for _, tag := range []string{"v1", "v2"} {
+		if got := strings.Count(out.String(), "Tagged "+tag+"\n"); got != 1 {
+			t.Errorf("tag %q reported %d times, want 1; output:\n%s", tag, got, out.String())
+		}
+	}
+}

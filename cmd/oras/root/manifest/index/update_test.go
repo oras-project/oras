@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -594,5 +595,36 @@ func Test_setArtifactType(t *testing.T) {
 				t.Errorf("setArtifactType() ArtifactType = %q, want %q", index.ArtifactType, tt.want)
 			}
 		})
+	}
+}
+
+func Test_updateCmd_repeatedTagListedOnce(t *testing.T) {
+	ctx := t.Context()
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexBytes := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`)
+	desc, err := oras.TagBytes(ctx, store, ocispec.MediaTypeImageIndex, indexBytes, "v1")
+	if err != nil {
+		t.Fatalf("failed to tag index %s: %v", desc.Digest, err)
+	}
+
+	var out bytes.Buffer
+	cmd := updateCmd()
+	cmd.SetContext(ctx)
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--oci-layout", layoutDir + ":v1", "--annotation", "key=val", "--tag", "v2", "--tag", "v2", "--tag", "v1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("update command error = %v", err)
+	}
+	for _, tag := range []string{"v1", "v2"} {
+		if got := strings.Count(out.String(), "Tagged "+tag+"\n"); got > 1 {
+			t.Errorf("tag %q reported %d times, want at most 1; output:\n%s", tag, got, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), "Tagged v2\n") {
+		t.Errorf("tag v2 not reported; output:\n%s", out.String())
 	}
 }
