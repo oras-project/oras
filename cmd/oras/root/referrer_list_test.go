@@ -1243,3 +1243,79 @@ func Test_backup_cpIncludeReferrersSharedIndexChildReferrer(t *testing.T) {
 	dstA := runCopyFromOCILayoutPath(t, backupDir, "localhost:5000/source/a:v1", ":v1", "--include-referrers")
 	assertExists(t, dstA, true, map[string]ocispec.Descriptor{"index": index, "amd64": amd64, "arm64": arm64, "childRef": childRef})
 }
+
+func Test_backup_cpIncludeReferrersMultiplePlatforms(t *testing.T) {
+	const indexWarning = "referrers of the source index are not copied because selecting a subset of platforms produces a new index digest"
+	ctx := context.Background()
+	base := memory.New()
+	amd64 := packTestManifest(t, base, "application/vnd.example.amd64", nil)
+	arm64 := packTestManifest(t, base, "application/vnd.example.arm64", nil)
+	s390x := packTestManifest(t, base, "application/vnd.example.s390x", nil)
+	amd64.Platform = &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	arm64.Platform = &ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	s390x.Platform = &ocispec.Platform{OS: "linux", Architecture: "s390x"}
+	index := pushTestIndex(t, base, amd64, arm64, s390x)
+
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, index, "v1")
+	copyTestDescriptor(t, base, repoB, index, "v1")
+	indexRef := packTestManifest(t, repoA, "application/vnd.example.index-sig", &index)
+	childRef := packTestManifest(t, repoA, "application/vnd.example.sig", &amd64)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/source/b", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+		"localhost:5000/source/b": repoB,
+	})
+
+	copySubset := func(ref string) (*oci.Store, string) {
+		t.Helper()
+		dstPath := filepath.Join(t.TempDir(), "dst")
+		cmd := copyCmd()
+		cmd.SetContext(ctx)
+		cmd.SetOut(io.Discard)
+		var stderr bytes.Buffer
+		cmd.SetErr(&stderr)
+		cmd.SetArgs([]string{
+			"--from-oci-layout-path", backupDir,
+			"--to-oci-layout",
+			"--include-referrers",
+			"--platform", "linux/amd64,linux/arm64",
+			ref, dstPath + ":v1",
+		})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("cp %q from %q failed: %v", ref, backupDir, err)
+		}
+		store, err := oci.New(dstPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store, stderr.String()
+	}
+
+	dstA, stderrA := copySubset("localhost:5000/source/a:v1")
+	if !strings.Contains(stderrA, indexWarning) {
+		t.Fatalf("source/a stderr = %q, want warning %q", stderrA, indexWarning)
+	}
+	if got, err := dstA.Resolve(ctx, "v1"); err != nil {
+		t.Fatal(err)
+	} else if got.Digest == index.Digest {
+		t.Fatal("source/a filtered copy retained the original index digest")
+	}
+	assertExists(t, dstA, true, map[string]ocispec.Descriptor{"amd64": amd64, "arm64": arm64, "childRef": childRef})
+	assertExists(t, dstA, false, map[string]ocispec.Descriptor{"index": index, "s390x": s390x, "indexRef": indexRef})
+
+	dstB, stderrB := copySubset("localhost:5000/source/b:v1")
+	if strings.Contains(stderrB, indexWarning) {
+		t.Fatalf("source/b stderr = %q, want no source-index referrer warning", stderrB)
+	}
+	if got, err := dstB.Resolve(ctx, "v1"); err != nil {
+		t.Fatal(err)
+	} else if got.Digest == index.Digest {
+		t.Fatal("source/b filtered copy retained the original index digest")
+	}
+	assertExists(t, dstB, true, map[string]ocispec.Descriptor{"amd64": amd64, "arm64": arm64})
+	assertExists(t, dstB, false, map[string]ocispec.Descriptor{"index": index, "s390x": s390x, "indexRef": indexRef, "childRef": childRef})
+}
