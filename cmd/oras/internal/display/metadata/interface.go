@@ -117,6 +117,7 @@ type BackupHandler interface {
 	OnArtifactPulled(tag string, referrerCount int) error
 	OnTarExporting(path string) error
 	OnTarExported(path string, size int64) error
+	OnBackupSizeEstimated(size int64) error
 	OnBackupCompleted(tagsCount int, path string, duration time.Duration) error
 }
 

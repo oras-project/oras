@@ -65,6 +65,7 @@ type RecordingBackupMetadataHandler struct {
 	ArtifactPulledErr error
 	TarExportingErr   error
 	TarExportedErr    error
+	SizeEstimatedErr  error
 	CompletedErr      error
 }
 
@@ -86,6 +87,11 @@ func (h *RecordingBackupMetadataHandler) OnTarExporting(string) error {
 func (h *RecordingBackupMetadataHandler) OnTarExported(string, int64) error {
 	h.Recorder.Record("OnTarExported")
 	return h.TarExportedErr
+}
+
+func (h *RecordingBackupMetadataHandler) OnBackupSizeEstimated(int64) error {
+	h.Recorder.Record("OnBackupSizeEstimated")
+	return h.SizeEstimatedErr
 }
 
 func (h *RecordingBackupMetadataHandler) OnBackupCompleted(int, string, time.Duration) error {

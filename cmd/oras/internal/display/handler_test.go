@@ -398,7 +398,7 @@ func TestNewBackupHandler(t *testing.T) {
 	mockFetcher := testutils.NewMockFetcher()
 
 	t.Run("with TTY", func(t *testing.T) {
-		statusHandler, metadataHandler := NewBackupHandler(printer, os.Stdout, []string{repo}, mockFetcher.Fetcher)
+		statusHandler, metadataHandler := NewBackupHandler(printer, os.Stdout, []string{repo}, mockFetcher.Fetcher, false)
 		if _, ok := statusHandler.(*status.TTYBackupHandler); !ok {
 			t.Errorf("expected *status.TTYBackupHandler actual %v", reflect.TypeOf(statusHandler))
 		}
@@ -408,7 +408,7 @@ func TestNewBackupHandler(t *testing.T) {
 	})
 
 	t.Run("without TTY", func(t *testing.T) {
-		statusHandler, metadataHandler := NewBackupHandler(printer, nil, []string{repo}, mockFetcher.Fetcher)
+		statusHandler, metadataHandler := NewBackupHandler(printer, nil, []string{repo}, mockFetcher.Fetcher, false)
 		if _, ok := statusHandler.(*status.TextBackupHandler); !ok {
 			t.Errorf("expected *status.TextBackupHandler actual %v", reflect.TypeOf(statusHandler))
 		}

@@ -615,6 +615,45 @@ var _ = Describe("ORAS users:", func() {
 		})
 	})
 
+	When("using --dry-run", func() {
+		It("should report the tags and referrers without writing the output", func() {
+			for _, name := range []string{"dry-run", "dry-run.tar"} {
+				output := filepath.Join(GinkgoT().TempDir(), name)
+				srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+
+				ORAS("backup", "--output", output, "--dry-run", Flags.IncludeReferrers, srcRef).
+					MatchKeyWords("Dry run: would pull tag", "with 2 referrer(s)", "Estimated backup size:", "Dry run complete: 1 tag(s)", "(no data written)").
+					Exec()
+
+				// Verify the output was not created
+				_, err := os.Stat(output)
+				Expect(os.IsNotExist(err)).To(BeTrue(), "dry run created %s", output)
+			}
+		})
+
+		It("should report the referrers of a multi-arch artifact and its child images as a backup does", func() {
+			output := filepath.Join(GinkgoT().TempDir(), "dry-run-multi-arch")
+			srcRef := RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)
+
+			ORAS("backup", "--output", output, "--dry-run", Flags.IncludeReferrers, srcRef).
+				MatchKeyWords("with 3 referrer(s)", "Dry run complete: 1 tag(s)").
+				Exec()
+
+			_, err := os.Stat(output)
+			Expect(os.IsNotExist(err)).To(BeTrue(), "dry run created %s", output)
+		})
+
+		It("should fail when a tag does not exist", func() {
+			output := filepath.Join(GinkgoT().TempDir(), "dry-run-missing")
+			ORAS("backup", "--output", output, "--dry-run", RegistryRef(ZOTHost, ArtifactRepo, InvalidTag)).ExpectFailure().
+				MatchErrKeyWords("Error:", InvalidTag).
+				Exec()
+
+			_, err := os.Stat(output)
+			Expect(os.IsNotExist(err)).To(BeTrue(), "dry run created %s", output)
+		})
+	})
+
 	When("verifying the reference annotation", func() {
 		It("should store the full reference in org.opencontainers.image.ref.name", func() {
 			tmpDir := GinkgoT().TempDir()

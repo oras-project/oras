@@ -29,13 +29,15 @@ type BackupHandler struct {
 	printer   *output.Printer
 	repo      string // the repository, when backing up one
 	repoCount int
+	dryRun    bool
 }
 
 // NewBackupHandler returns a new handler for backing up the repositories.
-func NewBackupHandler(repos []string, printer *output.Printer) metadata.BackupHandler {
+func NewBackupHandler(repos []string, printer *output.Printer, dryRun bool) metadata.BackupHandler {
 	bh := &BackupHandler{
 		printer:   printer,
 		repoCount: len(repos),
+		dryRun:    dryRun,
 	}
 	if len(repos) == 1 {
 		bh.repo = repos[0]
@@ -45,10 +47,21 @@ func NewBackupHandler(repos []string, printer *output.Printer) metadata.BackupHa
 
 // OnBackupCompleted implements metadata.BackupHandler.
 func (bh *BackupHandler) OnBackupCompleted(tagsCount int, path string, duration time.Duration) error {
+	if bh.dryRun {
+		if bh.repoCount > 1 {
+			return bh.printer.Printf("Dry run complete: %d tag(s) from %d repository(ies) would be backed up to %q (no data written)\n", tagsCount, bh.repoCount, path)
+		}
+		return bh.printer.Printf("Dry run complete: %d tag(s) from %q would be backed up to %q (no data written)\n", tagsCount, bh.repo, path)
+	}
 	if bh.repoCount > 1 {
 		return bh.printer.Printf("Successfully backed up %d tag(s) from %d repository(ies) to %q in %s.\n", tagsCount, bh.repoCount, path, humanize.FormatDuration(duration))
 	}
 	return bh.printer.Printf("Successfully backed up %d tag(s) from %q to %q in %s.\n", tagsCount, bh.repo, path, humanize.FormatDuration(duration))
+}
+
+// OnBackupSizeEstimated implements metadata.BackupHandler.
+func (bh *BackupHandler) OnBackupSizeEstimated(size int64) error {
+	return bh.printer.Printf("Estimated backup size: %s\n", humanize.ToBytes(size))
 }
 
 // OnTarExported implements metadata.BackupHandler.
@@ -63,6 +76,9 @@ func (bh *BackupHandler) OnTarExporting(path string) error {
 
 // OnArtifactPulled implements metadata.BackupHandler.
 func (bh *BackupHandler) OnArtifactPulled(tag string, referrerCount int) error {
+	if bh.dryRun {
+		return bh.printer.Printf("Dry run: would pull tag %s with %d referrer(s)\n", tag, referrerCount)
+	}
 	// represent duration in a human-readable format
 	return bh.printer.Printf("Pulled tag %s with %d referrer(s)\n", tag, referrerCount)
 }
