@@ -104,7 +104,7 @@ true, the default.
 
 Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.
 
-Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d.`,
+Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d. A host marked insecure = true in registries.conf tries unverified HTTPS first and falls back to plain HTTP.`,
 		Example: `  # Restore all tagged artifacts from a tar archive
   oras restore --input hello.tar localhost:5000
 
