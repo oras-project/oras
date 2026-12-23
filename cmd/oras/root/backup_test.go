@@ -2040,7 +2040,7 @@ func Test_backupCmd_dryRunDoesNotCreateOutput(t *testing.T) {
 			cmd.SetOut(io.Discard)
 			cmd.SetErr(io.Discard)
 			// nothing listens on the port, so the backup fails after the output checks
-			cmd.SetArgs([]string{"--dry-run", "--plain-http", "--output", output, "localhost:1/repo:v1"})
+			cmd.SetArgs([]string{"--dry-run", "--output", output, "localhost:1/repo:v1"})
 			if err := cmd.Execute(); err == nil {
 				t.Fatal("Execute() error = nil, want a connection error")
 			}
@@ -2060,7 +2060,7 @@ func Test_backupCmd_dryRunChecksOutput(t *testing.T) {
 	if err := os.Mkdir(output, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd.SetArgs([]string{"--dry-run", "--plain-http", "--output", output, "localhost:1/repo:v1"})
+	cmd.SetArgs([]string{"--dry-run", "--output", output, "localhost:1/repo:v1"})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already exists and is a directory") {
 		t.Fatalf("Execute() error = %v, want the output check to fail", err)
 	}
@@ -2080,7 +2080,7 @@ func Test_backupCmd_tarOutputIsDirectory(t *testing.T) {
 	if err := os.Mkdir(output, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd.SetArgs([]string{"--plain-http", "--output", output, "localhost:1/repo:v1"})
+	cmd.SetArgs([]string{"--output", output, "localhost:1/repo:v1"})
 	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already exists and is a directory") {
 		t.Fatalf("Execute() error = %v, want the output check to fail", err)
 	}
