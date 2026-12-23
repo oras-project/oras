@@ -206,6 +206,16 @@ func Test_loadRestoreRules_tagMappingsCaseSensitive(t *testing.T) {
 	}
 }
 
+func Test_loadRestoreRules_byteOrderMark(t *testing.T) {
+	_, registry, err := loadRestoreRules(writeRulesFile(t, "\ufeff"+`{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
+	if err != nil {
+		t.Fatalf("loadRestoreRules() error = %v", err)
+	}
+	if registry != "registry.example.com" {
+		t.Errorf("loadRestoreRules() registry = %q, want %q", registry, "registry.example.com")
+	}
+}
+
 func Test_loadRestoreRules_missingFile(t *testing.T) {
 	if _, _, err := loadRestoreRules(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "failed to read rules file") {
 		t.Fatalf("loadRestoreRules() error = %v, want a read error", err)

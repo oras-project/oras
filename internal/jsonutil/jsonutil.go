@@ -29,6 +29,13 @@ import (
 // more than once.
 var ErrDuplicateKey = errors.New("duplicate key")
 
+// TrimBOM returns data without a leading UTF-8 byte order mark. encoding/json
+// rejects the mark, but editors and shells on Windows may write one, e.g.
+// "Out-File -Encoding utf8" in Windows PowerShell.
+func TrimBOM(data []byte) []byte {
+	return bytes.TrimPrefix(data, []byte("\ufeff"))
+}
+
 // CheckDuplicateKeys returns an error wrapping ErrDuplicateKey if any object
 // in the JSON value data repeats a key. encoding/json keeps only the last
 // value of a repeated key, so a repeated key would silently drop the earlier
