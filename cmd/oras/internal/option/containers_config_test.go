@@ -870,6 +870,106 @@ func TestProbeInsecurePlainHTTP_tlsKeepsHTTPS(t *testing.T) {
 	}
 }
 
+func TestProbeInsecurePlainHTTP_noPortFallsBackToHTTPOnPort80(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v2/" {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(status)
+			}))
+			defer ts.Close()
+			u, err := url.Parse(ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), "registry.test") {
+				t.Fatalf("probeInsecurePlainHTTP() = false, want HTTP when 443 is refused and /v2/ returns %d on port 80", status)
+			}
+		})
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenPort80IsNotARegistry(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), "registry.test") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when port 80 is not a registry")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenPort80IsDown(t *testing.T) {
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", ""), "registry.test") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when 443 and port 80 are both unreachable")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenTLSSucceeds(t *testing.T) {
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsServer.Close()
+	tlsURL, err := url.Parse(tlsServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpServer.Close()
+	httpURL, err := url.Parse(httpServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP(tlsURL.Host, httpURL.Host), "registry.test") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when TLS on 443 succeeds")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_explicitPortDoesNotTryPort80(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), "registry.test:443") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when the reference names port 443")
+	}
+}
+
+// dialNoPortHTTPSOrHTTP maps a no-port registry probe: :443 to httpsAddr and
+// :80 to httpAddr. An empty address refuses that port.
+func dialNoPortHTTPSOrHTTP(httpsAddr, httpAddr string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		var target string
+		switch port {
+		case "443":
+			target = httpsAddr
+		case "80":
+			target = httpAddr
+		default:
+			return nil, fmt.Errorf("unexpected dial %s", address)
+		}
+		if target == "" {
+			return nil, errors.New("connection refused")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, target)
+	}
+}
+
 func TestInsecureProbeAddress(t *testing.T) {
 	tests := []struct {
 		registry string

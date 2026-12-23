@@ -194,8 +194,10 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 // configuredPlainHTTP reports whether a containers-config registry should use
 // plain HTTP. Localhost keeps its auto-detection. A host marked insecure in
 // registries.conf tries unverified HTTPS first and falls back to HTTP when the
-// peer replies with plaintext. That fallback is the HTTPS-to-HTTP behavior
-// deferred to v2.0 in #914. The decision is cached per host for this command.
+// peer replies with plaintext, or when the reference has no port, HTTPS on 443
+// cannot be dialed, and HTTP on port 80 answers /v2/. That fallback is the
+// HTTPS-to-HTTP behavior deferred to v2.0 in #914. The decision is cached per
+// host for this command.
 func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool {
 	if remo.isPlainHTTP(registry) {
 		return true
@@ -242,7 +244,8 @@ type insecurePlainHTTPCache struct {
 
 // insecureRegistryUsesPlainHTTP probes registry once: a successful TLS
 // handshake keeps HTTPS; a plaintext reply after the TCP connection means the
-// host is serving HTTP. Other handshake failures keep HTTPS.
+// host is serving HTTP. Other handshake failures keep HTTPS. If the reference
+// has no port and 443 cannot be dialed, HTTP on port 80 is tried next.
 func (remo *Remote) insecureRegistryUsesPlainHTTP(registry string) bool {
 	if remo.insecurePlainHTTP == nil {
 		remo.insecurePlainHTTP = &insecurePlainHTTPCache{hosts: make(map[string]bool)}
@@ -280,6 +283,11 @@ func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
 	host, _ := splitRegistryHostPort(registry)
 	conn, err := dial(ctx, "tcp", insecureProbeAddress(registry))
 	if err != nil {
+		// HTTPS uses 443 and HTTP uses 80 when the reference has no port.
+		// A refused 443 dial can still be an HTTP registry on port 80.
+		if _, _, splitErr := net.SplitHostPort(registry); splitErr != nil {
+			return probeInsecureHTTPRegistry(dial, host)
+		}
 		// Keep HTTPS so the later request reports the connection error.
 		return false
 	}
@@ -294,6 +302,26 @@ func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
 	}
 	_ = tlsConn.Close()
 	return false
+}
+
+// probeInsecureHTTPRegistry reports whether host serves a registry over HTTP
+// on port 80. Only 200 or 401 counts as a registry, matching podman.
+func probeInsecureHTTPRegistry(dial onet.DialFunc, host string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
+	defer cancel()
+	client := &http.Client{
+		Transport: &http.Transport{DialContext: dial},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, "80")+"/v2/", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized
 }
 
 // insecureProbeAddress returns the host:port dialed by the insecure probe.
