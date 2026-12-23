@@ -407,7 +407,11 @@ func probeInsecureThroughProxy(dial onet.DialFunc, proxy proxyFunc, registry str
 	}
 	// An HTTP answer on the port that failed HTTPS is conclusive. Port 80 is
 	// tried only if the proxy could not reach 443, like a refused direct dial.
-	if httpAddress == httpsAddress || connectStatus.Load() >= http.StatusInternalServerError {
+	// SOCKS has no CONNECT status, only an error of this operation.
+	var opErr *net.OpError
+	unreachable := connectStatus.Load() >= http.StatusInternalServerError ||
+		(errors.As(err, &opErr) && opErr.Op == "socks connect")
+	if httpAddress == httpsAddress || unreachable {
 		isRegistry, _ = ping("http", httpAddress)
 	}
 	return isRegistry, isRegistry

@@ -1233,6 +1233,101 @@ func TestRemote_probeInsecurePlainHTTP_proxy(t *testing.T) {
 	}
 }
 
+// newSOCKSProxy starts a SOCKS5 proxy that maps registry addresses to test
+// servers and refuses any other address.
+func newSOCKSProxy(t *testing.T, targets map[string]string) *url.URL {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	serve := func(conn net.Conn) {
+		defer conn.Close()
+		// greeting: version, number of methods, methods
+		header := make([]byte, 2)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, conn, int64(header[1])); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{5, 0})
+		// request: version, command, reserved, domain type, length, name, port
+		request := make([]byte, 5)
+		if _, err := io.ReadFull(conn, request); err != nil {
+			return
+		}
+		address := make([]byte, int(request[4])+2)
+		if _, err := io.ReadFull(conn, address); err != nil {
+			return
+		}
+		name, port := address[:request[4]], address[request[4]:]
+		target := targets[fmt.Sprintf("%s:%d", name, int(port[0])<<8|int(port[1]))]
+		upstream, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", target)
+		if target == "" || err != nil {
+			_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
+			return
+		}
+		defer upstream.Close()
+		_, _ = conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		go func() { _, _ = io.Copy(upstream, conn) }()
+		_, _ = io.Copy(conn, upstream)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	return &url.URL{Scheme: "socks5", Host: ln.Addr().String()}
+}
+
+func TestRemote_probeInsecurePlainHTTP_socksProxy(t *testing.T) {
+	registry := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	tlsServer := httptest.NewTLSServer(registry)
+	defer tlsServer.Close()
+	httpServer := httptest.NewServer(registry)
+	defer httpServer.Close()
+	otherServer := httptest.NewServer(http.NotFoundHandler())
+	defer otherServer.Close()
+	tlsAddr, httpAddr := tlsServer.Listener.Addr().String(), httpServer.Listener.Addr().String()
+
+	tests := []struct {
+		name     string
+		registry string
+		targets  map[string]string
+		want     bool
+	}{
+		{"HTTP registry on port 80", "registry.test", map[string]string{"registry.test:80": httpAddr}, true},
+		{"HTTP registry with a port", "registry.test:5000", map[string]string{"registry.test:5000": httpAddr}, true},
+		{"HTTPS registry", "registry.test", map[string]string{"registry.test:443": tlsAddr, "registry.test:80": httpAddr}, false},
+		{"port 443 that fails TLS", "registry.test", map[string]string{"registry.test:443": otherServer.Listener.Addr().String(), "registry.test:80": httpAddr}, false},
+		{"port 80 that is not a registry", "registry.test", map[string]string{"registry.test:80": otherServer.Listener.Addr().String()}, false},
+		{"unreachable registry", "registry.test", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proxyURL := newSOCKSProxy(t, tt.targets)
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = http.ProxyURL(proxyURL)
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address != proxyURL.Host {
+						return nil, errors.New("connection refused")
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, address)
+				}
+			})
+			if got := (&Remote{}).probeInsecurePlainHTTP(tt.registry); got != tt.want {
+				t.Errorf("probeInsecurePlainHTTP(%q) = %v, want %v", tt.registry, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestInsecureProbeAddress(t *testing.T) {
 	tests := []struct {
 		registry string
