@@ -1349,3 +1349,116 @@ func TestPull_formattedPathOfLegacyDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestPullCleanup_SymlinkedParent(t *testing.T) {
+	tests := []struct {
+		name string
+		// victim returns the directory the symlink will point to and the
+		// relative or absolute link target to use.
+		victim func(t *testing.T, output string) (dir, link string)
+	}{
+		{
+			name: "link outside the output directory",
+			victim: func(t *testing.T, _ string) (string, string) {
+				t.Helper()
+				dir := t.TempDir()
+				return dir, dir
+			},
+		},
+		{
+			name: "link inside the output directory",
+			victim: func(t *testing.T, output string) (string, string) {
+				t.Helper()
+				dir := filepath.Join(output, "keep")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return dir, "../keep"
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := t.TempDir()
+			victimDir, link := tt.victim(t, output)
+			victim := filepath.Join(victimDir, "secret")
+			if err := os.Mkdir(victim, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			cleanup, err := newPullCleanup(output)
+			if err != nil {
+				t.Fatalf("newPullCleanup() error = %v", err)
+			}
+			// an earlier layer unpacked a/x as a real directory, so only
+			// a/x/secret is new when it is tracked
+			if err := os.MkdirAll(filepath.Join(output, "a", "x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cleanup.track(filepath.Join("a", "x", "secret"))
+			if _, ok := cleanup.created[filepath.Join(output, "a", "x", "secret")]; !ok {
+				t.Fatalf("created = %v, want a/x/secret tracked", cleanup.created)
+			}
+
+			// a later layer replaces a/x with a symlink
+			if err := os.Remove(filepath.Join(output, "a", "x")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(link, filepath.Join(output, "a", "x")); err != nil {
+				t.Skipf("symlink not supported: %v", err)
+			}
+
+			if err := cleanup.cleanup(); err != nil {
+				t.Fatalf("cleanup() error = %v", err)
+			}
+			if _, err := os.Stat(victim); err != nil {
+				t.Fatalf("cleanup removed %q through a symlinked parent: %v", victim, err)
+			}
+		})
+	}
+}
+
+func TestPullCleanup_RemovesCreatedPaths(t *testing.T) {
+	output := t.TempDir()
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	cleanup.track(filepath.Join("a", "b", "c.txt"))
+	cleanup.track("d.txt")
+	if err := os.MkdirAll(filepath.Join(output, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Join("a", "b", "c.txt"), "d.txt"} {
+		if err := os.WriteFile(filepath.Join(output, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(output, "existing.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cleanup.cleanup(); err != nil {
+		t.Fatalf("cleanup() error = %v", err)
+	}
+	for _, name := range []string{"a", "d.txt"} {
+		if _, err := os.Lstat(filepath.Join(output, name)); !os.IsNotExist(err) {
+			t.Fatalf("%q exists after cleanup, want removed", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(output, "existing.txt")); err != nil {
+		t.Fatalf("cleanup removed a file it did not create: %v", err)
+	}
+}
+
+func TestPullCleanup_MissingOutput(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "missing")
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	cleanup.track("a.txt")
+	if err := cleanup.cleanup(); err != nil {
+		t.Fatalf("cleanup() error = %v, want nil", err)
+	}
+}

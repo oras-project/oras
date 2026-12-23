@@ -196,15 +196,53 @@ func (c *pullCleanup) track(name string) {
 	}
 }
 
+// cleanup removes the paths that track recorded.
+//
+// The pulled content may have replaced a directory on a recorded path with a
+// symlink after track ran, so a recorded path can now resolve to a file that
+// the pull did not create. Removal therefore goes through an os.Root on the
+// output directory, which never follows a symlink out of it, and skips a path
+// whose parent directories include a symlink, which os.Root would otherwise
+// follow inside the output directory.
 func (c *pullCleanup) cleanup() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	var err error
+	if len(c.created) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(c.root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+
 	for path := range c.created {
-		err = errors.Join(err, os.RemoveAll(path))
+		rel, relErr := filepath.Rel(c.root, path)
+		if relErr != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if !realParents(root, rel) {
+			continue
+		}
+		err = errors.Join(err, root.RemoveAll(rel))
 	}
 	return err
+}
+
+// realParents reports whether every parent directory of rel within root is a
+// directory and not a symlink.
+func realParents(root *os.Root, rel string) bool {
+	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
+		fi, err := root.Lstat(dir)
+		if err != nil || !fi.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // extractionSizeLimit reports whether err is the file store refusing an
