@@ -434,7 +434,8 @@ func dryRunBackup(
 
 // graphSize returns the total size of nodes and their successors that are not
 // in counted, and adds them to counted. Only manifests and indexes are fetched
-// to find successors.
+// to find successors. Foreign layers are left out, as a backup does not copy
+// them.
 func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, counted map[digest.Digest]bool) (int64, error) {
 	var size int64
 	for len(nodes) > 0 {
@@ -449,7 +450,7 @@ func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Des
 		if err != nil {
 			return 0, err
 		}
-		nodes = append(nodes, successors...)
+		nodes = append(nodes, slices.DeleteFunc(successors, descriptor.IsForeignLayer)...)
 	}
 	return size, nil
 }
@@ -472,7 +473,8 @@ func checkBackupOutput(output string, format outputFormat) error {
 		case !fi.IsDir():
 			return fmt.Errorf("failed to prepare OCI store for backup: the output path %q already exists and is not a directory", output)
 		}
-		return nil
+		// a backup reads the index of an existing directory output
+		return checkLayoutIndex(output)
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("unable to access output path %s: %w", output, err)
@@ -506,8 +508,28 @@ func checkBackupOutput(output string, format outputFormat) error {
 		if !di.IsDir() {
 			return fmt.Errorf("failed to prepare OCI store for backup: %q in the output path is not a directory", dir)
 		}
+		if err := checkWritable(dir); err != nil {
+			return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
+		}
 		return nil
 	}
+}
+
+// checkLayoutIndex checks that the index of the OCI layout in dir can be
+// decoded. A missing or empty index is accepted, as a backup creates it.
+func checkLayoutIndex(dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, ocispec.ImageIndexFile))
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(data, &index); err != nil {
+		return fmt.Errorf("failed to prepare OCI store for backup: failed to decode index file: %w", err)
+	}
+	return nil
 }
 
 // checkWritable checks that a file can be created in dir by creating and

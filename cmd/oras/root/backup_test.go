@@ -44,6 +44,7 @@ import (
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/manifestutil"
 )
 
@@ -2087,5 +2088,67 @@ func Test_checkBackupOutput_changesNothing(t *testing.T) {
 	}
 	if got, err := os.ReadFile(existing); err != nil || string(got) != "old content" {
 		t.Errorf("backup.tar = %q, %v, want the original content", got, err)
+	}
+}
+
+func Test_graphSize_skipsForeignLayers(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	layer := []byte("layer")
+	layerDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, layer)
+	if err := repo.Push(ctx, layerDesc, bytes.NewReader(layer)); err != nil {
+		t.Fatal(err)
+	}
+	// a backup does not copy a foreign layer, so it is not in the source either
+	foreignDesc := ocispec.Descriptor{
+		MediaType: docker.MediaTypeForeignLayer,
+		Digest:    digest.FromString("foreign layer"),
+		Size:      1 << 30,
+	}
+	manifest, err := oras.PackManifest(ctx, repo, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+		Layers: []ocispec.Descriptor{layerDesc, foreignDesc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := graphSize(ctx, repo, []ocispec.Descriptor{manifest}, make(map[digest.Digest]bool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := manifest.Size + layerDesc.Size + ocispec.DescriptorEmptyJSON.Size; got != want {
+		t.Errorf("graphSize() = %d, want %d without the foreign layer", got, want)
+	}
+}
+
+func Test_checkBackupOutput_layoutIndex(t *testing.T) {
+	tests := []struct {
+		name    string
+		index   []byte
+		wantErr string
+	}{
+		{name: "no index"},
+		{name: "empty index", index: []byte{}},
+		{name: "valid index", index: []byte(`{"schemaVersion":2,"manifests":[]}`)},
+		{name: "truncated index", index: []byte(`{"schemaVersion":2,"manif`), wantErr: "failed to decode index file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.index != nil {
+				if err := os.WriteFile(filepath.Join(dir, ocispec.ImageIndexFile), tt.index, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkBackupOutput(dir, outputFormatDir)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkBackupOutput() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("checkBackupOutput() error = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
