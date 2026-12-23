@@ -702,7 +702,7 @@ var _ = Describe("ORAS users:", func() {
 			ORAS("backup", "--output", singleDir, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
 			multiDir := filepath.Join(tmpDir, "backup-multi-repo")
 			ORAS("backup", "--output", multiDir, RegistryRef(ZOTHost, repoA, foobar.Tag), fmt.Sprintf("%s/%s", ZOTHost, repoB)).
-				MatchKeyWords("Found 2 repository(ies) with 2 tag(s)", "Successfully backed up 2 tag(s) from 2 repository(ies)").
+				MatchKeyWords("Backing up 2 repositories", "[1/2]", "[2/2]", "Successfully backed up 2 tag(s) from 2 repository(ies)").
 				Exec()
 
 			// both full references are stored, and the shared blobs are stored once
@@ -735,6 +735,23 @@ var _ = Describe("ORAS users:", func() {
 				Exec()
 		})
 
+		It("should keep a partial backup when a later repository fails", func() {
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA := backupTestRepo("partial-a")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-partial")
+			missing := RegistryRef(ZOTHost, backupTestRepo("partial-missing"), InvalidTag)
+			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, repoA, foobar.Tag), missing).
+				ExpectFailure().
+				MatchKeyWords("Partial backup created", repoA, "backed up successfully").
+				MatchErrKeyWords("Error:", InvalidTag).
+				Exec()
+
+			verifyBackupDirectoryStructure(outDir)
+			compareBackupRef(srcRef, outDir, RegistryRef(ZOTHost, repoA, foobar.Tag))
+		})
+
 		It("should back up several repositories with their own referrers", func() {
 			repoA := backupTestRepo("multi-ref-a")
 			repoB := backupTestRepo("multi-ref-b")
@@ -749,7 +766,7 @@ var _ = Describe("ORAS users:", func() {
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-referrers")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
-				MatchKeyWords("Successfully backed up 2 tag(s)", refA+" with 1 referrer(s)", refB+" with 0 referrer(s)").
+				MatchKeyWords("Successfully backed up 2 tag(s)", repoA, repoB, "with 1 referrer(s)", "with 0 referrer(s)").
 				Exec()
 
 			dstRepo := backupTestRepo("multi-ref-restore")
@@ -779,7 +796,7 @@ var _ = Describe("ORAS users:", func() {
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-shared-referrer")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
-				MatchKeyWords(refA+" with 1 referrer(s)", refB+" with 1 referrer(s)").
+				MatchKeyWords(repoA, repoB, "with 1 referrer(s)").
 				Exec()
 
 			dstRepo := backupTestRepo("multi-shared-ref-restore")
@@ -817,7 +834,7 @@ var _ = Describe("ORAS users:", func() {
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-nested-referrers")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
-				MatchKeyWords(refA+" with 2 referrer(s)", refB+" with 0 referrer(s)").
+				MatchKeyWords(repoA, repoB, "with 2 referrer(s)", "with 0 referrer(s)").
 				Exec()
 
 			dstRepo := backupTestRepo("multi-nested-ref-restore")
@@ -838,7 +855,7 @@ var _ = Describe("ORAS users:", func() {
 			zotRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
 			fallbackRef := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
 			ORAS("backup", "--output", outDir, zotRef, fallbackRef).
-				MatchKeyWords("Pulled tag").
+				MatchKeyWords("Backing up 2 repositories", "Repository complete").
 				Exec()
 			verifyBackupDirectoryStructure(outDir)
 			compareBackupRef(zotRef, outDir, zotRef)

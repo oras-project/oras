@@ -2411,3 +2411,22 @@ func TestRemote_ModifyError_errResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestRemote_ModifyError_keepsCredentialRecommendation(t *testing.T) {
+	want := `Log in with "oras login registry.example.com"`
+	err := &oerrors.Error{
+		Err:            fmt.Errorf("failed to prepare repository: %w", auth.ErrBasicCredentialNotFound),
+		Recommendation: want,
+	}
+	modified, got := (&Remote{}).ModifyError(&cobra.Command{}, err)
+	if !modified {
+		t.Fatal("Remote.ModifyError() modified = false, want true")
+	}
+	var gotErr *oerrors.Error
+	if !errors.As(got, &gotErr) {
+		t.Fatalf("Remote.ModifyError() error = %T, want *oerrors.Error", got)
+	}
+	if gotErr.Recommendation != want {
+		t.Errorf("Remote.ModifyError() Recommendation = %q, want %q", gotErr.Recommendation, want)
+	}
+}

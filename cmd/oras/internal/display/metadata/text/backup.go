@@ -26,10 +26,11 @@ import (
 
 // BackupHandler handles text metadata output for backup events.
 type BackupHandler struct {
-	printer   *output.Printer
-	repo      string // the repository, when backing up one
-	repoCount int
-	dryRun    bool
+	printer     *output.Printer
+	repo        string // the repository, when backing up one
+	currentRepo string
+	repoCount   int
+	dryRun      bool
 }
 
 // NewBackupHandler returns a new handler for backing up the repositories.
@@ -41,12 +42,44 @@ func NewBackupHandler(repos []string, printer *output.Printer, dryRun bool) meta
 	}
 	if len(repos) == 1 {
 		bh.repo = repos[0]
+		bh.currentRepo = repos[0]
 	}
 	return bh
 }
 
+// OnBackupStarted implements metadata.BackupHandler.
+func (bh *BackupHandler) OnBackupStarted(repoCount int) error {
+	if repoCount <= 1 {
+		return nil
+	}
+	if bh.dryRun {
+		return bh.printer.Printf("Dry run: backing up %d repositories...\n", repoCount)
+	}
+	return bh.printer.Printf("Backing up %d repositories...\n", repoCount)
+}
+
+// OnRepositoryStarted implements metadata.BackupHandler.
+func (bh *BackupHandler) OnRepositoryStarted(index, total int, repository string) error {
+	bh.currentRepo = repository
+	if total <= 1 {
+		return nil
+	}
+	return bh.printer.Printf("[%d/%d] %s\n", index, total, repository)
+}
+
+func (bh *BackupHandler) grouped() bool {
+	return bh.repoCount > 1
+}
+
+func (bh *BackupHandler) indent() string {
+	if bh.grouped() {
+		return "  "
+	}
+	return ""
+}
+
 // OnBackupCompleted implements metadata.BackupHandler.
-func (bh *BackupHandler) OnBackupCompleted(tagsCount int, path string, duration time.Duration) error {
+func (bh *BackupHandler) OnBackupCompleted(tagsCount int, size int64, path string, duration time.Duration) error {
 	if bh.dryRun {
 		if bh.repoCount > 1 {
 			return bh.printer.Printf("Dry run complete: %d tag(s) from %d repository(ies) would be backed up to %q (no data written)\n", tagsCount, bh.repoCount, path)
@@ -54,9 +87,9 @@ func (bh *BackupHandler) OnBackupCompleted(tagsCount int, path string, duration 
 		return bh.printer.Printf("Dry run complete: %d tag(s) from %q would be backed up to %q (no data written)\n", tagsCount, bh.repo, path)
 	}
 	if bh.repoCount > 1 {
-		return bh.printer.Printf("Successfully backed up %d tag(s) from %d repository(ies) to %q in %s.\n", tagsCount, bh.repoCount, path, humanize.FormatDuration(duration))
+		return bh.printer.Printf("Successfully backed up %d tag(s) from %d repository(ies) (%s) to %q in %s.\n", tagsCount, bh.repoCount, humanize.ToBytes(size), path, humanize.FormatDuration(duration))
 	}
-	return bh.printer.Printf("Successfully backed up %d tag(s) from %q to %q in %s.\n", tagsCount, bh.repo, path, humanize.FormatDuration(duration))
+	return bh.printer.Printf("Successfully backed up %d tag(s) from %q (%s) to %q in %s.\n", tagsCount, bh.repo, humanize.ToBytes(size), path, humanize.FormatDuration(duration))
 }
 
 // OnBackupSizeEstimated implements metadata.BackupHandler.
@@ -75,59 +108,86 @@ func (bh *BackupHandler) OnTarExporting(path string) error {
 }
 
 // OnArtifactPulled implements metadata.BackupHandler.
-func (bh *BackupHandler) OnArtifactPulled(tag string, referrerCount int) error {
-	if bh.dryRun {
-		return bh.printer.Printf("Dry run: would pull tag %s with %d referrer(s)\n", tag, referrerCount)
+func (bh *BackupHandler) OnArtifactPulled(tag string, referrerCount, artifactCount int, size int64) error {
+	display := tag
+	if repo := bh.currentRepo; repo != "" {
+		display = strings.TrimPrefix(tag, repo+":")
 	}
-	// represent duration in a human-readable format
-	return bh.printer.Printf("Pulled tag %s with %d referrer(s)\n", tag, referrerCount)
+	if bh.dryRun {
+		return bh.printer.Printf("%sDry run: would pull tag %s with %d referrer(s) (%d artifacts, %s)\n", bh.indent(), display, referrerCount, artifactCount, humanize.ToBytes(size))
+	}
+	if bh.grouped() {
+		return bh.printer.Printf("  ✓ %s with %d referrer(s) (%d artifacts, %s)\n", display, referrerCount, artifactCount, humanize.ToBytes(size))
+	}
+	return bh.printer.Printf("Pulled tag %s with %d referrer(s) (%d artifacts, %s)\n", display, referrerCount, artifactCount, humanize.ToBytes(size))
 }
 
-// OnTagsFound implements metadata.BackupHandler. When backing up several
-// repositories, tags are full references and are listed by repository.
-func (bh *BackupHandler) OnTagsFound(tags []string) error {
-	if bh.repoCount > 1 {
-		return bh.onTagsFoundInRepositories(tags)
+// OnRepositoryCompleted implements metadata.BackupHandler.
+func (bh *BackupHandler) OnRepositoryCompleted(_ string, tagCount, artifactCount int, size int64) error {
+	if !bh.grouped() {
+		return nil
 	}
-	if len(tags) == 0 {
-		return bh.printer.Printf("No tags found in %s\n", bh.repo)
+	return bh.printer.Printf("  Repository complete: %d tag(s), %d artifacts, %s\n", tagCount, artifactCount, humanize.ToBytes(size))
+}
+
+// OnBackupPartial implements metadata.BackupHandler.
+func (bh *BackupHandler) OnBackupPartial(results []metadata.BackupRepositoryResult) error {
+	succeeded := 0
+	for _, result := range results {
+		if !result.Failed && !result.Skipped {
+			succeeded++
+		}
 	}
-	if len(tags) <= 5 {
-		// print small number of tags in one line
-		return bh.printer.Printf("Found %d tag(s) in %s: %s\n", len(tags), bh.repo, strings.Join(tags, ", "))
-	}
-	// print large number of tags line by line
-	if err := bh.printer.Printf("Found %d tag(s) in %s:\n", len(tags), bh.repo); err != nil {
+	if err := bh.printer.Printf("Partial backup created: %d of %d repositories backed up successfully\n", succeeded, len(results)); err != nil {
 		return err
 	}
-	for _, tag := range tags {
-		if err := bh.printer.Println(tag); err != nil {
-			return err
+	for _, result := range results {
+		switch {
+		case result.Skipped:
+			if err := bh.printer.Printf("  - %s (not attempted)\n", result.Repository); err != nil {
+				return err
+			}
+		case result.Failed:
+			reason := result.Reason
+			if reason == "" {
+				reason = "failed"
+			}
+			if err := bh.printer.Printf("  ✗ %s (%s)\n", result.Repository, reason); err != nil {
+				return err
+			}
+		default:
+			if err := bh.printer.Printf("  ✓ %s (%d tag(s))\n", result.Repository, result.TagCount); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// onTagsFoundInRepositories lists the tags of the full references refs by
-// repository.
-func (bh *BackupHandler) onTagsFoundInRepositories(refs []string) error {
-	var repos []string
-	tagsByRepo := make(map[string][]string)
-	for _, ref := range refs {
-		repo, tag := ref, ""
-		if i := strings.LastIndex(ref, ":"); i >= 0 {
-			repo, tag = ref[:i], ref[i+1:]
-		}
-		if _, ok := tagsByRepo[repo]; !ok {
-			repos = append(repos, repo)
-		}
-		tagsByRepo[repo] = append(tagsByRepo[repo], tag)
+// OnTagsFound implements metadata.BackupHandler.
+func (bh *BackupHandler) OnTagsFound(tags []string) error {
+	repo := bh.currentRepo
+	if repo == "" {
+		repo = bh.repo
 	}
-	if err := bh.printer.Printf("Found %d repository(ies) with %d tag(s):\n", len(repos), len(refs)); err != nil {
+	prefix := bh.indent()
+	if len(tags) == 0 {
+		return bh.printer.Printf("%sNo tags found in %s\n", prefix, repo)
+	}
+	if len(tags) <= 5 {
+		return bh.printer.Printf("%sFound %d tag(s) in %s: %s\n", prefix, len(tags), repo, strings.Join(tags, ", "))
+	}
+	if err := bh.printer.Printf("%sFound %d tag(s) in %s:\n", prefix, len(tags), repo); err != nil {
 		return err
 	}
-	for _, repo := range repos {
-		if err := bh.printer.Printf("  - %s: %s\n", repo, strings.Join(tagsByRepo[repo], ", ")); err != nil {
+	for _, tag := range tags {
+		var err error
+		if bh.grouped() {
+			err = bh.printer.Printf("    %s\n", tag)
+		} else {
+			err = bh.printer.Println(tag)
+		}
+		if err != nil {
 			return err
 		}
 	}

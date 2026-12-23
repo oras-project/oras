@@ -21,12 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -36,6 +35,8 @@ import (
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote/auth"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
@@ -104,7 +105,9 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 
 With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
 
---dry-run resolves the tags and runs the checks of a backup, then reports the tags, their referrer counts and the estimated size of the backup without writing the output. Only manifests are fetched: the size is computed from the descriptors they list, counting blobs shared between tags once.`,
+--dry-run resolves the tags and runs the checks of a backup, then reports the tags, their referrer counts and the estimated size of the backup without writing the output. Only manifests are fetched: the size is computed from the descriptors they list, counting blobs shared between tags once.
+
+When several repositories are backed up, the first repository failure stops the run. Tags of the failed repository are removed from the output. Repositories that already succeeded are kept, a tar output is still written, and the command reports which repositories succeeded, failed, or were not attempted. A dry run writes nothing and does not report a partial backup.`,
 		Example: `  # Back up a single artifact to a directory
   oras backup --output hello localhost:5000/hello:v1
 
@@ -276,43 +279,16 @@ func doBackup(
 	statusHandler status.BackupHandler,
 	metadataHandler metadata.BackupHandler,
 ) error {
-	// Resolve the tags of every repository before backing up anything
-	sets := make([]backupSet, 0, len(opts.sources))
-	for _, source := range opts.sources {
-		set, err := resolveBackupSet(ctx, opts, logger, newSource, source)
-		if err != nil {
-			return err
-		}
-		sets = append(sets, set)
-	}
-	// Back up the tags of every repository into the same store, so blobs shared
-	// between repositories are stored once. With several repositories, a tag
-	// alone does not say where it came from, so tags are reported as full
-	// references.
-	multiple := len(sets) > 1
-	var repositories, tags, found []string
-	var srcRepos []oras.ReadOnlyGraphTarget
-	var roots []ocispec.Descriptor
-	for _, set := range sets {
-		for i, tag := range set.tags {
-			repositories = append(repositories, set.repository)
-			srcRepos = append(srcRepos, set.src)
-			tags = append(tags, tag)
-			roots = append(roots, set.roots[i])
-			if multiple {
-				tag = set.repository + ":" + tag
-			}
-			found = append(found, tag)
-		}
-	}
-	if err := metadataHandler.OnTagsFound(found); err != nil {
+	// Back up one repository at a time so a later failure can keep the
+	// repositories that already succeeded. Blobs shared between repositories
+	// are stored once in the same layout. Backup stays fail-fast, matching
+	// restore's current fail-fast-only rules setting: the first repository
+	// failure stops the run, keeps the partial output, and reports what
+	// succeeded.
+	if err := metadataHandler.OnBackupStarted(len(opts.sources)); err != nil {
 		return err
 	}
-	if opts.dryRun {
-		return dryRunBackup(ctx, opts, srcRepos, repositories, tags, found, roots, startTime, metadataHandler)
-	}
 
-	// Prepare copy options
 	copyGraphOpts := oras.DefaultCopyGraphOptions
 	copyGraphOpts.Concurrency = opts.Concurrency.Concurrency
 	copyGraphOpts.PreCopy = statusHandler.PreCopy
@@ -322,77 +298,183 @@ func doBackup(
 		CopyGraphOptions: copyGraphOpts,
 	}
 
-	for i, tag := range tags {
-		srcRepo := srcRepos[i]
-		// Store the full reference (e.g. localhost:5000/repo:v1) in
-		// org.opencontainers.image.ref.name, as described in
-		// docs/proposals/backup-restore-multi.md. The OCI store writes the
-		// reference passed to Tag into that annotation.
-		fullRef := repositories[i] + ":" + tag
+	results := make([]metadata.BackupRepositoryResult, len(opts.sources))
+	for i, source := range opts.sources {
+		results[i] = metadata.BackupRepositoryResult{Repository: source.repository, Skipped: true}
+	}
+	stats := newBackupStats()
+	var tagsBackedUp int
+	fetcher := content.Fetcher(dstOCI)
+	if opts.dryRun {
+		fetcher = nil
+	}
 
-		var referrerCount int
-		var seen *referrerSeen
-		if err := func() (retErr error) {
-			trackedDst, err := statusHandler.StartTracking(dstOCI)
+	stop := func(index int, before []string, err error, drop bool) error {
+		if drop && !opts.dryRun {
+			if dropErr := dropNewRepositoryTags(ctx, dstOCI, opts.sources[index].repository, before); dropErr != nil {
+				return fmt.Errorf("%w; failed to remove the incomplete backup of %q: %v", err, opts.sources[index].repository, dropErr)
+			}
+		}
+		results[index].Skipped = false
+		results[index].Failed = true
+		results[index].Reason = backupFailureReason(err)
+		return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, opts.sources[index].repository, err)
+	}
+	fail := func(index int, before []string, err error) error {
+		return stop(index, before, err, true)
+	}
+
+	for i, source := range opts.sources {
+		if err := metadataHandler.OnRepositoryStarted(i+1, len(opts.sources), source.repository); err != nil {
+			return stop(i, nil, err, false)
+		}
+		before, err := listBackupTags(ctx, dstOCI)
+		if err != nil {
+			return stop(i, nil, err, false)
+		}
+		set, err := resolveBackupSet(ctx, opts, logger, newSource, source)
+		if err != nil {
+			return fail(i, before, err)
+		}
+		if err := metadataHandler.OnTagsFound(set.tags); err != nil {
+			return fail(i, before, err)
+		}
+		if opts.dryRun {
+			fetcher = set.src
+		}
+
+		repoStats := newDigestCounter()
+		if opts.dryRun {
+			referrerCounts, nodesByTag, err := inspectBackupTags(ctx, opts, set)
 			if err != nil {
+				return fail(i, before, err)
+			}
+			for j, tag := range set.tags {
+				tagCount, tagSize, err := stats.add(ctx, fetcher, nodesByTag[j], repoStats)
+				if err != nil {
+					return fail(i, before, fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, set.repository, err))
+				}
+				if err := metadataHandler.OnArtifactPulled(set.repository+":"+tag, referrerCounts[j], tagCount, tagSize); err != nil {
+					return fail(i, before, err)
+				}
+			}
+		} else {
+			for j, tag := range set.tags {
+				referrerCount, nodes, err := backupOneTag(ctx, opts, statusHandler, dstOCI, dstRoot, set, j, copyGraphOpts, extCopyGraphOpts)
+				if err != nil {
+					return fail(i, before, err)
+				}
+				tagCount, tagSize, err := stats.add(ctx, fetcher, nodes, repoStats)
+				if err != nil {
+					return fail(i, before, fmt.Errorf("failed to measure tag %q from %q: %w", tag, set.repository, err))
+				}
+				if err := metadataHandler.OnArtifactPulled(set.repository+":"+tag, referrerCount, tagCount, tagSize); err != nil {
+					return fail(i, before, err)
+				}
+				tagsBackedUp++
+			}
+		}
+		results[i] = metadata.BackupRepositoryResult{Repository: set.repository, TagCount: len(set.tags)}
+		if opts.dryRun {
+			tagsBackedUp += len(set.tags)
+		}
+		if err := metadataHandler.OnRepositoryCompleted(set.repository, len(set.tags), repoStats.count, repoStats.size); err != nil {
+			if i == len(opts.sources)-1 {
+				if opts.dryRun {
+					return err
+				}
+				if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
+					return fmt.Errorf("%w; failed to keep the backup: %v", err, finalizeErr)
+				}
 				return err
 			}
-			defer func() {
-				stopErr := statusHandler.StopTracking()
-				if retErr == nil {
-					retErr = stopErr
-				}
-			}()
-
-			if opts.includeReferrers {
-				// Record the referrers this copy finds. A later query could name
-				// a referrer pushed after the copy, which the backup would not hold.
-				seen = &referrerSeen{}
-				copyOpts := extCopyGraphOpts
-				copyOpts.FindPredecessors = seen.find
-				return recursiveCopy(ctx, srcRepo, trackedDst, fullRef, roots[i], copyOpts)
-			}
-			return backupTag(ctx, srcRepo, trackedDst, fullRef, roots[i], copyGraphOpts)
-		}(); err != nil {
-			return fmt.Errorf("failed to back up tag %q from %q to %q: %w", tag, repositories[i], dstRoot, oerrors.UnwrapCopyError(err))
-		}
-		// Record lists after tracking stops so the list blobs are not reported
-		// as copied artifacts. The count comes from the referrers the copy found.
-		if seen != nil {
-			var err error
-			referrerCount, err = writeRecordedReferrerLists(ctx, dstOCI, repositories[i], roots[i], seen)
-			if err != nil {
-				return fmt.Errorf("failed to record referrers of tag %q from %q: %w", tag, repositories[i], err)
-			}
-		}
-		if err := untagLegacyRef(ctx, dstOCI, tag); err != nil {
-			return fmt.Errorf("failed to remove tag-only entry %q from %q: %w", tag, dstRoot, err)
-		}
-		if err := metadataHandler.OnArtifactPulled(found[i], referrerCount); err != nil {
-			return err
+			return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, set.repository, err)
 		}
 	}
 
+	if opts.dryRun {
+		if err := metadataHandler.OnBackupSizeEstimated(stats.total.size); err != nil {
+			return err
+		}
+		return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
+	}
 	if err := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); err != nil {
 		return err
 	}
-	duration := time.Since(startTime)
-	return metadataHandler.OnBackupCompleted(len(tags), opts.output, duration)
+	return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
 }
 
-// dryRunBackup reports the tags that a backup would pull with their referrer
-// counts, and the estimated size of the backup, without writing anything. Only
-// manifests are fetched, and blobs shared between tags are counted once. Up to
-// --concurrency tags are inspected at a time, and they are reported in order.
-func dryRunBackup(
+// backupOneTag copies one tag into dstOCI and returns the referrer count and
+// the descriptors that make up the tag.
+func backupOneTag(
 	ctx context.Context,
 	opts *backupOptions,
-	srcRepos []oras.ReadOnlyGraphTarget,
-	repositories, tags, found []string,
-	roots []ocispec.Descriptor,
-	startTime time.Time,
-	metadataHandler metadata.BackupHandler,
-) error {
+	statusHandler status.BackupHandler,
+	dstOCI oras.GraphTarget,
+	dstRoot string,
+	set backupSet,
+	index int,
+	copyGraphOpts oras.CopyGraphOptions,
+	extCopyGraphOpts oras.ExtendedCopyGraphOptions,
+) (int, []ocispec.Descriptor, error) {
+	tag := set.tags[index]
+	root := set.roots[index]
+	// Store the full reference (e.g. localhost:5000/repo:v1) in
+	// org.opencontainers.image.ref.name, as described in
+	// docs/proposals/backup-restore-multi.md. The OCI store writes the
+	// reference passed to Tag into that annotation.
+	fullRef := set.repository + ":" + tag
+
+	var referrerCount int
+	var seen *referrerSeen
+	if err := func() (retErr error) {
+		trackedDst, err := statusHandler.StartTracking(dstOCI)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			stopErr := statusHandler.StopTracking()
+			if retErr == nil {
+				retErr = stopErr
+			}
+		}()
+
+		if opts.includeReferrers {
+			// Record the referrers this copy finds. A later query could name
+			// a referrer pushed after the copy, which the backup would not hold.
+			seen = &referrerSeen{}
+			copyOpts := extCopyGraphOpts
+			copyOpts.FindPredecessors = seen.find
+			return recursiveCopy(ctx, set.src, trackedDst, fullRef, root, copyOpts)
+		}
+		return backupTag(ctx, set.src, trackedDst, fullRef, root, copyGraphOpts)
+	}(); err != nil {
+		return 0, nil, fmt.Errorf("failed to back up tag %q from %q to %q: %w", tag, set.repository, dstRoot, oerrors.UnwrapCopyError(err))
+	}
+	nodes := []ocispec.Descriptor{root}
+	// Record lists after tracking stops so the list blobs are not reported
+	// as copied artifacts. The count comes from the referrers the copy found.
+	if seen != nil {
+		var err error
+		referrerCount, err = writeRecordedReferrerLists(ctx, dstOCI, set.repository, root, seen)
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to record referrers of tag %q from %q: %w", tag, set.repository, err)
+		}
+		refs, err := recordedReferrerDescriptors(ctx, dstOCI, root, seen)
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to list recorded referrers of tag %q from %q: %w", tag, set.repository, err)
+		}
+		nodes = append(nodes, refs...)
+	}
+	if err := untagLegacyRef(ctx, dstOCI, tag); err != nil {
+		return 0, nil, fmt.Errorf("failed to remove tag-only entry %q from %q: %w", tag, dstRoot, err)
+	}
+	return referrerCount, nodes, nil
+}
+
+// inspectBackupTags finds the referrers and graph nodes of every tag in set
+// without writing a backup. Up to --concurrency tags are inspected at a time.
+func inspectBackupTags(ctx context.Context, opts *backupOptions, set backupSet) ([]int, [][]ocispec.Descriptor, error) {
 	limit := opts.Concurrency.Concurrency
 	if limit <= 0 {
 		limit = 8 // the default of --concurrency
@@ -400,28 +482,21 @@ func dryRunBackup(
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(limit)
 
-	var size atomic.Int64
-	counted := &digestSet{}
-	// Tags finish in any order. Each one is reported once every tag before it
-	// has been reported, so the output keeps the order of the tags.
-	var mu sync.Mutex
-	done := make([]bool, len(tags))
-	referrerCounts := make([]int, len(tags))
-	next := 0
-	for i, tag := range tags {
+	referrerCounts := make([]int, len(set.tags))
+	nodesByTag := make([][]ocispec.Descriptor, len(set.tags))
+	for i, tag := range set.tags {
 		g.Go(func() error {
-			nodes := []ocispec.Descriptor{roots[i]}
+			nodes := []ocispec.Descriptor{set.roots[i]}
 			var referrerCount int
 			if opts.includeReferrers {
-				// Count the referrers as a backup does when it records the lists.
 				seen := &referrerSeen{}
 				var err error
-				referrerCount, err = walkReferrerSubjects(ctx, srcRepos[i], roots[i], func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-					refs, err := seen.find(ctx, srcRepos[i], desc)
+				referrerCount, err = walkReferrerSubjects(ctx, set.src, set.roots[i], func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+					refs, err := seen.find(ctx, set.src, desc)
 					if err != nil {
 						return nil, err
 					}
-					refs, err = recordedReferrers(ctx, srcRepos[i], desc, refs)
+					refs, err = recordedReferrers(ctx, set.src, desc, refs)
 					if err != nil {
 						return nil, err
 					}
@@ -429,75 +504,205 @@ func dryRunBackup(
 					return refs, nil
 				})
 				if err != nil {
-					return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, repositories[i], err)
+					return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, set.repository, err)
 				}
 			}
-			n, err := graphSize(ctx, srcRepos[i], nodes, counted)
-			if err != nil {
-				return fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, repositories[i], err)
-			}
-			size.Add(n)
-
-			mu.Lock()
-			defer mu.Unlock()
-			done[i], referrerCounts[i] = true, referrerCount
-			for ; next < len(tags) && done[next]; next++ {
-				if err := metadataHandler.OnArtifactPulled(found[next], referrerCounts[next]); err != nil {
-					return err
-				}
-			}
+			referrerCounts[i] = referrerCount
+			nodesByTag[i] = nodes
 			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return err
+		return nil, nil, err
 	}
-	if err := metadataHandler.OnBackupSizeEstimated(size.Load()); err != nil {
-		return err
-	}
-	return metadataHandler.OnBackupCompleted(len(tags), opts.output, time.Since(startTime))
+	return referrerCounts, nodesByTag, nil
 }
 
-// digestSet is a set of digests that is safe for concurrent use.
-type digestSet struct {
-	mu      sync.Mutex
-	digests map[digest.Digest]bool
+// recordedReferrerDescriptors returns the referrers recorded for root and its
+// subjects.
+func recordedReferrerDescriptors(ctx context.Context, fetcher content.Fetcher, root ocispec.Descriptor, seen *referrerSeen) ([]ocispec.Descriptor, error) {
+	var refs []ocispec.Descriptor
+	_, err := walkReferrerSubjects(ctx, fetcher, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		got, err := recordedReferrers(ctx, fetcher, desc, seen.direct(desc.Digest))
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, got...)
+		return got, nil
+	})
+	return refs, err
 }
 
-// add adds dgst to the set and reports whether it was not in the set yet.
-func (s *digestSet) add(dgst digest.Digest) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.digests[dgst] {
+// reportPartialBackup keeps a partial output when at least one repository
+// succeeded, prints the per-repository outcome, and returns the original error
+// with a login recommendation when the failure is an authentication error.
+func reportPartialBackup(
+	dstRoot string,
+	opts *backupOptions,
+	logger logrus.FieldLogger,
+	metadataHandler metadata.BackupHandler,
+	results []metadata.BackupRepositoryResult,
+	failedRepo string,
+	err error,
+) error {
+	succeeded := 0
+	for _, result := range results {
+		if !result.Failed && !result.Skipped {
+			succeeded++
+		}
+	}
+	if succeeded > 0 && !opts.dryRun {
+		if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
+			return fmt.Errorf("%w; failed to keep the partial backup: %v", err, finalizeErr)
+		}
+		if reportErr := metadataHandler.OnBackupPartial(results); reportErr != nil {
+			logger.Debugf("failed to report the partial backup: %v", reportErr)
+		}
+	}
+	if rec := backupFailureRecommendation(failedRepo, err); rec != "" {
+		return &oerrors.Error{Err: err, Recommendation: rec}
+	}
+	return err
+}
+
+func backupFailureReason(err error) string {
+	if isBackupAuthError(err) {
+		return "authentication required"
+	}
+	var oerr *oerrors.Error
+	if errors.As(err, &oerr) && oerr.Err != nil {
+		return oerr.Err.Error()
+	}
+	return err.Error()
+}
+
+// listBackupTags returns the tags currently stored in dst.
+func listBackupTags(ctx context.Context, dst oras.GraphTarget) ([]string, error) {
+	if dst == nil {
+		return nil, nil
+	}
+	lister, ok := dst.(registry.TagLister)
+	if !ok {
+		return nil, nil
+	}
+	var tags []string
+	if err := lister.Tags(ctx, "", func(got []string) error {
+		tags = append(tags, got...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+// dropNewRepositoryTags removes tags of repository that were added after before
+// was listed, including referrer-list tags written for that repository.
+func dropNewRepositoryTags(ctx context.Context, dst oras.GraphTarget, repository string, before []string) error {
+	if dst == nil {
+		return nil
+	}
+	untagger, ok := dst.(interface {
+		Untag(ctx context.Context, reference string) error
+	})
+	if !ok {
+		return nil
+	}
+	kept := make(map[string]struct{}, len(before))
+	for _, tag := range before {
+		kept[tag] = struct{}{}
+	}
+	current, err := listBackupTags(ctx, dst)
+	if err != nil {
+		return err
+	}
+	prefix := repository + ":"
+	for _, tag := range current {
+		if _, ok := kept[tag]; ok || !strings.HasPrefix(tag, prefix) {
+			continue
+		}
+		if err := untagger.Untag(ctx, tag); err != nil && !errors.Is(err, errdef.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+func backupFailureRecommendation(repository string, err error) string {
+	if !isBackupAuthError(err) {
+		return ""
+	}
+	host := repository
+	if i := strings.IndexByte(repository, '/'); i > 0 {
+		host = repository[:i]
+	}
+	return fmt.Sprintf(`Log in with "oras login %s"`, host)
+}
+
+func isBackupAuthError(err error) bool {
+	if err == nil {
 		return false
 	}
-	if s.digests == nil {
-		s.digests = make(map[digest.Digest]bool)
+	if errors.Is(err, auth.ErrBasicCredentialNotFound) {
+		return true
 	}
-	s.digests[dgst] = true
+	var errResp *errcode.ErrorResponse
+	if errors.As(err, &errResp) {
+		return errResp.StatusCode == http.StatusUnauthorized
+	}
+	return false
+}
+
+// digestCounter counts unique descriptors and their total size.
+type digestCounter struct {
+	digests map[digest.Digest]struct{}
+	count   int
+	size    int64
+}
+
+func newDigestCounter() *digestCounter {
+	return &digestCounter{digests: make(map[digest.Digest]struct{})}
+}
+
+func (c *digestCounter) add(desc ocispec.Descriptor) bool {
+	if _, ok := c.digests[desc.Digest]; ok {
+		return false
+	}
+	c.digests[desc.Digest] = struct{}{}
+	c.count++
+	c.size += desc.Size
 	return true
 }
 
-// graphSize returns the total size of nodes and their successors that are not
-// in counted, and adds them to counted. Only manifests and indexes are fetched
-// to find successors. Foreign layers are left out, as a backup does not copy
-// them.
-func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, counted *digestSet) (int64, error) {
-	var size int64
-	for len(nodes) > 0 {
-		node := nodes[len(nodes)-1]
-		nodes = nodes[:len(nodes)-1]
-		if !counted.add(node.Digest) {
+// backupStats tracks unique artifacts for the current repository and the whole
+// backup. Shared blobs are counted once in those totals.
+type backupStats struct {
+	total *digestCounter
+}
+
+func newBackupStats() *backupStats {
+	return &backupStats{total: newDigestCounter()}
+}
+
+// add walks nodes and returns the artifact count and size of this tag. repo
+// and the backup total count each digest once.
+func (s *backupStats) add(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, repo *digestCounter) (int, int64, error) {
+	tag := newDigestCounter()
+	pending := append([]ocispec.Descriptor(nil), nodes...)
+	for len(pending) > 0 {
+		node := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if !tag.add(node) {
 			continue
 		}
-		size += node.Size
+		repo.add(node)
+		s.total.add(node)
 		successors, err := content.Successors(ctx, fetcher, node)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
-		nodes = append(nodes, slices.DeleteFunc(successors, descriptor.IsForeignLayer)...)
+		pending = append(pending, slices.DeleteFunc(successors, descriptor.IsForeignLayer)...)
 	}
-	return size, nil
+	return tag.count, tag.size, nil
 }
 
 // checkBackupOutput runs the checks a backup runs on the output path before

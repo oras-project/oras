@@ -69,14 +69,34 @@ type RecordingBackupMetadataHandler struct {
 	CompletedErr      error
 }
 
+func (h *RecordingBackupMetadataHandler) OnBackupStarted(int) error {
+	h.Recorder.Record("OnBackupStarted")
+	return nil
+}
+
+func (h *RecordingBackupMetadataHandler) OnRepositoryStarted(int, int, string) error {
+	h.Recorder.Record("OnRepositoryStarted")
+	return nil
+}
+
 func (h *RecordingBackupMetadataHandler) OnTagsFound([]string) error {
 	h.Recorder.Record("OnTagsFound")
 	return h.TagsFoundErr
 }
 
-func (h *RecordingBackupMetadataHandler) OnArtifactPulled(string, int) error {
+func (h *RecordingBackupMetadataHandler) OnArtifactPulled(string, int, int, int64) error {
 	h.Recorder.Record("OnArtifactPulled")
 	return h.ArtifactPulledErr
+}
+
+func (h *RecordingBackupMetadataHandler) OnRepositoryCompleted(string, int, int, int64) error {
+	h.Recorder.Record("OnRepositoryCompleted")
+	return nil
+}
+
+func (h *RecordingBackupMetadataHandler) OnBackupPartial([]metadata.BackupRepositoryResult) error {
+	h.Recorder.Record("OnBackupPartial")
+	return nil
 }
 
 func (h *RecordingBackupMetadataHandler) OnTarExporting(string) error {
@@ -94,7 +114,7 @@ func (h *RecordingBackupMetadataHandler) OnBackupSizeEstimated(int64) error {
 	return h.SizeEstimatedErr
 }
 
-func (h *RecordingBackupMetadataHandler) OnBackupCompleted(int, string, time.Duration) error {
+func (h *RecordingBackupMetadataHandler) OnBackupCompleted(int, int64, string, time.Duration) error {
 	h.Recorder.Record("OnBackupCompleted")
 	return h.CompletedErr
 }

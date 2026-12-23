@@ -42,9 +42,12 @@ import (
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/manifestutil"
 )
@@ -262,10 +265,10 @@ func Test_doBackup_handlerCalls(t *testing.T) {
 	if len(calls) < 5 {
 		t.Fatalf("handler calls = %v, want at least 5", calls)
 	}
-	if got, want := calls[:2], []string{"OnTagsFound", "StartTracking"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[:3], []string{"OnBackupStarted", "OnRepositoryStarted", "OnTagsFound"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("first handler calls = %v, want %v", got, want)
 	}
-	if got, want := calls[len(calls)-3:], []string{"StopTracking", "OnArtifactPulled", "OnBackupCompleted"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[len(calls)-3:], []string{"OnArtifactPulled", "OnRepositoryCompleted", "OnBackupCompleted"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("last handler calls = %v, want %v", got, want)
 	}
 }
@@ -368,7 +371,7 @@ func Test_doBackup_tagsFoundError(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
 	}
-	if got, want := recorder.Snapshot(), []string{"OnTagsFound"}; !reflect.DeepEqual(got, want) {
+	if got, want := recorder.Snapshot(), []string{"OnBackupStarted", "OnRepositoryStarted", "OnTagsFound"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
 	}
 }
@@ -1547,18 +1550,38 @@ func (m *mockBackupHandler) OnTarExported(_ string, _ int64) error {
 	return m.tarExportedResult
 }
 
+func (m *mockBackupHandler) OnBackupStarted(_ int) error {
+	m.calls = append(m.calls, "OnBackupStarted")
+	return nil
+}
+
+func (m *mockBackupHandler) OnRepositoryStarted(_, _ int, _ string) error {
+	m.calls = append(m.calls, "OnRepositoryStarted")
+	return nil
+}
+
 func (m *mockBackupHandler) OnTagsFound(_ []string) error {
 	m.calls = append(m.calls, "OnTagsFound")
 	return m.tagsFoundResult
 }
 
-func (m *mockBackupHandler) OnArtifactPulled(_ string, _ int) error {
+func (m *mockBackupHandler) OnArtifactPulled(_ string, _, _ int, _ int64) error {
 	m.calls = append(m.calls, "OnArtifactPulled")
 	return nil
 }
 
-func (m *mockBackupHandler) OnBackupCompleted(_ int, _ string, _ time.Duration) error {
+func (m *mockBackupHandler) OnRepositoryCompleted(_ string, _, _ int, _ int64) error {
+	m.calls = append(m.calls, "OnRepositoryCompleted")
+	return nil
+}
+
+func (m *mockBackupHandler) OnBackupCompleted(_ int, _ int64, _ string, _ time.Duration) error {
 	m.calls = append(m.calls, "OnBackupCompleted")
+	return nil
+}
+
+func (m *mockBackupHandler) OnBackupPartial(_ []metadata.BackupRepositoryResult) error {
+	m.calls = append(m.calls, "OnBackupPartial")
 	return nil
 }
 
@@ -1678,7 +1701,7 @@ func Test_doBackup_multipleRepositories(t *testing.T) {
 	}
 }
 
-func Test_doBackup_multipleRepositoriesResolvedFirst(t *testing.T) {
+func Test_doBackup_partialFailureKeepsEarlierRepositoryOnResolve(t *testing.T) {
 	ctx := context.Background()
 	dstRoot := t.TempDir()
 	dst, err := oci.New(dstRoot)
@@ -1706,8 +1729,11 @@ func Test_doBackup_multipleRepositoriesResolvedFirst(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `"localhost:5000/b"`) {
 		t.Fatalf("doBackup() error = %v, want no tags found in localhost:5000/b", err)
 	}
-	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err == nil {
-		t.Error("localhost:5000/a:v1 was backed up before every repository was resolved")
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
+		t.Errorf("localhost:5000/a:v1 was not kept after localhost:5000/b failed: %v", err)
+	}
+	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
 	}
 }
 
@@ -1759,6 +1785,19 @@ func Test_backupCmd_removedRegistryFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+// failDigestSource resolves tags but fails to fetch one descriptor.
+type failDigestSource struct {
+	oras.ReadOnlyGraphTarget
+	digest digest.Digest
+}
+
+func (s failDigestSource) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
+	if desc.Digest == s.digest {
+		return nil, errors.New("fetch failed")
+	}
+	return s.ReadOnlyGraphTarget.Fetch(ctx, desc)
 }
 
 // failingFetchSource resolves tags but fails to fetch content.
@@ -2120,7 +2159,7 @@ func Test_checkBackupOutput_changesNothing(t *testing.T) {
 	}
 }
 
-func Test_graphSize_skipsForeignLayers(t *testing.T) {
+func Test_backupStats_skipsForeignLayers(t *testing.T) {
 	ctx := context.Background()
 	repo := memory.New()
 	layer := []byte("layer")
@@ -2140,12 +2179,17 @@ func Test_graphSize_skipsForeignLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := graphSize(ctx, repo, []ocispec.Descriptor{manifest}, &digestSet{})
+	stats := newBackupStats()
+	gotCount, gotSize, err := stats.add(ctx, repo, []ocispec.Descriptor{manifest}, newDigestCounter())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := manifest.Size + layerDesc.Size + ocispec.DescriptorEmptyJSON.Size; got != want {
-		t.Errorf("graphSize() = %d, want %d without the foreign layer", got, want)
+	wantSize := manifest.Size + layerDesc.Size + ocispec.DescriptorEmptyJSON.Size
+	if gotSize != wantSize {
+		t.Errorf("backupStats.add() size = %d, want %d without the foreign layer", gotSize, wantSize)
+	}
+	if gotCount != 3 {
+		t.Errorf("backupStats.add() count = %d, want 3 without the foreign layer", gotCount)
 	}
 }
 
@@ -2210,9 +2254,9 @@ type orderedBackupHandler struct {
 	pulled []string
 }
 
-func (h *orderedBackupHandler) OnArtifactPulled(ref string, referrerCount int) error {
+func (h *orderedBackupHandler) OnArtifactPulled(ref string, referrerCount, artifactCount int, size int64) error {
 	h.pulled = append(h.pulled, ref)
-	return h.dryRunBackupHandler.OnArtifactPulled(ref, referrerCount)
+	return h.dryRunBackupHandler.OnArtifactPulled(ref, referrerCount, artifactCount, size)
 }
 
 func Test_doBackup_dryRunConcurrency(t *testing.T) {
@@ -2285,8 +2329,373 @@ func Test_doBackup_dryRunConcurrency(t *testing.T) {
 			}
 			return 0
 		})
-		if !reflect.DeepEqual(handler.pulled, tags) {
-			t.Errorf("reported %v, want %v", handler.pulled, tags)
+		want := make([]string, len(tags))
+		for i, tag := range tags {
+			want[i] = "localhost:5000/a:" + tag
+		}
+		if !reflect.DeepEqual(handler.pulled, want) {
+			t.Errorf("reported %v, want %v", handler.pulled, want)
 		}
 	})
+}
+
+func Test_doBackup_partialFailureKeepsSucceededRepositories(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := map[string]oras.ReadOnlyGraphTarget{
+		"localhost:5000/a": newBackupTestSource(t),
+		"localhost:5000/b": empty,
+	}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b"},
+	}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return sources[repo], nil
+	}, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doBackup() error = nil, want the second repository to fail")
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
+		t.Errorf("partial backup lost localhost:5000/a:v1: %v", err)
+	}
+	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
+	}
+}
+
+func Test_doBackup_failedRepositoryLeavesNoTags(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoB := memory.New()
+	first, err := oras.PackManifest(ctx, repoB, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := oras.PackManifest(ctx, repoB, oras.PackManifestVersion1_1, "application/example.v2", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repoB.Tag(ctx, first, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repoB.Tag(ctx, second, "v2"); err != nil {
+		t.Fatal(err)
+	}
+	sources := map[string]oras.ReadOnlyGraphTarget{
+		"localhost:5000/a": newBackupTestSource(t),
+		"localhost:5000/b": failDigestSource{ReadOnlyGraphTarget: repoB, digest: second.Digest},
+	}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b", tags: []string{"v1", "v2"}},
+	}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return sources[repo], nil
+	}, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doBackup() error = nil, want the second tag of localhost:5000/b to fail")
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
+		t.Errorf("partial backup lost localhost:5000/a:v1: %v", err)
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/b:v1"); err == nil {
+		t.Error("failed repository left localhost:5000/b:v1 in the backup")
+	}
+}
+
+func Test_doBackup_firstRepositoryFailureIsNotPartial(t *testing.T) {
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{
+		{repository: "localhost:5000/a"},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(context.Background(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo == "localhost:5000/a" {
+			return empty, nil
+		}
+		return newBackupTestSource(t), nil
+	}, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doBackup() error = nil, want the first repository to fail")
+	}
+	if slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want no OnBackupPartial", recorder.Snapshot())
+	}
+}
+
+func Test_doBackup_partialTarFinalizeFailure(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := t.TempDir() // a directory cannot be created as the tar archive
+	opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b"},
+	}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo == "localhost:5000/a" {
+			return newBackupTestSource(t), nil
+		}
+		return empty, nil
+	}, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil || !strings.Contains(err.Error(), "failed to keep the partial backup") {
+		t.Fatalf("doBackup() error = %v, want a partial-backup finalize error", err)
+	}
+	if slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want no OnBackupPartial after finalize failed", recorder.Snapshot())
+	}
+}
+
+func Test_backupFailureReason(t *testing.T) {
+	err := &oerrors.Error{
+		Err:            errors.New(`no tags found in repository "localhost:5000/b"`),
+		Recommendation: `If you want to list available tags in "localhost:5000/b", use "oras repo tags"`,
+	}
+	if got, want := backupFailureReason(err), `no tags found in repository "localhost:5000/b"`; got != want {
+		t.Errorf("backupFailureReason() = %q, want %q", got, want)
+	}
+}
+
+func Test_backupFailureRecommendation(t *testing.T) {
+	authErr := &errcode.ErrorResponse{StatusCode: http.StatusUnauthorized}
+	got := backupFailureRecommendation("registry.example.com/app", fmt.Errorf("failed to resolve: %w", authErr))
+	if want := `Log in with "oras login registry.example.com"`; got != want {
+		t.Errorf("backupFailureRecommendation() = %q, want %q", got, want)
+	}
+	if rec := backupFailureRecommendation("registry.example.com/app", errors.New("not found")); rec != "" {
+		t.Errorf("backupFailureRecommendation() = %q, want empty", rec)
+	}
+	if rec := backupFailureRecommendation("registry.example.com/app", &errcode.ErrorResponse{StatusCode: http.StatusForbidden}); rec != "" {
+		t.Errorf("backupFailureRecommendation() = %q, want empty for 403", rec)
+	}
+	if rec := backupFailureRecommendation("registry.example.com/app", errors.New("unauthorized")); rec != "" {
+		t.Errorf("backupFailureRecommendation() = %q, want empty for an untyped unauthorized message", rec)
+	}
+
+	err := reportPartialBackup(t.TempDir(), &backupOptions{dryRun: true}, logrus.New(),
+		&displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}},
+		[]metadata.BackupRepositoryResult{{Repository: "registry.example.com/app", Failed: true}},
+		"registry.example.com/app", authErr)
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "oras login registry.example.com") {
+		t.Errorf("reportPartialBackup() error = %v, want a login recommendation", err)
+	}
+}
+
+func Test_doBackup_dryRunPartialFailureIsNotReported(t *testing.T) {
+	empty, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &backupOptions{
+		output:       filepath.Join(t.TempDir(), "backup"),
+		outputFormat: outputFormatDir,
+		dryRun:       true,
+		sources: []backupSource{
+			{repository: "localhost:5000/a", tags: []string{"v1"}},
+			{repository: "localhost:5000/b"},
+		},
+	}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(context.Background(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo == "localhost:5000/a" {
+			return newBackupTestSource(t), nil
+		}
+		return empty, nil
+	}, nil, "", time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doBackup() error = nil, want the second repository to fail")
+	}
+	if slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want no OnBackupPartial for a dry run", recorder.Snapshot())
+	}
+}
+
+type failNthTagsFoundHandler struct {
+	displaytest.RecordingBackupMetadataHandler
+	n       int
+	failAt  int
+	failErr error
+}
+
+func (h *failNthTagsFoundHandler) OnTagsFound(tags []string) error {
+	h.n++
+	if err := h.RecordingBackupMetadataHandler.OnTagsFound(tags); err != nil {
+		return err
+	}
+	if h.n == h.failAt {
+		return h.failErr
+	}
+	return nil
+}
+
+func Test_doBackup_tagsFoundErrorKeepsEarlierRepository(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantErr := errors.New("tags found failed")
+	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&failNthTagsFoundHandler{
+			RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder},
+			failAt:                         2,
+			failErr:                        wantErr,
+		})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
+		t.Errorf("partial backup lost localhost:5000/a:v1: %v", err)
+	}
+	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
+	}
+}
+
+func Test_doBackup_partialTarKeepsSucceededRepositories(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(t.TempDir(), "partial.tar")
+	opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b"},
+	}}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo == "localhost:5000/a" {
+			return newBackupTestSource(t), nil
+		}
+		return empty, nil
+	}, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doBackup() error = nil, want the second repository to fail")
+	}
+	if _, err := os.Stat(output); err != nil {
+		t.Fatalf("partial tar was not written: %v", err)
+	}
+	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
+	}
+	if !slices.Contains(recorder.Snapshot(), "OnTarExported") {
+		t.Errorf("handler calls = %v, want OnTarExported", recorder.Snapshot())
+	}
+}
+
+func Test_doBackup_failedRepositoryDropsReferrerLists(t *testing.T) {
+	ctx := context.Background()
+	dstRoot := t.TempDir()
+	dst, err := oci.New(dstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoB := memory.New()
+	first, err := oras.PackManifest(ctx, repoB, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := oras.PackManifest(ctx, repoB, oras.PackManifestVersion1_1, "application/example.v2", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repoB.Tag(ctx, first, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repoB.Tag(ctx, second, "v2"); err != nil {
+		t.Fatal(err)
+	}
+	packTestManifest(t, repoB, "application/vnd.example.sig", &first)
+	listTag, err := referrersTag(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &backupOptions{
+		output:           dstRoot,
+		outputFormat:     outputFormatDir,
+		includeReferrers: true,
+		sources: []backupSource{
+			{repository: "localhost:5000/a", tags: []string{"v1"}},
+			{repository: "localhost:5000/b", tags: []string{"v1", "v2"}},
+		},
+	}
+	recorder := &displaytest.CallRecorder{}
+	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if repo == "localhost:5000/a" {
+			return newBackupTestSource(t), nil
+		}
+		return failDigestSource{ReadOnlyGraphTarget: repoB, digest: second.Digest}, nil
+	}, dst, dstRoot, time.Now(),
+		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doBackup() error = nil, want the second tag of localhost:5000/b to fail")
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
+		t.Errorf("partial backup lost localhost:5000/a:v1: %v", err)
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/b:v1"); err == nil {
+		t.Error("failed repository left localhost:5000/b:v1 in the backup")
+	}
+	if _, err := dst.Resolve(ctx, "localhost:5000/b:"+listTag); err == nil {
+		t.Error("failed repository left a referrer list in the backup")
+	}
 }

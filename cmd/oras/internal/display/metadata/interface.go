@@ -109,16 +109,29 @@ type CopyHandler interface {
 	OnCopied(target *option.BinaryTarget, desc ocispec.Descriptor) error
 }
 
+// BackupRepositoryResult is the outcome of backing up one repository.
+type BackupRepositoryResult struct {
+	Repository string
+	TagCount   int
+	Failed     bool
+	Skipped    bool
+	Reason     string
+}
+
 // BackupHandler handles metadata output for backup events.
 type BackupHandler interface {
 	Renderer
 
+	OnBackupStarted(repoCount int) error
+	OnRepositoryStarted(index, total int, repository string) error
 	OnTagsFound(tags []string) error
-	OnArtifactPulled(tag string, referrerCount int) error
+	OnArtifactPulled(tag string, referrerCount, artifactCount int, size int64) error
+	OnRepositoryCompleted(repository string, tagCount, artifactCount int, size int64) error
 	OnTarExporting(path string) error
 	OnTarExported(path string, size int64) error
 	OnBackupSizeEstimated(size int64) error
-	OnBackupCompleted(tagsCount int, path string, duration time.Duration) error
+	OnBackupCompleted(tagsCount int, size int64, path string, duration time.Duration) error
+	OnBackupPartial(results []BackupRepositoryResult) error
 }
 
 // RestoreHandler handles metadata output for restore events.
