@@ -80,8 +80,9 @@ type backupOptions struct {
 	dryRun           bool
 
 	// derived options
-	outputFormat outputFormat
-	sources      []backupSource
+	outputFormat  outputFormat
+	sources       []backupSource
+	outputExisted bool // the tar output already existed before this run
 }
 
 // backupSource is a repository to back up and the tags to back up from it.
@@ -107,7 +108,7 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 
 --dry-run resolves the tags and runs the checks of a backup, then reports the tags, their referrer counts and the estimated size of the backup without writing the output. Only manifests are fetched: the size is computed from the descriptors they list, counting blobs shared between tags once.
 
-When several repositories are backed up, the first repository failure stops the run. Tags of the failed repository are removed from the output. Repositories that already succeeded are kept, a tar output is still written, and the command reports which repositories succeeded, failed, or were not attempted. A dry run writes nothing and does not report a partial backup.`,
+When a repository fails, the run stops and that repository is restored to the tags it had before this backup. Repositories that already succeeded are kept. A new tar output is still written with those repositories, and an existing tar output is left unchanged. When several repositories were requested, the command reports which ones succeeded, failed, or were not attempted. A dry run writes nothing and does not report a partial backup.`,
 		Example: `  # Back up a single artifact to a directory
   oras backup --output hello localhost:5000/hello:v1
 
@@ -215,7 +216,8 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	case outputFormatTar:
 		// test if the output file can be created and fail early if there is an issue
 		_, statErr := os.Stat(opts.output)
-		outputExisted := statErr == nil
+		opts.outputExisted = statErr == nil
+		outputExisted := opts.outputExisted
 		fp, err := os.OpenFile(opts.output, os.O_CREATE|os.O_WRONLY, 0666)
 		if err != nil {
 			if fi, statErr := os.Stat(opts.output); statErr == nil && fi.IsDir() {
@@ -283,7 +285,8 @@ func doBackup(
 	// repositories that already succeeded. Blobs shared between repositories
 	// are stored once in the same layout. Backup stays fail-fast, matching
 	// restore's current fail-fast-only rules setting: the first repository
-	// failure stops the run, keeps the partial output, and reports what
+	// failure stops the run, restores that repository to its previous tags,
+	// keeps the repositories that already succeeded, and reports what
 	// succeeded.
 	if err := metadataHandler.OnBackupStarted(len(opts.sources)); err != nil {
 		return err
@@ -309,10 +312,10 @@ func doBackup(
 		fetcher = nil
 	}
 
-	stop := func(index int, before []string, err error, drop bool) error {
-		if drop && !opts.dryRun {
-			if dropErr := dropNewRepositoryTags(ctx, dstOCI, opts.sources[index].repository, before); dropErr != nil {
-				return fmt.Errorf("%w; failed to remove the incomplete backup of %q: %w", err, opts.sources[index].repository, dropErr)
+	stop := func(index int, before map[string]ocispec.Descriptor, err error, rollback bool) error {
+		if rollback && !opts.dryRun {
+			if restoreErr := restoreBackupSnapshot(ctx, dstOCI, before); restoreErr != nil {
+				return fmt.Errorf("%w; failed to restore the incomplete backup of %q: %w", err, opts.sources[index].repository, restoreErr)
 			}
 		}
 		results[index].Skipped = false
@@ -320,7 +323,7 @@ func doBackup(
 		results[index].Reason = backupFailureReason(err)
 		return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, opts.sources[index].repository, err)
 	}
-	fail := func(index int, before []string, err error) error {
+	fail := func(index int, before map[string]ocispec.Descriptor, err error) error {
 		return stop(index, before, err, true)
 	}
 
@@ -328,7 +331,7 @@ func doBackup(
 		if err := metadataHandler.OnRepositoryStarted(i+1, len(opts.sources), source.repository); err != nil {
 			return stop(i, nil, err, false)
 		}
-		before, err := listBackupTags(ctx, dstOCI)
+		before, err := snapshotBackupTags(ctx, dstOCI)
 		if err != nil {
 			return stop(i, nil, err, false)
 		}
@@ -552,11 +555,17 @@ func reportPartialBackup(
 		}
 	}
 	if succeeded > 0 && !opts.dryRun {
-		if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
-			return fmt.Errorf("%w; failed to keep the partial backup: %w", err, finalizeErr)
-		}
-		if reportErr := metadataHandler.OnBackupPartial(results); reportErr != nil {
-			logger.Debugf("failed to report the partial backup: %v", reportErr)
+		if opts.outputFormat == outputFormatTar && opts.outputExisted {
+			// Keep the previous archive. The partial layout lives in a temporary
+			// directory that is removed when the command returns.
+			logger.Debugf("keeping the existing tar archive %s after a partial backup", opts.output)
+		} else {
+			if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
+				return fmt.Errorf("%w; failed to keep the partial backup: %w", err, finalizeErr)
+			}
+			if reportErr := metadataHandler.OnBackupPartial(results); reportErr != nil {
+				logger.Debugf("failed to report the partial backup: %v", reportErr)
+			}
 		}
 	}
 	if rec := backupFailureRecommendation(failedRepo, err); rec != "" {
@@ -595,32 +604,50 @@ func listBackupTags(ctx context.Context, dst oras.GraphTarget) ([]string, error)
 	return tags, nil
 }
 
-// dropNewRepositoryTags removes tags of repository that were added after before
-// was listed, including referrer-list tags written for that repository.
-func dropNewRepositoryTags(ctx context.Context, dst oras.GraphTarget, repository string, before []string) error {
+// snapshotBackupTags records the tags currently stored in dst and the
+// descriptors they resolve to.
+func snapshotBackupTags(ctx context.Context, dst oras.GraphTarget) (map[string]ocispec.Descriptor, error) {
+	tags, err := listBackupTags(ctx, dst)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := make(map[string]ocispec.Descriptor, len(tags))
 	if dst == nil {
-		return nil
+		return snapshot, nil
 	}
-	untagger, ok := dst.(interface {
-		Untag(ctx context.Context, reference string) error
-	})
-	if !ok {
-		return nil
+	for _, tag := range tags {
+		desc, err := dst.Resolve(ctx, tag)
+		if err != nil {
+			return nil, err
+		}
+		snapshot[tag] = desc
 	}
-	kept := make(map[string]struct{}, len(before))
-	for _, tag := range before {
-		kept[tag] = struct{}{}
+	return snapshot, nil
+}
+
+// restoreBackupSnapshot restores dst to the tags recorded in snapshot.
+// Tags added after the snapshot are removed, and tags that were updated are
+// pointed back at their previous descriptors. Blobs are left in the layout.
+func restoreBackupSnapshot(ctx context.Context, dst oras.GraphTarget, snapshot map[string]ocispec.Descriptor) error {
+	if dst == nil || snapshot == nil {
+		return nil
 	}
 	current, err := listBackupTags(ctx, dst)
 	if err != nil {
 		return err
 	}
-	prefix := repository + ":"
-	for _, tag := range current {
-		if _, ok := kept[tag]; ok || !strings.HasPrefix(tag, prefix) {
-			continue
+	if untagger, ok := dst.(content.Untagger); ok {
+		for _, tag := range current {
+			if _, kept := snapshot[tag]; kept {
+				continue
+			}
+			if err := untagger.Untag(ctx, tag); err != nil && !errors.Is(err, errdef.ErrNotFound) {
+				return err
+			}
 		}
-		if err := untagger.Untag(ctx, tag); err != nil && !errors.Is(err, errdef.ErrNotFound) {
+	}
+	for tag, desc := range snapshot {
+		if err := dst.Tag(ctx, desc, tag); err != nil {
 			return err
 		}
 	}

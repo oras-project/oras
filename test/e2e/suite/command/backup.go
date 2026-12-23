@@ -752,6 +752,28 @@ var _ = Describe("ORAS users:", func() {
 			compareBackupRef(srcRef, outDir, RegistryRef(ZOTHost, repoA, foobar.Tag))
 		})
 
+		It("should keep an existing tar archive when a later repository fails", func() {
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA := backupTestRepo("partial-tar-a")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+
+			outTar := filepath.Join(GinkgoT().TempDir(), "backup-partial.tar")
+			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			before, err := os.ReadFile(outTar)
+			Expect(err).ToNot(HaveOccurred())
+
+			missing := RegistryRef(ZOTHost, backupTestRepo("partial-tar-missing"), InvalidTag)
+			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag), missing).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", InvalidTag).
+				Exec()
+
+			after, err := os.ReadFile(outTar)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(after).To(Equal(before))
+			compareBackupRef(srcRef, outTar, RegistryRef(ZOTHost, repoA, foobar.Tag))
+		})
+
 		It("should back up several repositories with their own referrers", func() {
 			repoA := backupTestRepo("multi-ref-a")
 			repoB := backupTestRepo("multi-ref-b")
