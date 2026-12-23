@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -36,6 +38,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"golang.org/x/sync/errgroup"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
 	"oras.land/oras/cmd/oras/internal/display"
@@ -379,7 +382,8 @@ func doBackup(
 
 // dryRunBackup reports the tags that a backup would pull with their referrer
 // counts, and the estimated size of the backup, without writing anything. Only
-// manifests are fetched, and blobs shared between tags are counted once.
+// manifests are fetched, and blobs shared between tags are counted once. Up to
+// --concurrency tags are inspected at a time, and they are reported in order.
 func dryRunBackup(
 	ctx context.Context,
 	opts *backupOptions,
@@ -389,59 +393,103 @@ func dryRunBackup(
 	startTime time.Time,
 	metadataHandler metadata.BackupHandler,
 ) error {
-	var size int64
-	counted := make(map[digest.Digest]bool)
-	for i, tag := range tags {
-		nodes := []ocispec.Descriptor{roots[i]}
-		var referrerCount int
-		if opts.includeReferrers {
-			// Count the referrers as a backup does when it records the lists.
-			seen := &referrerSeen{}
-			var err error
-			referrerCount, err = walkReferrerSubjects(ctx, srcRepos[i], roots[i], func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-				refs, err := seen.find(ctx, srcRepos[i], desc)
-				if err != nil {
-					return nil, err
-				}
-				refs, err = recordedReferrers(ctx, srcRepos[i], desc, refs)
-				if err != nil {
-					return nil, err
-				}
-				nodes = append(nodes, refs...)
-				return refs, nil
-			})
-			if err != nil {
-				return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, repositories[i], err)
-			}
-		}
-		n, err := graphSize(ctx, srcRepos[i], nodes, counted)
-		if err != nil {
-			return fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, repositories[i], err)
-		}
-		size += n
-		if err := metadataHandler.OnArtifactPulled(found[i], referrerCount); err != nil {
-			return err
-		}
+	limit := opts.Concurrency.Concurrency
+	if limit <= 0 {
+		limit = 8 // the default of --concurrency
 	}
-	if err := metadataHandler.OnBackupSizeEstimated(size); err != nil {
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(limit)
+
+	var size atomic.Int64
+	counted := &digestSet{}
+	// Tags finish in any order. Each one is reported once every tag before it
+	// has been reported, so the output keeps the order of the tags.
+	var mu sync.Mutex
+	done := make([]bool, len(tags))
+	referrerCounts := make([]int, len(tags))
+	next := 0
+	for i, tag := range tags {
+		g.Go(func() error {
+			nodes := []ocispec.Descriptor{roots[i]}
+			var referrerCount int
+			if opts.includeReferrers {
+				// Count the referrers as a backup does when it records the lists.
+				seen := &referrerSeen{}
+				var err error
+				referrerCount, err = walkReferrerSubjects(ctx, srcRepos[i], roots[i], func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+					refs, err := seen.find(ctx, srcRepos[i], desc)
+					if err != nil {
+						return nil, err
+					}
+					refs, err = recordedReferrers(ctx, srcRepos[i], desc, refs)
+					if err != nil {
+						return nil, err
+					}
+					nodes = append(nodes, refs...)
+					return refs, nil
+				})
+				if err != nil {
+					return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, repositories[i], err)
+				}
+			}
+			n, err := graphSize(ctx, srcRepos[i], nodes, counted)
+			if err != nil {
+				return fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, repositories[i], err)
+			}
+			size.Add(n)
+
+			mu.Lock()
+			defer mu.Unlock()
+			done[i], referrerCounts[i] = true, referrerCount
+			for ; next < len(tags) && done[next]; next++ {
+				if err := metadataHandler.OnArtifactPulled(found[next], referrerCounts[next]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	if err := metadataHandler.OnBackupSizeEstimated(size.Load()); err != nil {
 		return err
 	}
 	return metadataHandler.OnBackupCompleted(len(tags), opts.output, time.Since(startTime))
+}
+
+// digestSet is a set of digests that is safe for concurrent use.
+type digestSet struct {
+	mu      sync.Mutex
+	digests map[digest.Digest]bool
+}
+
+// add adds dgst to the set and reports whether it was not in the set yet.
+func (s *digestSet) add(dgst digest.Digest) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.digests[dgst] {
+		return false
+	}
+	if s.digests == nil {
+		s.digests = make(map[digest.Digest]bool)
+	}
+	s.digests[dgst] = true
+	return true
 }
 
 // graphSize returns the total size of nodes and their successors that are not
 // in counted, and adds them to counted. Only manifests and indexes are fetched
 // to find successors. Foreign layers are left out, as a backup does not copy
 // them.
-func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, counted map[digest.Digest]bool) (int64, error) {
+func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, counted *digestSet) (int64, error) {
 	var size int64
 	for len(nodes) > 0 {
 		node := nodes[len(nodes)-1]
 		nodes = nodes[:len(nodes)-1]
-		if counted[node.Digest] {
+		if !counted.add(node.Digest) {
 			continue
 		}
-		counted[node.Digest] = true
 		size += node.Size
 		successors, err := content.Successors(ctx, fetcher, node)
 		if err != nil {
