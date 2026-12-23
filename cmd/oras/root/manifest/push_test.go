@@ -337,3 +337,36 @@ func Test_pushManifestCmd_mediaTypeMismatch(t *testing.T) {
 		t.Fatalf("pushed media type = %q, want %q", desc.MediaType, ocispec.MediaTypeImageIndex)
 	}
 }
+
+func Test_pushManifestCmd_invalidMediaType(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest string
+		flags    []string
+	}{
+		{
+			name:     "media type from --media-type",
+			manifest: `{"schemaVersion":2}`,
+			flags:    []string{"--media-type", "foo"},
+		},
+		{
+			name:     "media type from the manifest",
+			manifest: `{"schemaVersion":2,"mediaType":"foo"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			manifestPath := filepath.Join(dir, "manifest.json")
+			if err := os.WriteFile(manifestPath, []byte(tt.manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := pushCmd()
+			cmd.SetArgs(append([]string{"--oci-layout", filepath.Join(dir, "layout") + ":v1", manifestPath}, tt.flags...))
+
+			if err := cmd.Execute(); !errors.Is(err, errdef.ErrInvalidMediaType) {
+				t.Fatalf("got %v, want %v", err, errdef.ErrInvalidMediaType)
+			}
+		})
+	}
+}
