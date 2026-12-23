@@ -474,6 +474,7 @@ func TestPacker_decodeJSON_trailingData(t *testing.T) {
 	}{
 		{"trailing newline", "{\"$manifest\":{\"a\":\"b\"}}\n", false},
 		{"trailing whitespace", "{\"$manifest\":{\"a\":\"b\"}} \t\r\n\r\n\t ", false},
+		{"leading byte order mark", "\ufeff{\"$manifest\":{\"a\":\"b\"}}", false},
 		{"trailing garbage", `{"$manifest":{"a":"b"}} garbage {`, true},
 		{"concatenated objects", `{"$manifest":{"a":"b"}}{"$manifest":{"c":"d"}}`, true},
 		{"concatenated objects with newline", "{\"$manifest\":{\"a\":\"b\"}}\n{\"$manifest\":{\"c\":\"d\"}}\n", true},

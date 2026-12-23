@@ -270,6 +270,7 @@ func decodeJSON(filename string, v any) (err error) {
 	if err != nil {
 		return err
 	}
+	data = jsonutil.TrimBOM(data)
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(v); err != nil {
 		return err

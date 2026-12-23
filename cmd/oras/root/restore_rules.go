@@ -76,6 +76,7 @@ func loadRestoreRules(path string) (*restoreRules, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read rules file %q: %w", path, err)
 	}
+	data = jsonutil.TrimBOM(data)
 	var rules restoreRules
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
