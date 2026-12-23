@@ -270,7 +270,7 @@ func doRestore(
 	if len(tags) == 0 {
 		return &oerrors.Error{
 			Err:            fmt.Errorf("no tags found in OCI layout %q", opts.input),
-			Recommendation: fmt.Sprintf(`If you want to list available tags in %q, use "oras repo tags --oci-layout"`, opts.input),
+			Recommendation: fmt.Sprintf(`Use "oras repo ls --oci-layout-path %[1]s" to list the repositories in %[1]q, and "oras repo tags --oci-layout-path %[1]s <registry>/<repository>" to list the tags of a repository`, opts.input),
 		}
 	}
 	// select the artifacts to restore before mapping them, so that only the
@@ -525,7 +525,7 @@ func restoreTargets(target string, srcRefs []string, preserveSourceRegistry bool
 	if len(collisions) > 0 {
 		return nil, &oerrors.Error{
 			Err:            fmt.Errorf("%w: %s", errRepositoryCollision, strings.Join(collisions, "; ")),
-			Recommendation: "Use --preserve-source-registry to keep the source registry in the target repository path",
+			Recommendation: "Use --preserve-source-registry to keep the source registry in the target repository path, or --rules to map each source repository to its own target",
 		}
 	}
 	return dstRepos, nil

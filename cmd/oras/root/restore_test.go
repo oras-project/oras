@@ -433,8 +433,13 @@ func Test_doRestore_emptyLayoutDirectory(t *testing.T) {
 		if !errors.As(err, &oerr) || !strings.Contains(oerr.Error(), "no tags found") {
 			t.Fatalf("dryRun=%v: doRestore() error = %v, want a no tags found error", dryRun, err)
 		}
-		if !strings.Contains(oerr.Recommendation, "oras repo tags --oci-layout") {
-			t.Errorf("dryRun=%v: recommendation %q does not suggest listing tags", dryRun, oerr.Recommendation)
+		for _, want := range []string{
+			"oras repo ls --oci-layout-path " + input,
+			"oras repo tags --oci-layout-path " + input + " <registry>/<repository>",
+		} {
+			if !strings.Contains(oerr.Recommendation, want) {
+				t.Errorf("dryRun=%v: recommendation %q does not suggest %q", dryRun, oerr.Recommendation, want)
+			}
 		}
 		if len(stores) != 0 {
 			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
@@ -451,8 +456,13 @@ func Test_doRestore_collision(t *testing.T) {
 		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 		newTarget, stores := newRestoreTestTargets()
 
-		if err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err == nil {
-			t.Errorf("dryRun=%v: expected an error for two repositories restoring to the same target", dryRun)
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !errors.Is(err, errRepositoryCollision) {
+			t.Fatalf("dryRun=%v: doRestore() error = %v, want a collision", dryRun, err)
+		}
+		if !strings.Contains(oerr.Recommendation, "--preserve-source-registry") || !strings.Contains(oerr.Recommendation, "--rules") {
+			t.Errorf("dryRun=%v: recommendation %q does not suggest --preserve-source-registry and --rules", dryRun, oerr.Recommendation)
 		}
 		if len(stores) != 0 {
 			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
@@ -1027,8 +1037,10 @@ func Test_doRestore_include(t *testing.T) {
 		if !errors.As(err, &oerr) || !errors.Is(err, errRepositoryCollision) {
 			t.Fatalf("doRestore() error = %v, want a collision", err)
 		}
-		if !strings.Contains(oerr.Recommendation, "--include") {
-			t.Errorf("recommendation %q does not suggest --include", oerr.Recommendation)
+		for _, want := range []string{"--preserve-source-registry", "--rules", "--include"} {
+			if !strings.Contains(oerr.Recommendation, want) {
+				t.Errorf("recommendation %q does not suggest %s", oerr.Recommendation, want)
+			}
 		}
 		if len(stores) != 0 {
 			t.Errorf("restored to %v, want nothing pushed", stores)
