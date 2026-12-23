@@ -379,6 +379,10 @@ func probeInsecureThroughProxy(dial onet.DialFunc, proxy proxyFunc, registry str
 			return nil
 		},
 	}
+	if client, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport.ProxyConnectHeader = client.ProxyConnectHeader
+		transport.GetProxyConnectHeader = client.GetProxyConnectHeader
+	}
 	// RoundTrip does not follow redirects, so an answer belongs to its scheme.
 	ping := func(scheme, address string) (isRegistry bool, err error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/v2/", nil)

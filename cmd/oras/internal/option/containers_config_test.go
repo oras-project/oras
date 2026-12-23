@@ -1328,6 +1328,62 @@ func TestRemote_probeInsecurePlainHTTP_socksProxy(t *testing.T) {
 	}
 }
 
+func TestRemote_probeInsecurePlainHTTP_proxyConnectHeader(t *testing.T) {
+	registry := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	tlsServer := httptest.NewTLSServer(registry)
+	defer tlsServer.Close()
+	httpServer := httptest.NewServer(registry)
+	defer httpServer.Close()
+	header := http.Header{"Proxy-Authorization": {"Bearer token"}}
+
+	tests := []struct {
+		name  string
+		setup func(*http.Transport)
+		want  bool
+	}{
+		// Without the header the proxy answers 407 and the direct HTTP answer decides.
+		{"no header", func(*http.Transport) {}, true},
+		{"ProxyConnectHeader", func(transport *http.Transport) {
+			transport.ProxyConnectHeader = header
+		}, false},
+		{"GetProxyConnectHeader", func(transport *http.Transport) {
+			transport.GetProxyConnectHeader = func(context.Context, *url.URL, string) (http.Header, error) {
+				return header, nil
+			}
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tunnel := &probeProxy{tunnels: map[string]string{"registry.test:5000": tlsServer.Listener.Addr().String()}}
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proxy-Authorization") != "Bearer token" {
+					w.WriteHeader(http.StatusProxyAuthRequired)
+					return
+				}
+				tunnel.ServeHTTP(w, r)
+			}))
+			defer proxy.Close()
+			proxyURL, err := url.Parse(proxy.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = http.ProxyURL(proxyURL)
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address != proxyURL.Host {
+						address = httpServer.Listener.Addr().String()
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, address)
+				}
+				tt.setup(transport)
+			})
+			if got := (&Remote{}).probeInsecurePlainHTTP("registry.test:5000"); got != tt.want {
+				t.Errorf("probeInsecurePlainHTTP() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestInsecureProbeAddress(t *testing.T) {
 	tests := []struct {
 		registry string
