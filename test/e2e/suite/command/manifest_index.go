@@ -228,6 +228,14 @@ var _ = Describe("1.1 registry users:", func() {
 				MatchErrKeyWords("Error", "could not find", "does-not-exist").Exec()
 		})
 
+		It("should fail if the target digest does not match the created index", func() {
+			testRepo := indexTestRepo("create", "mismatched-digest")
+			CopyZOTRepo(ImageRepo, testRepo)
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, string(multi_arch.LinuxAMD64.Digest)),
+				string(multi_arch.LinuxAMD64.Digest)).ExpectFailure().
+				MatchErrKeyWords("Error", string(multi_arch.LinuxAMD64.Digest), "does not match the digest").Exec()
+		})
+
 		It("should fail if given annotation input of wrong format", func() {
 			testRepo := indexTestRepo("create", "bad-annotations")
 			CopyZOTRepo(ImageRepo, testRepo)
