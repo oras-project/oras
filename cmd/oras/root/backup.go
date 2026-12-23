@@ -94,6 +94,8 @@ func backupCmd() *cobra.Command {
 		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
+Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d. A host marked insecure = true in registries.conf tries unverified HTTPS first and falls back to plain HTTP.
+
 --include-referrers backs up referrers of every repository. Each repository's referrers are recorded with the OCI referrers tag schema, so a referrer is restored only into the repository it came from.
 
 With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.`,
@@ -121,17 +123,12 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
   # Back up several repositories from one registry into one tar archive, storing shared blobs once
   oras backup --output bases.tar localhost:5000/alpine:3.18.0,3.19.0 localhost:5000/busybox
 
-  # Use Referrers API for discovering referrers
-  oras backup --output hello --include-referrers --distribution-spec v1.1-referrers-api localhost:5000/hello:v1
+  # Back up repositories from more than one registry
+  oras backup --output multi.tar registry.example.com/app:v1 registry.example.org/lib:v2
 
-  # Use Referrers Tag Schema for discovering referrers
-  oras backup --output hello --include-referrers --distribution-spec v1.1-referrers-tag localhost:5000/hello:v1
-
-  # Back up from an insecure registry
-  oras backup --output hello --insecure localhost:5000/hello:v1
-
-  # Back up from a registry using plain HTTP (no TLS)
-  oras backup --output hello --plain-http localhost:5000/hello:v1
+  # Log in before backing up from a private registry
+  oras login registry.example.com
+  oras backup --output hello registry.example.com/hello:v1
 
   # Set custom concurrency level
   oras backup --output hello --concurrency 6 localhost:5000/hello:v1`,
@@ -168,7 +165,7 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 	// optional flags
 	cmd.Flags().BoolVarP(&opts.includeReferrers, "include-referrers", "", false, "back up the artifact with its referrers (e.g., attestations, SBOMs)")
 	opts.FlagDescription = "back up only the manifests matching the platforms"
-	opts.EnableDistributionSpecFlag()
+	opts.UseContainersRegistryConfig()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Remote)
@@ -418,7 +415,6 @@ func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.Fi
 
 // parseBackupSources parses the references to back up. References to the same
 // repository are merged into one tag list, where no tags means every tag.
-// References to different registries are rejected.
 func parseBackupSources(artifactRefs []string) ([]backupSource, error) {
 	var sources []backupSource
 	index := make(map[string]int) // repository -> index in sources
@@ -426,15 +422,6 @@ func parseBackupSources(artifactRefs []string) ([]backupSource, error) {
 		repo, tags, err := parseArtifactReferences(artifactRef)
 		if err != nil {
 			return nil, err
-		}
-		if len(sources) > 0 {
-			first, _, _ := strings.Cut(sources[0].repository, "/")
-			if host, _, _ := strings.Cut(repo, "/"); host != first {
-				return nil, &oerrors.Error{
-					Err:            fmt.Errorf("backing up from more than one registry is not supported yet: %q and %q", first, host),
-					Recommendation: "Back up the repositories of each registry into a separate output",
-				}
-			}
 		}
 		i, ok := index[repo]
 		if !ok {

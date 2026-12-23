@@ -102,7 +102,9 @@ The optional "tags" restores only the listed tags, "tag-mappings" renames tags i
 overrides the setting of the same name. The optional "settings" apply to every mapping; "fail-fast" only supports
 true, the default.
 
-Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.`,
+Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.
+
+Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d. A host marked insecure = true in registries.conf tries unverified HTTPS first and falls back to plain HTTP.`,
 		Example: `  # Restore all tagged artifacts from a tar archive
   oras restore --input hello.tar localhost:5000
 
@@ -127,17 +129,9 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
   # Exclude referrers when restoring artifacts
   oras restore --input hello --exclude-referrers localhost:5000
 
-  # Use Referrers API for discovering referrers
-  oras restore --input hello --distribution-spec v1.1-referrers-api localhost:5000
-
-  # Use Referrers Tag Schema for discovering referrers
-  oras restore --input hello --distribution-spec v1.1-referrers-tag localhost:5000
-
-  # Restore to an insecure registry
-  oras restore --input hello --insecure localhost:5000
-
-  # Restore to a plain HTTP registry (no TLS)
-  oras restore --input hello --plain-http localhost:5000
+  # Log in before restoring to a private registry
+  oras login registry.example.com
+  oras restore --input hello registry.example.com
 
   # Set custom concurrency level
   oras restore --input hello --concurrency 6 localhost:5000`,
@@ -204,7 +198,7 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
 	cmd.Flags().StringVar(&opts.rulesPath, "rules", "", "restore the repositories mapped in a JSON rules `file` to their targets, instead of to a target argument")
 	cmd.Flags().StringArrayVar(&opts.includes, "include", nil, "restore only the artifacts whose source reference matches the `pattern` [<registry>/]<repository>[:<tag>], where '*' matches any characters; repeatable")
 	opts.Concurrency.Concurrency = 5
-	opts.EnableDistributionSpecFlag()
+	opts.UseContainersRegistryConfig()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Remote)

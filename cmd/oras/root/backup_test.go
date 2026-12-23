@@ -1048,7 +1048,7 @@ func Test_backupCmd_failedBackupToTar(t *testing.T) {
 		cmd := backupCmd()
 		cmd.SetOut(io.Discard)
 		cmd.SetErr(io.Discard)
-		cmd.SetArgs([]string{"--output", output, "--plain-http", host + "/repo:v1"})
+		cmd.SetArgs([]string{"--output", output, strings.Replace(host, "127.0.0.1", "localhost", 1) + "/repo:v1"})
 		if err := cmd.Execute(); err == nil {
 			t.Fatal("expected the backup to fail, got no error")
 		}
@@ -1711,9 +1711,9 @@ func Test_parseBackupSources(t *testing.T) {
 			want: []backupSource{{repository: "localhost:5000/a"}},
 		},
 		{
-			name:    "different registries",
-			refs:    []string{"localhost:5000/a", "localhost:5001/b"},
-			wantErr: true,
+			name: "different registries",
+			refs: []string{"localhost:5000/a", "localhost:5001/b"},
+			want: []backupSource{{repository: "localhost:5000/a"}, {repository: "localhost:5001/b"}},
 		},
 		{
 			name:    "invalid reference",
@@ -1844,8 +1844,27 @@ func Test_backupCmd_differentRegistries(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--output", t.TempDir(), "localhost:5000/a:v1", "localhost:5001/b:v1"})
 	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "more than one registry") {
-		t.Fatalf("Execute() error = %v, want more than one registry", err)
+	if err != nil && strings.Contains(err.Error(), "more than one registry") {
+		t.Fatalf("Execute() error = %v, want repositories from more than one registry accepted", err)
+	}
+}
+
+func Test_backupCmd_removedRegistryFlags(t *testing.T) {
+	for _, flag := range []string{"--username", "-u", "--password", "-p", "--plain-http", "--insecure", "--ca-file", "--distribution-spec", "--header", "-H"} {
+		t.Run(flag, func(t *testing.T) {
+			cmd := backupCmd()
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			args := []string{"--output", t.TempDir(), "localhost:5000/a:v1", flag}
+			if flag != "--plain-http" && flag != "--insecure" {
+				args = append(args, "value")
+			}
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "oras login") || !strings.Contains(err.Error(), "registries.conf") {
+				t.Fatalf("Execute() error = %v, want a removed-flag error naming oras login and registries.conf", err)
+			}
+		})
 	}
 }
 
@@ -1893,7 +1912,7 @@ func Test_backupCmd_referrersOfSeveralTagsOfOneRepository(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	output := filepath.Join(t.TempDir(), "backup")
 	// several tags of one repository are one repository; port 1 refuses the connection
-	cmd.SetArgs([]string{"--output", output, "--include-referrers", "--plain-http", "127.0.0.1:1/a:v1", "127.0.0.1:1/a:v2"})
+	cmd.SetArgs([]string{"--output", output, "--include-referrers", "localhost:1/a:v1", "localhost:1/a:v2"})
 	err := cmd.Execute()
 	if err == nil || strings.Contains(err.Error(), "not yet supported") {
 		t.Fatalf("Execute() error = %v, want the tags of one repository accepted", err)

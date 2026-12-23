@@ -75,8 +75,9 @@ func orasCommand(plainHTTP bool, args ...string) *ExecOption {
 		// cp/copy command uses --from-plain-http and --to-plain-http instead of --plain-http
 		if args[0] == "cp" || args[0] == "copy" {
 			args = append(args, "--from-plain-http", "--to-plain-http")
-		} else if args[0] != "version" {
+		} else if args[0] != "version" && args[0] != "backup" && args[0] != "restore" {
 			// version command doesn't need --plain-http
+			// backup and restore read plain HTTP from localhost or registries.conf
 			args = append(args, "--plain-http")
 		}
 	}
@@ -223,6 +224,9 @@ func (opts *ExecOption) Exec() *gexec.Session {
 	}
 	cmd = exec.Command(opts.binary, opts.args...)
 	cmd.Stdin = opts.stdin
+	if len(opts.args) > 0 && (opts.args[0] == "backup" || opts.args[0] == "restore") {
+		cmd.Env = BackupRestoreEnv()
+	}
 	if opts.workDir != "" {
 		// switch working directory
 		wd, err := os.Getwd()
@@ -238,6 +242,9 @@ func (opts *ExecOption) Exec() *gexec.Session {
 	} else {
 		exitCode := session.Wait(opts.timeout).ExitCode()
 		Expect(opts.exitCode == 0).To(Equal(exitCode == 0))
+		if exitCode == 0 {
+			rememberE2ELogin(opts.args)
+		}
 	}
 
 	// matching result
