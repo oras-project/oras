@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -44,7 +45,6 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
-	"oras.land/oras/internal/graph"
 	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/repository"
@@ -73,6 +73,7 @@ type backupOptions struct {
 	// flags
 	output           string
 	includeReferrers bool
+	dryRun           bool
 
 	// derived options
 	outputFormat outputFormat
@@ -98,7 +99,9 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 
 --include-referrers backs up referrers of every repository. Each repository's referrers are recorded with the OCI referrers tag schema, so a referrer is restored only into the repository it came from.
 
-With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.`,
+With --platform, a multi-platform image is backed up as the manifest for that platform, and an image built for another platform is left out. With more than one platform, it is backed up as an index of the matching manifests, the manifest itself when only one matches, or the original index when all match. Artifacts without a platform, such as Helm charts and SBOMs, are copied unchanged. Referrers of a multi-platform index (e.g. signatures) are not kept when the index is replaced, nor are attestations inside the index when a single manifest is kept, and --include-referrers warns when it leaves some out. Signatures made on each platform manifest (e.g. "cosign sign --recursive", or notation signing each manifest) are kept with --include-referrers.
+
+--dry-run resolves the tags and runs the checks of a backup, then reports the tags, their referrer counts and the estimated size of the backup without writing the output. Only manifests are fetched: the size is computed from the descriptors they list, counting blobs shared between tags once.`,
 		Example: `  # Back up a single artifact to a directory
   oras backup --output hello localhost:5000/hello:v1
 
@@ -119,6 +122,9 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 
   # Back up all tagged artifacts in a repository
   oras backup --output hello localhost:5000/hello
+
+  # Preview a backup without writing the output
+  oras backup --output hello.tar --dry-run localhost:5000/hello
 
   # Back up several repositories from one registry into one tar archive, storing shared blobs once
   oras backup --output bases.tar localhost:5000/alpine:3.18.0,3.19.0 localhost:5000/busybox
@@ -164,6 +170,7 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 	_ = cmd.MarkFlagRequired("output")
 	// optional flags
 	cmd.Flags().BoolVarP(&opts.includeReferrers, "include-referrers", "", false, "back up the artifact with its referrers (e.g., attestations, SBOMs)")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the backup process, fetching only manifests and without writing the output")
 	opts.FlagDescription = "back up only the manifests matching the platforms"
 	opts.UseContainersRegistryConfig()
 	// apply flags
@@ -178,6 +185,23 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	startTime := time.Now() // start timing the backup process
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 
+	// Prepare copy sources
+	newSource := func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return opts.NewRepository(repo, opts.Common, logger)
+	}
+	repos := make([]string, len(opts.sources))
+	for i, source := range opts.sources {
+		repos[i] = source.repository
+	}
+	if opts.dryRun {
+		// a dry run never creates or changes the output
+		if err := checkBackupOutput(opts.output, opts.outputFormat); err != nil {
+			return err
+		}
+		statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, nil, true)
+		return doBackup(ctx, opts, logger, newSource, nil, "", startTime, statusHandler, metadataHandler)
+	}
+
 	var dstRoot string
 	switch opts.outputFormat {
 	case outputFormatDir:
@@ -189,10 +213,7 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 		fp, err := os.OpenFile(opts.output, os.O_CREATE|os.O_WRONLY, 0666)
 		if err != nil {
 			if fi, statErr := os.Stat(opts.output); statErr == nil && fi.IsDir() {
-				return &oerrors.Error{
-					Err:            fmt.Errorf("the output path %q already exists and is a directory", opts.output),
-					Recommendation: "To back up to a tar archive, please specify a different output file name or remove the existing directory.",
-				}
+				return errTarOutputIsDirectory(opts.output)
 			}
 			return fmt.Errorf("unable to create output file %s: %w", opts.output, err)
 		}
@@ -224,19 +245,12 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 		return fmt.Errorf("unsupported output format")
 	}
 
-	// Prepare copy sources and destination
-	newSource := func(repo string) (oras.ReadOnlyGraphTarget, error) {
-		return opts.NewRepository(repo, opts.Common, logger)
-	}
+	// Prepare copy destination
 	dstOCI, err := oci.New(dstRoot)
 	if err != nil {
 		return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
 	}
-	repos := make([]string, len(opts.sources))
-	for i, source := range opts.sources {
-		repos[i] = source.repository
-	}
-	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, dstOCI)
+	statusHandler, metadataHandler := display.NewBackupHandler(opts.Printer, opts.TTY, repos, dstOCI, false)
 	return doBackup(ctx, opts, logger, newSource, dstOCI, dstRoot, startTime, statusHandler, metadataHandler)
 }
 
@@ -290,6 +304,9 @@ func doBackup(
 	}
 	if err := metadataHandler.OnTagsFound(found); err != nil {
 		return err
+	}
+	if opts.dryRun {
+		return dryRunBackup(ctx, opts, srcRepos, repositories, tags, found, roots, startTime, metadataHandler)
 	}
 
 	// Prepare copy options
@@ -358,6 +375,185 @@ func doBackup(
 	}
 	duration := time.Since(startTime)
 	return metadataHandler.OnBackupCompleted(len(tags), opts.output, duration)
+}
+
+// dryRunBackup reports the tags that a backup would pull with their referrer
+// counts, and the estimated size of the backup, without writing anything. Only
+// manifests are fetched, and blobs shared between tags are counted once.
+func dryRunBackup(
+	ctx context.Context,
+	opts *backupOptions,
+	srcRepos []oras.ReadOnlyGraphTarget,
+	repositories, tags, found []string,
+	roots []ocispec.Descriptor,
+	startTime time.Time,
+	metadataHandler metadata.BackupHandler,
+) error {
+	var size int64
+	counted := make(map[digest.Digest]bool)
+	for i, tag := range tags {
+		nodes := []ocispec.Descriptor{roots[i]}
+		var referrerCount int
+		if opts.includeReferrers {
+			// Count the referrers as a backup does when it records the lists.
+			seen := &referrerSeen{}
+			var err error
+			referrerCount, err = walkReferrerSubjects(ctx, srcRepos[i], roots[i], func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				refs, err := seen.find(ctx, srcRepos[i], desc)
+				if err != nil {
+					return nil, err
+				}
+				refs, err = recordedReferrers(ctx, srcRepos[i], desc, refs)
+				if err != nil {
+					return nil, err
+				}
+				nodes = append(nodes, refs...)
+				return refs, nil
+			})
+			if err != nil {
+				return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, repositories[i], err)
+			}
+		}
+		n, err := graphSize(ctx, srcRepos[i], nodes, counted)
+		if err != nil {
+			return fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, repositories[i], err)
+		}
+		size += n
+		if err := metadataHandler.OnArtifactPulled(found[i], referrerCount); err != nil {
+			return err
+		}
+	}
+	if err := metadataHandler.OnBackupSizeEstimated(size); err != nil {
+		return err
+	}
+	return metadataHandler.OnBackupCompleted(len(tags), opts.output, time.Since(startTime))
+}
+
+// graphSize returns the total size of nodes and their successors that are not
+// in counted, and adds them to counted. Only manifests and indexes are fetched
+// to find successors. Foreign layers are left out, as a backup does not copy
+// them.
+func graphSize(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, counted map[digest.Digest]bool) (int64, error) {
+	var size int64
+	for len(nodes) > 0 {
+		node := nodes[len(nodes)-1]
+		nodes = nodes[:len(nodes)-1]
+		if counted[node.Digest] {
+			continue
+		}
+		counted[node.Digest] = true
+		size += node.Size
+		successors, err := content.Successors(ctx, fetcher, node)
+		if err != nil {
+			return 0, err
+		}
+		nodes = append(nodes, slices.DeleteFunc(successors, descriptor.IsForeignLayer)...)
+	}
+	return size, nil
+}
+
+// checkBackupOutput runs the checks a backup runs on the output path before
+// writing it, without creating or changing the output.
+func checkBackupOutput(output string, format outputFormat) error {
+	fi, err := os.Stat(output)
+	if err == nil {
+		switch {
+		case format == outputFormatTar && fi.IsDir():
+			return errTarOutputIsDirectory(output)
+		case format == outputFormatTar:
+			// a backup opens an existing tar archive output for writing
+			fp, err := os.OpenFile(output, os.O_WRONLY, 0)
+			if err != nil {
+				return fmt.Errorf("unable to create output file %s: %w", output, err)
+			}
+			return fp.Close()
+		case !fi.IsDir():
+			return fmt.Errorf("failed to prepare OCI store for backup: the output path %q already exists and is not a directory", output)
+		}
+		// a backup writes blobs and the index into an existing directory output
+		if err := checkWritable(output); err != nil {
+			return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
+		}
+		// a backup reads the index of an existing directory output
+		return checkLayoutIndex(output)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("unable to access output path %s: %w", output, err)
+	}
+
+	if format == outputFormatTar {
+		// a backup creates a tar archive output, but not its parent directory
+		parent := filepath.Dir(output)
+		pi, err := os.Stat(parent)
+		if err != nil {
+			return fmt.Errorf("unable to create output file %s: %w", output, err)
+		}
+		if !pi.IsDir() {
+			return fmt.Errorf("unable to create output file %s: %q is not a directory", output, parent)
+		}
+		if err := checkWritable(parent); err != nil {
+			return fmt.Errorf("unable to create output file %s: %w", output, err)
+		}
+		return nil
+	}
+	// a backup creates a directory output with its missing parents, which
+	// fails if the nearest existing one is a file
+	for dir := filepath.Dir(output); ; dir = filepath.Dir(dir) {
+		di, err := os.Stat(dir)
+		if errors.Is(err, fs.ErrNotExist) && filepath.Dir(dir) != dir {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("unable to access output path %s: %w", output, err)
+		}
+		if !di.IsDir() {
+			return fmt.Errorf("failed to prepare OCI store for backup: %q in the output path is not a directory", dir)
+		}
+		if err := checkWritable(dir); err != nil {
+			return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
+		}
+		return nil
+	}
+}
+
+// checkLayoutIndex checks that the index of the OCI layout in dir can be
+// decoded. A missing or empty index is accepted, as a backup creates it.
+func checkLayoutIndex(dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, ocispec.ImageIndexFile))
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(data, &index); err != nil {
+		return fmt.Errorf("failed to prepare OCI store for backup: failed to decode index file: %w", err)
+	}
+	return nil
+}
+
+// checkWritable checks that a file can be created in dir by creating and
+// removing a temporary file.
+func checkWritable(dir string) error {
+	fp, err := os.CreateTemp(dir, ".oras-backup-*")
+	if err != nil {
+		return err
+	}
+	name := fp.Name()
+	if err := fp.Close(); err != nil {
+		return err
+	}
+	return os.Remove(name)
+}
+
+// errTarOutputIsDirectory returns the error for a tar archive output path
+// that is an existing directory.
+func errTarOutputIsDirectory(output string) error {
+	return &oerrors.Error{
+		Err:            fmt.Errorf("the output path %q already exists and is a directory", output),
+		Recommendation: "To back up to a tar archive, please specify a different output file name or remove the existing directory.",
+	}
 }
 
 // resolveBackupSet resolves the tags to back up from the repository of source.
@@ -468,36 +664,6 @@ func backupTag(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Graph
 		return fmt.Errorf("failed to tag %q with %q: %w", root.Digest.String(), tag, err)
 	}
 	return nil
-}
-
-// countReferrers counts the total number of referrers for the given artifact identified by tag, including the referrers
-// of its children manifests if the artifact is an image index or manifest list.
-func countReferrers(ctx context.Context, target oras.ReadOnlyGraphTarget, tag string, root ocispec.Descriptor, extCopyGraphOpts oras.ExtendedCopyGraphOptions) (int, error) {
-	referrers, err := graph.RecursiveFindReferrers(ctx, target, []ocispec.Descriptor{root}, extCopyGraphOpts)
-	if err != nil {
-		return 0, fmt.Errorf("failed to count referrers for tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	referrerCount := len(referrers)
-	if root.MediaType != ocispec.MediaTypeImageIndex && root.MediaType != docker.MediaTypeManifestList {
-		// If the root is not an image index or manifest list, we have counted all referrers
-		return referrerCount, nil
-	}
-
-	// count referrers of children manifests
-	manifestBytes, err := content.FetchAll(ctx, target, root)
-	if err != nil {
-		return 0, fmt.Errorf("failed to fetch content of tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	var index ocispec.Index
-	if err = json.Unmarshal(manifestBytes, &index); err != nil {
-		return 0, fmt.Errorf("failed to unmarshal index for tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	childrenReferrers, err := graph.RecursiveFindReferrers(ctx, target, index.Manifests, extCopyGraphOpts)
-	if err != nil {
-		return 0, fmt.Errorf("failed to count referrers for children manifests of tag %q, digest %q: %w", tag, root.Digest.String(), err)
-	}
-	referrerCount += len(childrenReferrers)
-	return referrerCount, nil
 }
 
 // finalizeBackupOutput finalizes the backup output by removing temporary directories and exporting to a tar archive if needed.

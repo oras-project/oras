@@ -53,7 +53,7 @@ func TestBackupHandler_OnTarExported(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler([]string{"any"}, printer)
+			bh := NewBackupHandler([]string{"any"}, printer, false)
 			if err := bh.OnTarExported(path, tt.size); (err != nil) != tt.wantErr {
 				t.Errorf("OnTarExported() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -85,7 +85,7 @@ func TestBackupHandler_OnTarExporting(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler([]string{"any"}, printer)
+			bh := NewBackupHandler([]string{"any"}, printer, false)
 			if err := bh.OnTarExporting(path); (err != nil) != tt.wantErr {
 				t.Errorf("OnTarExporting() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -118,7 +118,7 @@ func TestBackupHandler_OnArtifactPulled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler([]string{"any"}, printer)
+			bh := NewBackupHandler([]string{"any"}, printer, false)
 			if err := bh.OnArtifactPulled(tag, referrerCount); (err != nil) != tt.wantErr {
 				t.Errorf("OnArtifactPulled() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -185,7 +185,7 @@ func TestBackupHandler_OnTagsFound(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler([]string{repo}, printer)
+			bh := NewBackupHandler([]string{repo}, printer, false)
 			if err := bh.OnTagsFound(tt.tags); (err != nil) != tt.wantErr {
 				t.Fatalf("OnTagsFound() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -240,7 +240,7 @@ func TestBackupHandler_OnBackupCompleted(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
-			bh := NewBackupHandler([]string{repo}, printer)
+			bh := NewBackupHandler([]string{repo}, printer, false)
 			if err := bh.OnBackupCompleted(tagsCount, path, duration); (err != nil) != tt.wantErr {
 				t.Errorf("OnBackupCompleted() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -271,7 +271,7 @@ func TestBackupHandler_multipleRepositories(t *testing.T) {
 	repos := []string{"localhost:5000/a", "localhost:5000/b"}
 
 	out := &bytes.Buffer{}
-	bh := NewBackupHandler(repos, output.NewPrinter(out, os.Stderr))
+	bh := NewBackupHandler(repos, output.NewPrinter(out, os.Stderr), false)
 	if err := bh.OnTagsFound([]string{"localhost:5000/a:v1", "localhost:5000/b:v1", "localhost:5000/a:v2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -285,5 +285,42 @@ func TestBackupHandler_multipleRepositories(t *testing.T) {
 	}
 	if got, want := out.String(), fmt.Sprintf("Successfully backed up 3 tag(s) from 2 repository(ies) to %q in 1s.\n", "bases.tar"); got != want {
 		t.Errorf("OnBackupCompleted() got = %q, want %q", got, want)
+	}
+}
+
+func TestBackupHandler_dryRun(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		repos         []string
+		wantCompleted string
+	}{
+		{
+			name:          "one repository",
+			repos:         []string{"localhost:5000/a"},
+			wantCompleted: "Dry run complete: 2 tag(s) from \"localhost:5000/a\" would be backed up to \"backup.tar\" (no data written)\n",
+		},
+		{
+			name:          "several repositories",
+			repos:         []string{"localhost:5000/a", "localhost:5000/b"},
+			wantCompleted: "Dry run complete: 2 tag(s) from 2 repository(ies) would be backed up to \"backup.tar\" (no data written)\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out := &bytes.Buffer{}
+			bh := NewBackupHandler(tt.repos, output.NewPrinter(out, os.Stderr), true)
+			if err := bh.OnArtifactPulled("v1", 2); err != nil {
+				t.Fatal(err)
+			}
+			if err := bh.OnBackupSizeEstimated(1024); err != nil {
+				t.Fatal(err)
+			}
+			if err := bh.OnBackupCompleted(2, "backup.tar", time.Second); err != nil {
+				t.Fatal(err)
+			}
+			want := "Dry run: would pull tag v1 with 2 referrer(s)\nEstimated backup size: 1 KB\n" + tt.wantCompleted
+			if got := out.String(); got != want {
+				t.Errorf("output = %q, want %q", got, want)
+			}
+		})
 	}
 }

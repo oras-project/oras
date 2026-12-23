@@ -16,6 +16,7 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,7 @@ import (
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/manifestutil"
 )
 
@@ -1446,121 +1448,6 @@ func Test_resolveTags(t *testing.T) {
 	})
 }
 
-func Test_countReferrers(t *testing.T) {
-	// prepare test data
-	ctx := context.Background()
-	target := memory.New()
-	tag := "test"
-
-	// create manifests
-	manifestDesc1, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/manifest1", oras.PackManifestOptions{})
-	if err != nil {
-		t.Fatalf("failed to create manifest descriptor 1: %v", err)
-	}
-	manifestDesc2, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/manifest2", oras.PackManifestOptions{})
-	if err != nil {
-		t.Fatalf("failed to create manifest descriptor 2: %v", err)
-	}
-	// create flatten referrers
-	_, err = oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/referrer1_1", oras.PackManifestOptions{Subject: &manifestDesc1})
-	if err != nil {
-		t.Fatalf("failed to create referrer descriptor 1: %v", err)
-	}
-	_, err = oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/referrer1_2", oras.PackManifestOptions{Subject: &manifestDesc1})
-	if err != nil {
-		t.Fatalf("failed to create referrer descriptor 1: %v", err)
-	}
-	// create nested referrers
-	referrerDesc2_1, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/referrer2_1", oras.PackManifestOptions{Subject: &manifestDesc2})
-	if err != nil {
-		t.Fatalf("failed to create referrer descriptor 2: %v", err)
-	}
-	_, err = oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/referrer2_1_1", oras.PackManifestOptions{Subject: &referrerDesc2_1})
-	if err != nil {
-		t.Fatalf("failed to create referrer descriptor 2: %v", err)
-	}
-	// create index manifest
-	index := ocispec.Index{
-		Versioned: specs.Versioned{
-			SchemaVersion: 2,
-		},
-		Manifests: []ocispec.Descriptor{
-			manifestDesc1,
-			manifestDesc2,
-		},
-	}
-	indexBytes, err := json.Marshal(index)
-	if err != nil {
-		t.Fatalf("failed to marshal index manifest: %v", err)
-	}
-	indexDesc, err := oras.PushBytes(ctx, target, ocispec.MediaTypeImageIndex, indexBytes)
-	if err != nil {
-		t.Fatalf("failed to push index manifest: %v", err)
-	}
-	// add nested referrers to the index
-	referrerDesc3_1, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/index", oras.PackManifestOptions{Subject: &indexDesc})
-	if err != nil {
-		t.Fatalf("failed to create index referrer: %v", err)
-	}
-	referrerDesc3_1_1, err := oras.PackManifest(ctx, target, oras.PackManifestVersion1_1, "test/index_referrer1", oras.PackManifestOptions{Subject: &referrerDesc3_1})
-	if err != nil {
-		t.Fatalf("failed to create nested index referrer: %v", err)
-	}
-
-	t.Run("count flatten referrers for manifest 1", func(t *testing.T) {
-		count, err := countReferrers(ctx, target, tag, manifestDesc1, oras.DefaultExtendedCopyGraphOptions)
-		if err != nil {
-			t.Fatalf("countReferrers() error = %v, wantErr nil", err)
-		}
-		if wantCount := 2; count != wantCount {
-			t.Errorf("countReferrers() count = %d, want %d", count, wantCount)
-		}
-	})
-
-	t.Run("count nested referrers for manifest 2", func(t *testing.T) {
-		count, err := countReferrers(ctx, target, tag, manifestDesc2, oras.DefaultExtendedCopyGraphOptions)
-		if err != nil {
-			t.Fatalf("countReferrers() error = %v, wantErr nil", err)
-		}
-		if wantCount := 2; count != wantCount {
-			t.Errorf("countReferrers() count = %d, want %d", count, wantCount)
-		}
-	})
-
-	t.Run("count referrers for index", func(t *testing.T) {
-		count, err := countReferrers(ctx, target, tag, indexDesc, oras.DefaultExtendedCopyGraphOptions)
-		if err != nil {
-			t.Fatalf("countReferrers() error = %v, wantErr nil", err)
-		}
-		if wantCount := 6; count != wantCount {
-			t.Errorf("countReferrers() count = %d, want %d", count, wantCount)
-		}
-	})
-
-	t.Run("count referrers for manifest with no referrers", func(t *testing.T) {
-		count, err := countReferrers(ctx, target, tag, referrerDesc3_1_1, oras.DefaultExtendedCopyGraphOptions)
-		if err != nil {
-			t.Fatalf("countReferrers() error = %v, wantErr nil", err)
-		}
-		if wantCount := 0; count != wantCount {
-			t.Errorf("countReferrers() count = %d, want %d", count, wantCount)
-		}
-	})
-
-	t.Run("bad FindPredecessors", func(t *testing.T) {
-		testErr := errors.New("test error")
-		opts := oras.ExtendedCopyGraphOptions{
-			FindPredecessors: func(_ context.Context, _ content.ReadOnlyGraphStorage, _ ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-				return nil, testErr
-			},
-		}
-		_, err := countReferrers(ctx, target, tag, manifestDesc1, opts)
-		if !errors.Is(err, testErr) {
-			t.Errorf("countReferrers() error = %v, want %v", err, testErr)
-		}
-	})
-}
-
 // Mock implementations
 type mockLogger struct {
 	debugMessages []string
@@ -1639,6 +1526,11 @@ func (m *mockBackupHandler) PreCopy(context.Context, ocispec.Descriptor) error {
 
 func (m *mockBackupHandler) PostCopy(context.Context, ocispec.Descriptor) error {
 	m.calls = append(m.calls, "PostCopy")
+	return nil
+}
+
+func (m *mockBackupHandler) OnBackupSizeEstimated(_ int64) error {
+	m.calls = append(m.calls, "OnBackupSizeEstimated")
 	return nil
 }
 
@@ -1916,5 +1808,375 @@ func Test_backupCmd_referrersOfSeveralTagsOfOneRepository(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || strings.Contains(err.Error(), "not yet supported") {
 		t.Fatalf("Execute() error = %v, want the tags of one repository accepted", err)
+	}
+}
+
+// dryRunBackupHandler records the referrer counts and the estimated size
+// reported by a dry run.
+type dryRunBackupHandler struct {
+	countingBackupHandler
+	size int64
+}
+
+func (h *dryRunBackupHandler) OnBackupSizeEstimated(size int64) error {
+	h.size = size
+	return h.RecordingBackupMetadataHandler.OnBackupSizeEstimated(size)
+}
+
+// dryRunBackupTest backs up sources from repos with --dry-run.
+func dryRunBackupTest(t *testing.T, includeReferrers bool, sources []backupSource, repos map[string]oras.GraphTarget) (*dryRunBackupHandler, []string, error) {
+	t.Helper()
+	opts := &backupOptions{
+		output:           filepath.Join(t.TempDir(), "backup"),
+		outputFormat:     outputFormatDir,
+		includeReferrers: includeReferrers,
+		dryRun:           true,
+		sources:          sources,
+	}
+	recorder := &displaytest.CallRecorder{}
+	metadataHandler := &dryRunBackupHandler{countingBackupHandler: countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}}
+	err := doBackup(context.Background(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		return repos[repo], nil
+	}, nil, "", time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, metadataHandler)
+	if _, statErr := os.Stat(opts.output); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("dry run created the output %s", opts.output)
+	}
+	return metadataHandler, recorder.Snapshot(), err
+}
+
+func Test_doBackup_dryRun(t *testing.T) {
+	ctx := context.Background()
+	repoA, repoB := memory.New(), memory.New()
+	layer := []byte("layer")
+	layerDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, layer)
+	var manifests []ocispec.Descriptor
+	for _, repo := range []*memory.Store{repoA, repoB} {
+		if err := repo.Push(ctx, layerDesc, bytes.NewReader(layer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// two tags in a and one in b share the layer and the empty config
+	for i, target := range []struct {
+		repo *memory.Store
+		tag  string
+	}{{repoA, "v1"}, {repoA, "v2"}, {repoB, "v1"}} {
+		desc, err := oras.PackManifest(ctx, target.repo, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers:              []ocispec.Descriptor{layerDesc},
+			ManifestAnnotations: map[string]string{"index": fmt.Sprint(i)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := target.repo.Tag(ctx, desc, target.tag); err != nil {
+			t.Fatal(err)
+		}
+		manifests = append(manifests, desc)
+	}
+	signature := packTestManifest(t, repoA, "application/vnd.example.sig", &manifests[0])
+	sources := []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1", "v2"}},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}
+	repos := map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB}
+	imageSize := manifests[0].Size + manifests[1].Size + manifests[2].Size + layerDesc.Size + ocispec.DescriptorEmptyJSON.Size
+
+	t.Run("with referrers", func(t *testing.T) {
+		handler, calls, err := dryRunBackupTest(t, true, sources, repos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]int{"localhost:5000/a:v1": {1}, "localhost:5000/a:v2": {0}, "localhost:5000/b:v1": {0}}
+		if !reflect.DeepEqual(handler.counts, want) {
+			t.Errorf("referrer counts = %v, want %v", handler.counts, want)
+		}
+		// a real backup reports the same counts
+		if _, counts := backupTestRepositoriesWithCounts(t, true, sources, repos); !reflect.DeepEqual(counts, handler.counts) {
+			t.Errorf("referrer counts = %v, want the counts of a backup %v", handler.counts, counts)
+		}
+		if want := imageSize + signature.Size; handler.size != want {
+			t.Errorf("estimated size = %d, want %d", handler.size, want)
+		}
+		if slices.Contains(calls, "StartTracking") || slices.Contains(calls, "OnTarExporting") {
+			t.Errorf("handler calls = %v, want nothing copied", calls)
+		}
+		if got, want := calls[len(calls)-2:], []string{"OnBackupSizeEstimated", "OnBackupCompleted"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("last handler calls = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("without referrers", func(t *testing.T) {
+		handler, _, err := dryRunBackupTest(t, false, sources, repos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]int{"localhost:5000/a:v1": {0}, "localhost:5000/a:v2": {0}, "localhost:5000/b:v1": {0}}
+		if !reflect.DeepEqual(handler.counts, want) {
+			t.Errorf("referrer counts = %v, want %v", handler.counts, want)
+		}
+		if handler.size != imageSize {
+			t.Errorf("estimated size = %d, want %d", handler.size, imageSize)
+		}
+	})
+
+	t.Run("checks still fail", func(t *testing.T) {
+		_, _, err := dryRunBackupTest(t, false, []backupSource{{repository: "localhost:5000/a", tags: []string{"missing"}}}, repos)
+		if err == nil || !strings.Contains(err.Error(), `failed to resolve tag "missing"`) {
+			t.Fatalf("doBackup() error = %v, want a resolve error", err)
+		}
+	})
+}
+
+// fetchFailTarget is a repository whose content cannot be fetched.
+type fetchFailTarget struct {
+	oras.GraphTarget
+}
+
+func (fetchFailTarget) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+	return nil, errors.New("fetch failed")
+}
+
+func Test_doBackup_dryRunErrors(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	manifest := packTestManifest(t, repo, "application/example", nil)
+	if err := repo.Tag(ctx, manifest, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	sources := []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}
+	wantErr := errors.New("display failed")
+
+	t.Run("manifest cannot be fetched", func(t *testing.T) {
+		_, _, err := dryRunBackupTest(t, false, sources, map[string]oras.GraphTarget{"localhost:5000/a": fetchFailTarget{repo}})
+		if err == nil || !strings.Contains(err.Error(), `failed to estimate the size of tag "v1"`) {
+			t.Fatalf("doBackup() error = %v, want a size error", err)
+		}
+	})
+
+	t.Run("referrers cannot be found", func(t *testing.T) {
+		_, _, err := dryRunBackupTest(t, true, sources, map[string]oras.GraphTarget{"localhost:5000/a": predecessorsFailTarget{repo}})
+		if err == nil || !strings.Contains(err.Error(), `failed to find referrers of tag "v1"`) {
+			t.Fatalf("doBackup() error = %v, want a referrer error", err)
+		}
+	})
+
+	t.Run("index cannot be fetched for its referrers", func(t *testing.T) {
+		src, _, _ := newMultiPlatformSource(t)
+		_, _, err := dryRunBackupTest(t, true, []backupSource{{repository: "localhost:5000/a", tags: []string{"source"}}}, map[string]oras.GraphTarget{"localhost:5000/a": fetchFailTarget{src}})
+		if err == nil || !strings.Contains(err.Error(), `failed to find referrers of tag "source"`) {
+			t.Fatalf("doBackup() error = %v, want a referrer error", err)
+		}
+	})
+
+	for _, metadataHandler := range []*displaytest.RecordingBackupMetadataHandler{
+		{Recorder: &displaytest.CallRecorder{}, ArtifactPulledErr: wantErr},
+		{Recorder: &displaytest.CallRecorder{}, SizeEstimatedErr: wantErr},
+	} {
+		opts := &backupOptions{output: filepath.Join(t.TempDir(), "backup"), dryRun: true, sources: sources}
+		err := doBackup(ctx, opts, logrus.New(), func(string) (oras.ReadOnlyGraphTarget, error) {
+			return repo, nil
+		}, nil, "", time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
+		if !errors.Is(err, wantErr) {
+			t.Errorf("doBackup() error = %v, want %v", err, wantErr)
+		}
+	}
+}
+
+// predecessorsFailTarget is a repository whose predecessors cannot be found.
+type predecessorsFailTarget struct {
+	oras.GraphTarget
+}
+
+func (predecessorsFailTarget) Predecessors(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return nil, errors.New("predecessors failed")
+}
+
+func Test_checkBackupOutput(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "backup.tar")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		output  string
+		format  outputFormat
+		wantErr string
+	}{
+		{name: "new directory", output: filepath.Join(dir, "new"), format: outputFormatDir},
+		{name: "new tar archive", output: filepath.Join(dir, "new.tar"), format: outputFormatTar},
+		{name: "existing directory", output: dir, format: outputFormatDir},
+		{name: "existing tar archive", output: file, format: outputFormatTar},
+		{name: "tar archive is a directory", output: dir, format: outputFormatTar, wantErr: "already exists and is a directory"},
+		{name: "directory is a file", output: file, format: outputFormatDir, wantErr: "already exists and is not a directory"},
+		// a backup creates the missing parents of a directory, but not of a tar archive
+		{name: "new directory in a missing directory", output: filepath.Join(dir, "missing", "new"), format: outputFormatDir},
+		{name: "new tar archive in a missing directory", output: filepath.Join(dir, "missing", "new.tar"), format: outputFormatTar, wantErr: "unable to create output file"},
+		// the message depends on the OS, which may or may not report the missing file first
+		{name: "new tar archive in a file", output: filepath.Join(file, "new.tar"), format: outputFormatTar, wantErr: "not a directory"},
+		{name: "new directory in a file", output: filepath.Join(file, "new"), format: outputFormatDir, wantErr: "not a directory"},
+		{name: "new directory under a file", output: filepath.Join(file, "missing", "new"), format: outputFormatDir, wantErr: "not a directory"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkBackupOutput(tt.output, tt.format)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkBackupOutput() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("checkBackupOutput() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func Test_backupCmd_dryRunDoesNotCreateOutput(t *testing.T) {
+	for _, name := range []string{"backup", "backup.tar"} {
+		t.Run(name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), name)
+			cmd := backupCmd()
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			// nothing listens on the port, so the backup fails after the output checks
+			cmd.SetArgs([]string{"--dry-run", "--plain-http", "--output", output, "localhost:1/repo:v1"})
+			if err := cmd.Execute(); err == nil {
+				t.Fatal("Execute() error = nil, want a connection error")
+			}
+			if _, err := os.Stat(output); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("dry run created the output %s", output)
+			}
+		})
+	}
+}
+
+func Test_backupCmd_dryRunChecksOutput(t *testing.T) {
+	cmd := backupCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	// the directory exists, so it cannot be a tar archive
+	output := filepath.Join(t.TempDir(), "backup.tar")
+	if err := os.Mkdir(output, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd.SetArgs([]string{"--dry-run", "--plain-http", "--output", output, "localhost:1/repo:v1"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already exists and is a directory") {
+		t.Fatalf("Execute() error = %v, want the output check to fail", err)
+	}
+}
+
+func Test_checkBackupOutput_accessError(t *testing.T) {
+	if err := checkBackupOutput("invalid\x00path", outputFormatDir); err == nil || !strings.Contains(err.Error(), "unable to access output path") {
+		t.Fatalf("checkBackupOutput() error = %v, want an access error", err)
+	}
+}
+
+func Test_backupCmd_tarOutputIsDirectory(t *testing.T) {
+	cmd := backupCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	output := filepath.Join(t.TempDir(), "backup.tar")
+	if err := os.Mkdir(output, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd.SetArgs([]string{"--plain-http", "--output", output, "localhost:1/repo:v1"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "already exists and is a directory") {
+		t.Fatalf("Execute() error = %v, want the output check to fail", err)
+	}
+}
+
+func Test_checkBackupOutput_changesNothing(t *testing.T) {
+	dir := t.TempDir()
+	if err := checkBackupOutput(filepath.Join(dir, "new.tar"), outputFormatTar); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "backup.tar")
+	if err := os.WriteFile(existing, []byte("old content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkBackupOutput(existing, outputFormatTar); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "backup.tar" {
+		t.Errorf("directory holds %v, want only backup.tar", entries)
+	}
+	if got, err := os.ReadFile(existing); err != nil || string(got) != "old content" {
+		t.Errorf("backup.tar = %q, %v, want the original content", got, err)
+	}
+
+	// an existing directory output is left as it was
+	output := t.TempDir()
+	if err := checkBackupOutput(output, outputFormatDir); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(output); err != nil || len(entries) != 0 {
+		t.Errorf("output directory holds %v, %v, want nothing", entries, err)
+	}
+}
+
+func Test_graphSize_skipsForeignLayers(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	layer := []byte("layer")
+	layerDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, layer)
+	if err := repo.Push(ctx, layerDesc, bytes.NewReader(layer)); err != nil {
+		t.Fatal(err)
+	}
+	// a backup does not copy a foreign layer, so it is not in the source either
+	foreignDesc := ocispec.Descriptor{
+		MediaType: docker.MediaTypeForeignLayer,
+		Digest:    digest.FromString("foreign layer"),
+		Size:      1 << 30,
+	}
+	manifest, err := oras.PackManifest(ctx, repo, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+		Layers: []ocispec.Descriptor{layerDesc, foreignDesc},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := graphSize(ctx, repo, []ocispec.Descriptor{manifest}, make(map[digest.Digest]bool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := manifest.Size + layerDesc.Size + ocispec.DescriptorEmptyJSON.Size; got != want {
+		t.Errorf("graphSize() = %d, want %d without the foreign layer", got, want)
+	}
+}
+
+func Test_checkBackupOutput_layoutIndex(t *testing.T) {
+	tests := []struct {
+		name    string
+		index   []byte
+		wantErr string
+	}{
+		{name: "no index"},
+		{name: "empty index", index: []byte{}},
+		{name: "valid index", index: []byte(`{"schemaVersion":2,"manifests":[]}`)},
+		{name: "truncated index", index: []byte(`{"schemaVersion":2,"manif`), wantErr: "failed to decode index file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.index != nil {
+				if err := os.WriteFile(filepath.Join(dir, ocispec.ImageIndexFile), tt.index, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkBackupOutput(dir, outputFormatDir)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkBackupOutput() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("checkBackupOutput() error = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
