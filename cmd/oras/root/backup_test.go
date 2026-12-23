@@ -29,6 +29,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2139,7 +2140,7 @@ func Test_graphSize_skipsForeignLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := graphSize(ctx, repo, []ocispec.Descriptor{manifest}, make(map[digest.Digest]bool))
+	got, err := graphSize(ctx, repo, []ocispec.Descriptor{manifest}, &digestSet{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2179,4 +2180,113 @@ func Test_checkBackupOutput_layoutIndex(t *testing.T) {
 			}
 		})
 	}
+}
+
+// slowFetchTarget is a repository that delays fetching content and records
+// the largest number of fetches in progress at once.
+type slowFetchTarget struct {
+	oras.GraphTarget
+	delay    func(ocispec.Descriptor) time.Duration
+	inFlight atomic.Int32
+	max      atomic.Int32
+}
+
+func (t *slowFetchTarget) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
+	n := t.inFlight.Add(1)
+	defer t.inFlight.Add(-1)
+	for {
+		peak := t.max.Load()
+		if n <= peak || t.max.CompareAndSwap(peak, n) {
+			break
+		}
+	}
+	time.Sleep(t.delay(desc))
+	return t.GraphTarget.Fetch(ctx, desc)
+}
+
+// orderedBackupHandler records the references reported as pulled, in order.
+type orderedBackupHandler struct {
+	dryRunBackupHandler
+	pulled []string
+}
+
+func (h *orderedBackupHandler) OnArtifactPulled(ref string, referrerCount int) error {
+	h.pulled = append(h.pulled, ref)
+	return h.dryRunBackupHandler.OnArtifactPulled(ref, referrerCount)
+}
+
+func Test_doBackup_dryRunConcurrency(t *testing.T) {
+	ctx := context.Background()
+	repo := memory.New()
+	var tags []string
+	var manifests []ocispec.Descriptor
+	for i := range 6 {
+		desc, err := oras.PackManifest(ctx, repo, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			ManifestAnnotations: map[string]string{"index": fmt.Sprint(i)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tag := fmt.Sprintf("v%d", i)
+		if err := repo.Tag(ctx, desc, tag); err != nil {
+			t.Fatal(err)
+		}
+		packTestManifest(t, repo, "application/vnd.example.sig", &desc)
+		tags = append(tags, tag)
+		manifests = append(manifests, desc)
+	}
+
+	run := func(t *testing.T, concurrency int, delay func(ocispec.Descriptor) time.Duration) (*orderedBackupHandler, *slowFetchTarget) {
+		t.Helper()
+		src := &slowFetchTarget{GraphTarget: repo, delay: delay}
+		opts := &backupOptions{
+			output:           filepath.Join(t.TempDir(), "backup"),
+			includeReferrers: true,
+			dryRun:           true,
+			sources:          []backupSource{{repository: "localhost:5000/a", tags: tags}},
+		}
+		opts.Concurrency.Concurrency = concurrency
+		recorder := &displaytest.CallRecorder{}
+		handler := &orderedBackupHandler{dryRunBackupHandler: dryRunBackupHandler{countingBackupHandler: countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}}}
+		if err := doBackup(ctx, opts, logrus.New(), func(string) (oras.ReadOnlyGraphTarget, error) {
+			return src, nil
+		}, nil, "", time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, handler); err != nil {
+			t.Fatal(err)
+		}
+		return handler, src
+	}
+	noDelay := func(ocispec.Descriptor) time.Duration { return 0 }
+	shortDelay := func(ocispec.Descriptor) time.Duration { return 20 * time.Millisecond }
+
+	t.Run("same results at any concurrency", func(t *testing.T) {
+		one, _ := run(t, 1, noDelay)
+		many, _ := run(t, 4, noDelay)
+		if !reflect.DeepEqual(one.counts, many.counts) || one.size != many.size {
+			t.Errorf("concurrency 4 reported %v and %d, want %v and %d as with concurrency 1", many.counts, many.size, one.counts, one.size)
+		}
+	})
+
+	t.Run("fetches at most --concurrency tags at a time", func(t *testing.T) {
+		_, src := run(t, 3, shortDelay)
+		if got := src.max.Load(); got < 2 || got > 3 {
+			t.Errorf("fetches in progress at once = %d, want 2 or 3", got)
+		}
+		_, src = run(t, 1, shortDelay)
+		if got := src.max.Load(); got != 1 {
+			t.Errorf("fetches in progress at once = %d, want 1", got)
+		}
+	})
+
+	t.Run("reports the tags in order", func(t *testing.T) {
+		// the first tag finishes last
+		handler, _ := run(t, 6, func(desc ocispec.Descriptor) time.Duration {
+			if desc.Digest == manifests[0].Digest {
+				return 100 * time.Millisecond
+			}
+			return 0
+		})
+		if !reflect.DeepEqual(handler.pulled, tags) {
+			t.Errorf("reported %v, want %v", handler.pulled, tags)
+		}
+	})
 }
