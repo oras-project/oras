@@ -312,7 +312,7 @@ func doBackup(
 	stop := func(index int, before []string, err error, drop bool) error {
 		if drop && !opts.dryRun {
 			if dropErr := dropNewRepositoryTags(ctx, dstOCI, opts.sources[index].repository, before); dropErr != nil {
-				return fmt.Errorf("%w; failed to remove the incomplete backup of %q: %v", err, opts.sources[index].repository, dropErr)
+				return fmt.Errorf("%w; failed to remove the incomplete backup of %q: %w", err, opts.sources[index].repository, dropErr)
 			}
 		}
 		results[index].Skipped = false
@@ -384,7 +384,7 @@ func doBackup(
 					return err
 				}
 				if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
-					return fmt.Errorf("%w; failed to keep the backup: %v", err, finalizeErr)
+					return fmt.Errorf("%w; failed to keep the backup: %w", err, finalizeErr)
 				}
 				return err
 			}
@@ -553,7 +553,7 @@ func reportPartialBackup(
 	}
 	if succeeded > 0 && !opts.dryRun {
 		if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
-			return fmt.Errorf("%w; failed to keep the partial backup: %v", err, finalizeErr)
+			return fmt.Errorf("%w; failed to keep the partial backup: %w", err, finalizeErr)
 		}
 		if reportErr := metadataHandler.OnBackupPartial(results); reportErr != nil {
 			logger.Debugf("failed to report the partial backup: %v", reportErr)
