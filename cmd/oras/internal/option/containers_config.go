@@ -22,11 +22,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oras-project/oras-go/v3/errdef"
@@ -230,10 +233,14 @@ func isLocalhostRegistry(registry string) bool {
 	return strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost")
 }
 
-// insecureProbeTimeout bounds the HTTPS-then-HTTP probe of each insecure host.
-// The probe runs once per host per command and uses the same dialer as the
-// registry client, including --resolve.
+// insecureProbeTimeout bounds each step of the HTTPS-then-HTTP probe of an
+// insecure host. The probe runs once per host per command and uses the same
+// dialer and proxy settings as the registry client, including --resolve.
 const insecureProbeTimeout = 5 * time.Second
+
+// insecureDirectHeadStart is how long the direct probe runs alone when only
+// HTTPS requests to the registry use a proxy.
+const insecureDirectHeadStart = time.Second
 
 // insecurePlainHTTPCache stores the per-host HTTP fallback decision. Remote is
 // copied by value, so the mutex lives on this pointer rather than on Remote.
@@ -266,7 +273,32 @@ func (remo *Remote) probeInsecurePlainHTTP(registry string) bool {
 	if err != nil {
 		return false
 	}
-	return probeInsecurePlainHTTP(dial, registry)
+	proxy := clientProxy()
+	if !proxy.applies("https", insecureProbeAddress(registry)) {
+		return probeInsecurePlainHTTP(dial, proxy, registry)
+	}
+	direct := sync.OnceValue(func() bool {
+		return probeInsecurePlainHTTP(dial, nil, registry)
+	})
+	if !proxy.applies("http", insecureHTTPAddress(registry)) {
+		// The client would send HTTP requests directly, so the direct probe
+		// decides. The proxy is asked only when the direct route is stuck.
+		done := make(chan struct{})
+		go func() {
+			direct()
+			close(done)
+		}()
+		select {
+		case <-done:
+			return direct()
+		case <-time.After(insecureDirectHeadStart):
+		}
+	}
+	if plain, ok := probeInsecureThroughProxy(dial, proxy, registry); ok {
+		return plain
+	}
+	// A proxy failure must not cause a downgrade, so only a direct answer counts.
+	return direct()
 }
 
 // clientDialContext returns the same base dialer the registry HTTP client uses.
@@ -277,7 +309,29 @@ func clientDialContext() onet.DialFunc {
 	return (&net.Dialer{Timeout: insecureProbeTimeout}).DialContext
 }
 
-func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
+// proxyFunc selects the proxy of a request, as http.Transport.Proxy does.
+type proxyFunc func(*http.Request) (*url.URL, error)
+
+// clientProxy returns the same proxy settings the registry HTTP client uses.
+func clientProxy() proxyFunc {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+		return transport.Proxy
+	}
+	return http.ProxyFromEnvironment
+}
+
+// applies reports whether requests to scheme://address use a proxy.
+func (p proxyFunc) applies(scheme, address string) bool {
+	if p == nil {
+		return false
+	}
+	proxyURL, err := p(&http.Request{URL: &url.URL{Scheme: scheme, Host: address}})
+	return err == nil && proxyURL != nil
+}
+
+// probeInsecurePlainHTTP probes registry with a direct TLS handshake. proxy
+// applies only to the HTTP request on port 80.
+func probeInsecurePlainHTTP(dial onet.DialFunc, proxy proxyFunc, registry string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
 	defer cancel()
 	host, _ := splitRegistryHostPort(registry)
@@ -286,7 +340,7 @@ func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
 		// HTTPS uses 443 and HTTP uses 80 when the reference has no port.
 		// A refused 443 dial can still be an HTTP registry on port 80.
 		if _, _, splitErr := net.SplitHostPort(registry); splitErr != nil {
-			return probeInsecureHTTPRegistry(dial, host)
+			return probeInsecureHTTPRegistry(dial, proxy, host)
 		}
 		// Keep HTTPS so the later request reports the connection error.
 		return false
@@ -304,13 +358,74 @@ func probeInsecurePlainHTTP(dial onet.DialFunc, registry string) bool {
 	return false
 }
 
+// probeInsecureThroughProxy probes registry with requests sent like those of
+// the registry client. ok is false when the answers are not conclusive.
+func probeInsecureThroughProxy(dial onet.DialFunc, proxy proxyFunc, registry string) (plain, ok bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
+	defer cancel()
+	var gotConn atomic.Bool
+	var connectStatus atomic.Int32
+	// A connection is handed out only after the TLS handshake with the registry.
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	})
+	transport := &http.Transport{
+		Proxy:             proxy,
+		DialContext:       dial,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+			connectStatus.Store(int32(resp.StatusCode))
+			return nil
+		},
+	}
+	// RoundTrip does not follow redirects, so an answer belongs to its scheme.
+	ping := func(scheme, address string) (isRegistry bool, err error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/v2/", nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			return false, err
+		}
+		_ = resp.Body.Close()
+		return isRegistryStatus(resp.StatusCode), nil
+	}
+
+	httpsAddress, httpAddress := insecureProbeAddress(registry), insecureHTTPAddress(registry)
+	isRegistry, err := ping("https", httpsAddress)
+	// A registry that asks for a client certificate fails after the handshake.
+	// Any other status can be an error page of a proxy that intercepts TLS.
+	if isRegistry || (err != nil && gotConn.Load()) {
+		return false, true
+	}
+	// Without an HTTP proxy, this ping would go direct, which is for the direct
+	// probe to decide.
+	if !proxy.applies("http", httpAddress) {
+		return false, false
+	}
+	// An HTTP answer on the port that failed HTTPS is conclusive. Port 80 is
+	// tried only if the proxy could not reach 443, like a refused direct dial.
+	if httpAddress == httpsAddress || connectStatus.Load() >= http.StatusInternalServerError {
+		isRegistry, _ = ping("http", httpAddress)
+	}
+	return isRegistry, isRegistry
+}
+
+// isRegistryStatus reports whether a /v2/ response comes from a registry. Only
+// 200 or 401 counts, matching podman.
+func isRegistryStatus(status int) bool {
+	return status == http.StatusOK || status == http.StatusUnauthorized
+}
+
 // probeInsecureHTTPRegistry reports whether host serves a registry over HTTP
-// on port 80. Only 200 or 401 counts as a registry, matching podman.
-func probeInsecureHTTPRegistry(dial onet.DialFunc, host string) bool {
+// on port 80.
+func probeInsecureHTTPRegistry(dial onet.DialFunc, proxy proxyFunc, host string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
 	defer cancel()
 	client := &http.Client{
-		Transport: &http.Transport{DialContext: dial},
+		Transport: &http.Transport{Proxy: proxy, DialContext: dial},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, "80")+"/v2/", nil)
 	if err != nil {
@@ -321,7 +436,7 @@ func probeInsecureHTTPRegistry(dial onet.DialFunc, host string) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized
+	return isRegistryStatus(resp.StatusCode)
 }
 
 // insecureProbeAddress returns the host:port dialed by the insecure probe.
@@ -330,6 +445,15 @@ func probeInsecureHTTPRegistry(dial onet.DialFunc, host string) bool {
 func insecureProbeAddress(registry string) string {
 	host, port := splitRegistryHostPort(registry)
 	return net.JoinHostPort(host, port)
+}
+
+// insecureHTTPAddress returns the host:port of plain HTTP requests to registry.
+func insecureHTTPAddress(registry string) string {
+	if _, _, err := net.SplitHostPort(registry); err == nil {
+		return insecureProbeAddress(registry)
+	}
+	host, _ := splitRegistryHostPort(registry)
+	return net.JoinHostPort(host, "80")
 }
 
 func splitRegistryHostPort(registry string) (host, port string) {

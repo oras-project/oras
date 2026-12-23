@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/errdef"
@@ -841,7 +843,7 @@ func TestProbeInsecurePlainHTTP_handshakeFailureKeepsHTTPS(t *testing.T) {
 		_ = conn.Close()
 	}()
 
-	if probeInsecurePlainHTTP((&net.Dialer{}).DialContext, ln.Addr().String()) {
+	if probeInsecurePlainHTTP((&net.Dialer{}).DialContext, nil, ln.Addr().String()) {
 		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when the TLS handshake fails without a plaintext reply")
 	}
 }
@@ -853,7 +855,7 @@ func TestProbeInsecurePlainHTTP_plaintextFallsBackToHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !probeInsecurePlainHTTP((&net.Dialer{}).DialContext, u.Host) {
+	if !probeInsecurePlainHTTP((&net.Dialer{}).DialContext, nil, u.Host) {
 		t.Fatal("probeInsecurePlainHTTP() = false, want HTTP for a plaintext reply")
 	}
 }
@@ -865,7 +867,7 @@ func TestProbeInsecurePlainHTTP_tlsKeepsHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if probeInsecurePlainHTTP((&net.Dialer{}).DialContext, u.Host) {
+	if probeInsecurePlainHTTP((&net.Dialer{}).DialContext, nil, u.Host) {
 		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when TLS succeeds")
 	}
 }
@@ -885,7 +887,7 @@ func TestProbeInsecurePlainHTTP_noPortFallsBackToHTTPOnPort80(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), "registry.test") {
+			if !probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), nil, "registry.test") {
 				t.Fatalf("probeInsecurePlainHTTP() = false, want HTTP when 443 is refused and /v2/ returns %d on port 80", status)
 			}
 		})
@@ -901,13 +903,13 @@ func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenPort80IsNotARegistry(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), "registry.test") {
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), nil, "registry.test") {
 		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when port 80 is not a registry")
 	}
 }
 
 func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenPort80IsDown(t *testing.T) {
-	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", ""), "registry.test") {
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", ""), nil, "registry.test") {
 		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when 443 and port 80 are both unreachable")
 	}
 }
@@ -927,7 +929,7 @@ func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenTLSSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP(tlsURL.Host, httpURL.Host), "registry.test") {
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP(tlsURL.Host, httpURL.Host), nil, "registry.test") {
 		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when TLS on 443 succeeds")
 	}
 }
@@ -941,7 +943,7 @@ func TestProbeInsecurePlainHTTP_explicitPortDoesNotTryPort80(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), "registry.test:443") {
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), nil, "registry.test:443") {
 		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when the reference names port 443")
 	}
 }
@@ -967,6 +969,267 @@ func dialNoPortHTTPSOrHTTP(httpsAddr, httpAddr string) func(context.Context, str
 			return nil, errors.New("connection refused")
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, target)
+	}
+}
+
+// probeProxy is an HTTP proxy for the insecure probe tests. It maps registry
+// addresses to test servers and answers failStatus for CONNECT to any other.
+type probeProxy struct {
+	tunnels    map[string]string
+	failStatus int
+	http       map[string]http.HandlerFunc
+	requests   atomic.Int32
+}
+
+func (p *probeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.requests.Add(1)
+	if r.Method != http.MethodConnect {
+		if handler, ok := p.http[r.Host]; ok {
+			handler(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	target, ok := p.tunnels[r.Host]
+	if !ok {
+		w.WriteHeader(p.failStatus)
+		return
+	}
+	upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", target)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer upstream.Close()
+	w.WriteHeader(http.StatusOK)
+	downstream, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer downstream.Close()
+	go func() {
+		_, _ = io.Copy(upstream, rw)
+	}()
+	_, _ = io.Copy(downstream, upstream)
+}
+
+func TestRemote_probeInsecurePlainHTTP_proxy(t *testing.T) {
+	registry := func(http.ResponseWriter, *http.Request) {}
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(registry))
+	defer tlsServer.Close()
+	httpServer := httptest.NewServer(http.HandlerFunc(registry))
+	defer httpServer.Close()
+	certServer := httptest.NewUnstartedServer(http.HandlerFunc(registry))
+	certServer.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	certServer.StartTLS()
+	defer certServer.Close()
+	// interceptor stands for a proxy that ends TLS itself and reports in the
+	// tunnel that it cannot reach the registry.
+	interceptor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer interceptor.Close()
+	tlsAddr := tlsServer.Listener.Addr().String()
+	httpAddr := httpServer.Listener.Addr().String()
+
+	both, httpsOnly, httpOnly := []string{"https", "http"}, []string{"https"}, []string{"http"}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	tests := []struct {
+		name     string
+		registry string
+		// proxied names the schemes that use the proxy.
+		proxied []string
+		proxy   *probeProxy
+		// direct maps addresses reachable without the proxy. An empty target
+		// never answers, and any other address is refused.
+		direct map[string]string
+		// slow delays direct connections until the proxy has been asked.
+		slow bool
+		want bool
+		// unused means that the direct answer is enough.
+		unused bool
+	}{
+		{
+			name:     "HTTPS through the proxy wins over a direct HTTP answer",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": tlsAddr}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "HTTP registry behind the proxy",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy: &probeProxy{
+				tunnels: map[string]string{"registry.test:5000": httpAddr},
+				http:    map[string]http.HandlerFunc{"registry.test:5000": status(http.StatusUnauthorized)},
+			},
+			want: true,
+		},
+		{
+			name:     "HTTP registry behind a proxy that allows CONNECT only to 443",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusForbidden,
+				http:       map[string]http.HandlerFunc{"registry.test:5000": registry},
+			},
+			want: true,
+		},
+		{
+			name:     "HTTPS registry that requires a client certificate",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": certServer.Listener.Addr().String()}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "TLS error page of the proxy keeps the direct HTTP answer",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": interceptor.Listener.Addr().String()}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     true,
+		},
+		{
+			name:     "HTTP registry on port 80 behind the proxy",
+			registry: "registry.test",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusServiceUnavailable,
+				http:       map[string]http.HandlerFunc{"registry.test:80": registry},
+			},
+			want: true,
+		},
+		{
+			name:     "redirect on port 80 is not a registry",
+			registry: "registry.test",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusServiceUnavailable,
+				http: map[string]http.HandlerFunc{
+					"registry.test:80": http.RedirectHandler("http://other.test/v2/", http.StatusFound).ServeHTTP,
+					"other.test":       registry,
+				},
+			},
+			want: false,
+		},
+		{
+			name:     "refused CONNECT to 443 is not an HTTP answer",
+			registry: "registry.test",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusForbidden,
+				http:       map[string]http.HandlerFunc{"registry.test:80": registry},
+			},
+			want: false,
+		},
+		{
+			name:     "plaintext in the tunnel that is not a registry",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy: &probeProxy{
+				tunnels: map[string]string{"registry.test:5000": httpAddr},
+				http:    map[string]http.HandlerFunc{"registry.test:5000": status(http.StatusProxyAuthRequired)},
+			},
+			want: false,
+		},
+		{
+			name:     "direct HTTP answer is enough with an HTTPS proxy only",
+			registry: "registry.test:5000",
+			proxied:  httpsOnly,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": tlsAddr}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     true,
+			unused:   true,
+		},
+		{
+			name:     "HTTPS proxy only with a direct route that never answers",
+			registry: "registry.test",
+			proxied:  httpsOnly,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:443": tlsAddr}},
+			direct:   map[string]string{"registry.test:443": "", "registry.test:80": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "HTTPS proxy only with a failing proxy and a slow direct route",
+			registry: "registry.test",
+			proxied:  httpsOnly,
+			proxy:    &probeProxy{failStatus: http.StatusServiceUnavailable},
+			direct:   map[string]string{"registry.test:443": tlsAddr, "registry.test:80": httpAddr},
+			slow:     true,
+			want:     false,
+		},
+		{
+			name:     "refused CONNECT keeps the direct HTTP answer on port 80",
+			registry: "registry.test",
+			proxied:  both,
+			proxy:    &probeProxy{failStatus: http.StatusForbidden},
+			direct:   map[string]string{"registry.test:80": httpAddr},
+			want:     true,
+		},
+		{
+			name:     "refused CONNECT keeps the direct HTTPS answer",
+			registry: "registry.test",
+			proxied:  both,
+			proxy:    &probeProxy{failStatus: http.StatusBadGateway},
+			direct:   map[string]string{"registry.test:443": tlsAddr, "registry.test:80": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "HTTP proxy only",
+			registry: "registry.test",
+			proxied:  httpOnly,
+			proxy:    &probeProxy{http: map[string]http.HandlerFunc{"registry.test:80": registry}},
+			want:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := httptest.NewServer(tt.proxy)
+			defer proxy.Close()
+			proxyURL, err := url.Parse(proxy.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxies := make(map[string]*url.URL)
+			for _, scheme := range tt.proxied {
+				proxies[scheme] = proxyURL
+			}
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = func(r *http.Request) (*url.URL, error) {
+					return proxies[r.URL.Scheme], nil
+				}
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address != proxyURL.Host {
+						for tt.slow && tt.proxy.requests.Load() == 0 && ctx.Err() == nil {
+							time.Sleep(time.Millisecond)
+						}
+						target, ok := tt.direct[address]
+						if !ok {
+							return nil, errors.New("connection refused")
+						}
+						if target == "" {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						address = target
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, address)
+				}
+			})
+			if got := (&Remote{}).probeInsecurePlainHTTP(tt.registry); got != tt.want {
+				t.Errorf("probeInsecurePlainHTTP(%q) = %v, want %v", tt.registry, got, tt.want)
+			}
+			if used := tt.proxy.requests.Load() != 0; used == tt.unused {
+				t.Errorf("probe used the proxy = %v, want %v", used, !tt.unused)
+			}
+		})
 	}
 }
 
