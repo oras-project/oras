@@ -173,7 +173,7 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 	_ = cmd.MarkFlagRequired("output")
 	// optional flags
 	cmd.Flags().BoolVarP(&opts.includeReferrers, "include-referrers", "", false, "back up the artifact with its referrers (e.g., attestations, SBOMs)")
-	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the backup process without downloading any layers or writing the output")
+	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the backup process, fetching only manifests and without writing the output")
 	opts.FlagDescription = "back up only the manifests matching the platforms"
 	opts.EnableDistributionSpecFlag()
 	// apply flags
@@ -472,6 +472,10 @@ func checkBackupOutput(output string, format outputFormat) error {
 			return fp.Close()
 		case !fi.IsDir():
 			return fmt.Errorf("failed to prepare OCI store for backup: the output path %q already exists and is not a directory", output)
+		}
+		// a backup writes blobs and the index into an existing directory output
+		if err := checkWritable(output); err != nil {
+			return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
 		}
 		// a backup reads the index of an existing directory output
 		return checkLayoutIndex(output)

@@ -2089,6 +2089,15 @@ func Test_checkBackupOutput_changesNothing(t *testing.T) {
 	if got, err := os.ReadFile(existing); err != nil || string(got) != "old content" {
 		t.Errorf("backup.tar = %q, %v, want the original content", got, err)
 	}
+
+	// an existing directory output is left as it was
+	output := t.TempDir()
+	if err := checkBackupOutput(output, outputFormatDir); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(output); err != nil || len(entries) != 0 {
+		t.Errorf("output directory holds %v, %v, want nothing", entries, err)
+	}
 }
 
 func Test_graphSize_skipsForeignLayers(t *testing.T) {

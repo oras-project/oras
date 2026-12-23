@@ -59,6 +59,17 @@ func Test_checkBackupOutput_readOnly(t *testing.T) {
 		}
 	})
 
+	t.Run("read-only directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+		if err := checkBackupOutput(dir, outputFormatDir); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("checkBackupOutput() error = %v, want %v", err, fs.ErrPermission)
+		}
+	})
+
 	t.Run("read-only tar archive", func(t *testing.T) {
 		output := filepath.Join(t.TempDir(), "backup.tar")
 		if err := os.WriteFile(output, []byte("old content"), 0400); err != nil {
