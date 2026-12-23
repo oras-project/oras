@@ -919,7 +919,7 @@ func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenTLSSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer httpServer.Close()
@@ -933,7 +933,7 @@ func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenTLSSucceeds(t *testing.T) {
 }
 
 func TestProbeInsecurePlainHTTP_explicitPortDoesNotTryPort80(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer ts.Close()
