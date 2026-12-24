@@ -256,7 +256,7 @@ oras restore --input base-images.tar \
 **Pattern syntax:** `[<registry>/]<repository>[:<tag>]`
 
 - A pattern is split into a repository part and a tag part at the last `:` that comes after the last `/`. A `:` before the last `/` belongs to a registry port, so `registry.lan:5000/app` has no tag part and `registry.lan:5000/app:v1` has the tag part `v1`
-- The repository part matches a stored `<registry>/<repository>` either in full or without its registry, so the registry is optional
+- The repository part matches a stored `<registry>/<repository>` either in full or without its registry, so the registry is optional. Its first path component is read as a registry when it contains a `.` or a `:` or is `localhost`, as in the ORAS reference parser; such a pattern matches only in full. `ghcr.io/*` therefore selects repositories from `ghcr.io`, not a repository whose path starts with `ghcr.io/` on another registry (such as one restored with `--preserve-source-registry`). To select those, give the full reference, e.g. `airgap.internal.company/ghcr.io/*`
 - The tag part matches the stored tag. Without a tag part, every tag of the matching repositories is selected
 - `*` matches any sequence of characters, including `/`, within the part it appears in. Because the parts are split first, `*` never crosses from the repository into the tag: `library/alpine*` matches `library/alpine` and `library/alpine-edge`, with all their tags, and `library/alpine:3.*` matches tags of `library/alpine` starting with `3.`
 - Patterns are compared literally against the stored references. Docker Hub short names are not expanded, so `alpine` does not match `docker.io/library/alpine`; use `library/alpine`. When a pattern matches nothing, the error lists stored repositories whose last path component equals the pattern's, e.g. "did you mean `library/alpine`?"
@@ -397,9 +397,9 @@ The source host is turned into a valid repository path component:
 - A port separator `:` is replaced by `_`, e.g. `registry.lan:5000/app` → `airgap.internal.company/registry.lan_5000/app`. Host names cannot contain `_`, so this cannot collide with another host.
 - An IPv6 literal host (e.g. `[::1]:5000`) cannot be encoded and fails before anything is pushed; use a rules file (Mode 3) for those repositories.
 
-The resulting target repository, including any namespace and the encoded host, must stay within the distribution-spec limit of 255 characters; a longer name fails before anything is pushed.
+The full target name, `<target-registry>/<repository>` including any namespace and the encoded host, must stay within 255 characters, the limit that the distribution-spec notes many clients impose; a longer name fails before anything is pushed.
 
-The flag applies to Mode 1 and Mode 2. It cannot be combined with `--rules`, where targets are given in full.
+The flag applies to Mode 1 and Mode 2. It cannot be combined with `--rules`, where targets are given in full. It is also rejected before anything is pushed for a tag-only backup created by an earlier version, which records no source registry to keep.
 
 ### Selective Tag Restoration
 
@@ -554,7 +554,7 @@ This approach:
 - Disambiguates artifacts from different repositories and registries
 - Keeps one backup format, so tools reading backups do not need to handle two layouts for new backups
 
-The value is not limited in length by the OCI Image Spec. In practice it is bounded by the distribution-spec limits on its parts: 255 characters for the registry and repository name and 128 characters for a tag.
+The value is not limited in length by the OCI Image Spec. In practice it is bounded by the distribution-spec: tags are limited to 128 characters, and the spec notes that many clients limit the registry host plus `/` plus the repository name to 255 characters.
 
 > [!WARNING]
 > Backups created by this version **cannot be restored** by earlier ORAS CLI versions, which treat the annotation value as a tag. Because `oras backup` and `oras restore` are experimental, this format change is made without an opt-in flag.
@@ -636,7 +636,7 @@ An OCI image layout has no notion of repositories, and tools find referrers in i
 To keep referrers with their repository, the backup stores each repository's referrer lists in the format the [OCI Distribution Specification v1.1](https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema) defines for registries without the Referrers API, the **referrers tag schema**:
 
 - A referrer list is an **image index** whose `manifests` are the descriptors of the subject's **direct** referrers, including each referrer's `artifactType` and annotations.
-- The list is tagged `<alg>-<encoded digest>` of the subject (for example `sha256-5cf1b480…`, with the encoded digest limited to 64 characters as the specification requires) **in the repository it belongs to**. In a multi-repository backup, the tag goes into `org.opencontainers.image.ref.name` as a full reference, like every other entry: `<registry>/<repository>:<alg>-<encoded digest>`.
+- The list is tagged `<alg>-<encoded digest>` of the subject (for example `sha256-5cf1b480…`, with the algorithm truncated to 32 characters and the encoded digest to 64 characters, as the specification requires) **in the repository it belongs to**. In a multi-repository backup, the tag goes into `org.opencontainers.image.ref.name` as a full reference, like every other entry: `<registry>/<repository>:<alg>-<encoded digest>`.
 - Referrers of referrers are not flattened into the list. Each subject that has referrers gets its own list, as it would in a registry. For an image index, the manifests it lists get their own lists too.
 
 No new annotation is defined, and the size of a list does not affect `index.json`: each list is a separate blob, and `index.json` holds one entry per repository and subject.
@@ -692,7 +692,7 @@ Pulled tag localhost:5000/other/app:1.0 with 0 referrer(s)
 
 #### Restore Behavior
 
-`oras restore` treats an entry as a referrer list, not as a tag, when its tag has the form `<alg>-<encoded digest>`, its content is an image index, and the digest is that of a manifest in the backup. Referrer lists are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags.
+`oras restore` treats an entry as a referrer list, not as a tag, when its tag has the form `<alg>-<encoded digest>`, its content is an image index, and the digest is that of a manifest in the backup. Because the specification truncates the tag, the digest is matched by prefix: the tag's algorithm and encoded parts must equal the first 32 and 64 characters of those of the manifest's digest. For `sha256` this is an exact match; for longer digests such as `sha512`, a tag may match more than one manifest. Restore therefore also checks the `subject` of each referrer it pushes and keeps only those whose subject is the manifest being restored, as clients of the referrers tag schema do. Referrer lists are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags.
 
 For each tag it restores, only the referrers reachable through that repository's lists are restored and counted. A subject without a list in that repository has no referrers there. With `--exclude-referrers`, referrer lists are ignored and no referrers are restored.
 
@@ -841,12 +841,12 @@ Other validation errors, all raised before any artifact is copied:
 
 - **Removed registry flags**: any of the flags listed in [Removed Flags](#removed-flags), with an error that names the per-registry replacement
 - **Target collisions**: two source repositories map to the same target repository (see [Collisions](#collisions))
-- **Invalid target names**: a target repository that is not a valid repository name or is longer than 255 characters, including an IPv6 source host with `--preserve-source-registry` (see [Keeping the Source Registry in the Target Path](#keeping-the-source-registry-in-the-target-path))
+- **Invalid target names**: a target repository that is not a valid repository name, or whose full name `<target-registry>/<repository>` is longer than 255 characters, including an IPv6 source host with `--preserve-source-registry` (see [Keeping the Source Registry in the Target Path](#keeping-the-source-registry-in-the-target-path))
 - **Tag conflicts**: two sources write the same tag to the same target repository
 - **Tag or digest in the restore target**: the positional argument must be `<target-registry>[/<namespace>]`; use `--include` to select tags
 - **Unmatched patterns**: an `--include` pattern that matches nothing in the backup
 - **Missing target repository**: a backup created by an earlier version (tag-only `ref.name`) restored to a bare registry such as `target.com`
-- **Conflicting options**: `--preserve-source-registry` or `--include` used together with `--rules`
+- **Conflicting options**: `--preserve-source-registry` or `--include` used together with `--rules`, or `--preserve-source-registry` used with a tag-only backup created by an earlier version
 
 ## Authentication Handling
 
