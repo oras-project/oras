@@ -80,8 +80,8 @@ All artifacts in the backup are restored unless --include is used. Each --includ
 any sequence of characters within the repository or the tag.
 
 With --rules, a JSON rules file maps each source repository <registry>/<repository> in the backup to a target
-repository instead, and no target is given. Repositories that no rule maps are not restored. All targets must be on
-the same registry. For example:
+repository instead, and no target is given. Repositories that no rule maps are not restored. Targets can be on
+different registries. For example:
 
   {
     "settings": {"exclude-referrers": false},
@@ -160,7 +160,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 					}
 				}
 				// the rules name every target, all on one registry
-				opts.rules, opts.target, err = loadRestoreRules(opts.rulesPath)
+				opts.rules, err = loadRestoreRules(opts.rulesPath)
 				if err != nil {
 					return err
 				}
@@ -398,7 +398,11 @@ func doRestore(
 	}
 
 	duration := time.Since(startTime)
-	return metadataHandler.OnRestoreCompleted(len(tags), opts.target, duration)
+	completedTargets := []string{opts.target}
+	if opts.rules != nil {
+		completedTargets = opts.rules.targetRegistries()
+	}
+	return metadataHandler.OnRestoreCompleted(len(tags), completedTargets, duration)
 }
 
 // warnIfReplacingIndex warns when pushing a single manifest would narrow an

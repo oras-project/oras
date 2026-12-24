@@ -776,6 +776,28 @@ var _ = Describe("ORAS users:", func() {
 			Expect(strings.Fields(string(tags))).To(ConsistOf(foobar.Tag, "stable"))
 		})
 
+		It("should restore repositories to targets on several registries with a rules file", func() {
+			ns := restoreTestRepo("multi-registry-rules")
+			backupDir := newMultiRepoBackup("backup-multi-registry-rules",
+				"src.example.com/"+ns+"/a:"+foobar.Tag,
+				"src.example.com/"+ns+"/b:"+foobar.Tag)
+			targetRepo := restoreTestRepo("multi-registry-rules-target")
+			targetA := RegistryRef(ZOTHost, targetRepo, "")
+			targetB := RegistryRef(FallbackHost, targetRepo, "")
+			rules := writeRules(fmt.Sprintf(`{"mappings": [
+				{"source": "src.example.com/%[1]s/a", "target": %[2]q},
+				{"source": "src.example.com/%[1]s/b", "target": %[3]q}
+			]}`, ns, targetA, targetB))
+
+			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules).
+				MatchKeyWords("Successfully restored 2 tag(s)", fmt.Sprintf("%q, %q", ZOTHost, FallbackHost)).
+				Exec()
+
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			CompareRef(srcRef, targetA+":"+foobar.Tag)
+			CompareRef(srcRef, targetB+":"+foobar.Tag)
+		})
+
 		It("should fail before pushing when a rules file maps two repositories to the same tag", func() {
 			ns := restoreTestRepo("multi-repo-rules-conflict")
 			backupDir := newMultiRepoBackup("backup-rules-conflict",

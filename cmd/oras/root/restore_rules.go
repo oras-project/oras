@@ -69,95 +69,97 @@ func rulesConflictError(what string) error {
 	}
 }
 
-// loadRestoreRules reads and validates the rules file at path. It returns the
-// rules and the registry that every target is on.
-func loadRestoreRules(path string) (*restoreRules, string, error) {
+// loadRestoreRules reads and validates the rules file at path.
+func loadRestoreRules(path string) (*restoreRules, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to read rules file %q: %w", path, err)
+		return nil, fmt.Errorf("failed to read rules file %q: %w", path, err)
 	}
 	data = jsonutil.TrimBOM(data)
 	var rules restoreRules
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&rules); err != nil {
-		return nil, "", fmt.Errorf("invalid rules file %q: %w", path, err)
+		return nil, fmt.Errorf("invalid rules file %q: %w", path, err)
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return nil, "", fmt.Errorf("invalid rules file %q: unexpected data after the rules", path)
+		return nil, fmt.Errorf("invalid rules file %q: unexpected data after the rules", path)
 	}
 	// encoding/json keeps only the last value of a repeated key, so a repeated
 	// key, e.g. a second "target" or a "Target", would silently replace the
 	// earlier value. Tags are case-sensitive, so "v1" and "V1" can both be in
 	// "tag-mappings".
 	if err := jsonutil.CheckDuplicateFields(data, "tag-mappings"); err != nil {
-		return nil, "", fmt.Errorf("invalid rules file %q: %w", path, err)
+		return nil, fmt.Errorf("invalid rules file %q: %w", path, err)
 	}
-	registry, err := rules.validate()
-	if err != nil {
-		return nil, "", fmt.Errorf("invalid rules file %q: %w", path, err)
+	if err := rules.validate(); err != nil {
+		return nil, fmt.Errorf("invalid rules file %q: %w", path, err)
 	}
-	return &rules, registry, nil
+	return &rules, nil
 }
 
-// validate checks the rules and returns the registry that every target is on.
-func (r *restoreRules) validate() (string, error) {
+// validate checks the rules.
+func (r *restoreRules) validate() error {
 	if r.Settings.FailFast != nil && !*r.Settings.FailFast {
-		return "", errors.New(`"fail-fast": false is not supported yet`)
+		return errors.New(`"fail-fast": false is not supported yet`)
 	}
 	if len(r.Mappings) == 0 {
-		return "", errors.New("no mappings")
+		return errors.New("no mappings")
 	}
-	var registry string
 	sources := make(map[string]bool, len(r.Mappings))
 	for i := range r.Mappings {
 		rule := &r.Mappings[i]
 		source, err := parseRuleRepository(rule.Source)
 		if err != nil {
-			return "", fmt.Errorf("mapping %d: invalid source: %w", i+1, err)
+			return fmt.Errorf("mapping %d: invalid source: %w", i+1, err)
 		}
 		if sources[source.String()] {
-			return "", fmt.Errorf("mapping %d: source %q is mapped more than once", i+1, rule.Source)
+			return fmt.Errorf("mapping %d: source %q is mapped more than once", i+1, rule.Source)
 		}
 		sources[source.String()] = true
 		rule.Source = source.String()
 
 		target, err := parseRuleRepository(rule.Target)
 		if err != nil {
-			return "", fmt.Errorf("mapping %d: invalid target: %w", i+1, err)
+			return fmt.Errorf("mapping %d: invalid target: %w", i+1, err)
 		}
 		if len(target.Repository) > maxRepositoryLength {
-			return "", fmt.Errorf("mapping %d: target repository %q is longer than %d characters", i+1, rule.Target, maxRepositoryLength)
+			return fmt.Errorf("mapping %d: target repository %q is longer than %d characters", i+1, rule.Target, maxRepositoryLength)
 		}
 		rule.Target = target.String()
-		if registry == "" {
-			registry = target.Registry
-		} else if target.Registry != registry {
-			return "", &oerrors.Error{
-				Err:            fmt.Errorf("targets on more than one registry are not supported yet: %q and %q", registry, target.Registry),
-				Recommendation: "Use one rules file for each target registry",
-			}
-		}
 
 		for _, tag := range rule.Tags {
 			if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
-				return "", fmt.Errorf("mapping %d: invalid tag %q: %w", i+1, tag, err)
+				return fmt.Errorf("mapping %d: invalid tag %q: %w", i+1, tag, err)
 			}
 		}
 		for _, from := range slices.Sorted(maps.Keys(rule.TagMappings)) {
 			for _, tag := range []string{from, rule.TagMappings[from]} {
 				if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
-					return "", fmt.Errorf("mapping %d: invalid tag %q in tag-mappings: %w", i+1, tag, err)
+					return fmt.Errorf("mapping %d: invalid tag %q in tag-mappings: %w", i+1, tag, err)
 				}
 			}
 			// a tag that "tags" leaves out is not restored, so its mapping
 			// would silently do nothing
 			if len(rule.Tags) > 0 && !slices.Contains(rule.Tags, from) {
-				return "", fmt.Errorf(`mapping %d: tag %q in tag-mappings is not in "tags", so it would not be restored`, i+1, from)
+				return fmt.Errorf(`mapping %d: tag %q in tag-mappings is not in "tags", so it would not be restored`, i+1, from)
 			}
 		}
 	}
-	return registry, nil
+	return nil
+}
+
+// targetRegistries returns the registries of the targets, in the order of the
+// mappings.
+func (r *restoreRules) targetRegistries() []string {
+	var registries []string
+	for _, rule := range r.Mappings {
+		registry, _, _ := strings.Cut(rule.Target, "/")
+		if !slices.Contains(registries, registry) {
+			registries = append(registries, registry)
+		}
+	}
+	return registries
 }
 
 // parseRuleRepository parses a repository <registry>/<repository> in a rules

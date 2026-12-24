@@ -87,7 +87,7 @@ func (h *RecordingRestoreMetadataHandler) OnArtifactPushed(string, string, int) 
 	return h.ArtifactPushedErr
 }
 
-func (h *RecordingRestoreMetadataHandler) OnRestoreCompleted(int, string, time.Duration) error {
+func (h *RecordingRestoreMetadataHandler) OnRestoreCompleted(int, []string, time.Duration) error {
 	h.Recorder.Record("OnRestoreCompleted")
 	return h.CompletedErr
 }

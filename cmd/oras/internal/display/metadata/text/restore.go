@@ -17,6 +17,7 @@ package text
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,11 +84,16 @@ func (rh *RestoreHandler) OnArtifactPushed(srcRef, dstRef string, referrerCount 
 }
 
 // OnRestoreCompleted implements metadata.RestoreHandler.
-func (rh *RestoreHandler) OnRestoreCompleted(tagsCount int, repo string, duration time.Duration) error {
-	if rh.dryRun {
-		return rh.printer.Printf("Dry run complete: %d tag(s) would be restored to %q (no data pushed)\n", tagsCount, repo)
+func (rh *RestoreHandler) OnRestoreCompleted(tagsCount int, targets []string, duration time.Duration) error {
+	quoted := make([]string, len(targets))
+	for i, target := range targets {
+		quoted[i] = strconv.Quote(target)
 	}
-	return rh.printer.Printf("Successfully restored %d tag(s) to %q in %s\n", tagsCount, repo, humanize.FormatDuration(duration))
+	to := strings.Join(quoted, ", ")
+	if rh.dryRun {
+		return rh.printer.Printf("Dry run complete: %d tag(s) would be restored to %s (no data pushed)\n", tagsCount, to)
+	}
+	return rh.printer.Printf("Successfully restored %d tag(s) to %s in %s\n", tagsCount, to, humanize.FormatDuration(duration))
 }
 
 // Render implements metadata.RestoreHandler.

@@ -247,6 +247,17 @@ func TestRestoreHandler_OnArtifactPushed(t *testing.T) {
 	}
 }
 
+func TestRestoreHandler_OnRestoreCompleted_severalTargets(t *testing.T) {
+	out := &bytes.Buffer{}
+	handler := NewRestoreHandler(output.NewPrinter(out, os.Stderr), false)
+	if err := handler.OnRestoreCompleted(3, []string{"registry-a.example.com", "registry-b.example.com"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "Successfully restored 3 tag(s) to \"registry-a.example.com\", \"registry-b.example.com\" in 1s\n"; got != want {
+		t.Errorf("OnRestoreCompleted() got = %q, want %q", got, want)
+	}
+}
+
 func TestRestoreHandler_OnRestoreCompleted(t *testing.T) {
 	tagsCount := 5
 	repo := "example.com/myrepo"
@@ -277,7 +288,7 @@ func TestRestoreHandler_OnRestoreCompleted(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
 			handler := NewRestoreHandler(printer, tt.dryRun)
-			if err := handler.OnRestoreCompleted(tagsCount, repo, duration); (err != nil) != tt.wantErr {
+			if err := handler.OnRestoreCompleted(tagsCount, []string{repo}, duration); (err != nil) != tt.wantErr {
 				t.Errorf("OnRestoreCompleted() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if !tt.wantErr {

@@ -131,7 +131,7 @@ type RestoreHandler interface {
 	// selector, such as --include, does not select.
 	OnRepositoriesSkipped(repos []string, selector string) error
 	OnArtifactPushed(srcRef, dstRef string, referrerCount int) error
-	OnRestoreCompleted(tagsCount int, repo string, duration time.Duration) error
+	OnRestoreCompleted(tagsCount int, targets []string, duration time.Duration) error
 }
 
 // BlobPushHandler handles metadata output for blob push events.
