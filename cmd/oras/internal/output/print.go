@@ -72,6 +72,14 @@ func (p *Printer) Printf(format string, a ...any) error {
 	return nil
 }
 
+// PrintErrf prints to the error output concurrent-safely. It is for auxiliary
+// messages, so a failure to print is ignored.
+func (p *Printer) PrintErrf(format string, a ...any) {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	_, _ = fmt.Fprintf(p.err, format, a...)
+}
+
 // PrintVerbose prints when verbose is true.
 func (p *Printer) PrintVerbose(a ...any) error {
 	if !p.Verbose {

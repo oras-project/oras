@@ -17,6 +17,7 @@ package metadata
 
 import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/option"
 )
 
@@ -52,5 +53,10 @@ func (Discard) OnIndexCreated(ocispec.Descriptor) {}
 
 // OnBlobPushed implements BlobPushHandler
 func (Discard) OnBlobPushed(*option.Target) error {
+	return nil
+}
+
+// OnCopySummarized implements CopyHandler.
+func (Discard) OnCopySummarized(*option.BinaryTarget, model.CopySummary) error {
 	return nil
 }

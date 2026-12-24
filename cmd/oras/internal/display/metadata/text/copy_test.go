@@ -21,9 +21,11 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 )
@@ -392,4 +394,77 @@ func TestCopyHandler_Integration(t *testing.T) {
 	if got != expected {
 		t.Errorf("Integration test failed.\nGot:\n%q\nWant:\n%q", got, expected)
 	}
+}
+
+func TestCopyHandler_OnCopySummarized(t *testing.T) {
+	target := &option.BinaryTarget{
+		From: option.Target{Type: option.TargetTypeRemote, RawReference: "localhost:5000/src:v1"},
+		To:   option.Target{Type: option.TargetTypeRemote, RawReference: "localhost:5000/dst:v1"},
+	}
+	const targets = "  Source:      [registry] localhost:5000/src:v1\n  Destination: [registry] localhost:5000/dst:v1\n"
+	tests := []struct {
+		name    string
+		summary model.CopySummary
+		want    string
+	}{
+		{
+			name: "all lines",
+			summary: model.CopySummary{
+				ArtifactRequested:  true,
+				ReferrersRequested: true,
+				Copied:             model.CopyCount{Manifests: 3, Blobs: 1, Bytes: 2048},
+				Referrers:          model.CopyCount{Manifests: 1, Blobs: 2, Bytes: 100},
+				Mounted:            model.CopyCount{Blobs: 1, Bytes: 5 * 1024 * 1024},
+				Skipped:            model.CopyCount{Manifests: 2, Blobs: 1, Bytes: 10},
+				Duration:           7 * time.Second,
+			},
+			want: "Summary:\n" +
+				"  Copied:      3 manifests, 1 blob (2 KB)\n" +
+				"  Referrers:   1 manifest, 2 blobs (100 B)\n" +
+				"  Mounted:     1 blob (5 MB)\n" +
+				"  Skipped:     2 manifests, 1 blob (already at the destination)\n" +
+				"  Duration:    7s\n" + targets,
+		},
+		{
+			name: "only skipped blobs",
+			summary: model.CopySummary{
+				ArtifactRequested: true,
+				Skipped:           model.CopyCount{Blobs: 2},
+				Duration:          time.Millisecond,
+			},
+			want: "Summary:\n" +
+				"  Copied:      0 manifests, 0 blobs (0 B)\n" +
+				"  Skipped:     2 blobs (already at the destination)\n" +
+				"  Duration:    1ms\n" + targets,
+		},
+		{
+			name:    "only referrers requested and none copied",
+			summary: model.CopySummary{ReferrersRequested: true, Duration: time.Millisecond},
+			want: "Summary:\n" +
+				"  Referrers:   0 manifests, 0 blobs (0 B)\n" +
+				"  Duration:    1ms\n" + targets,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			handler := NewCopyHandler(output.NewPrinter(&stdout, &stderr))
+			if err := handler.OnCopySummarized(target, tt.summary); err != nil {
+				t.Fatalf("OnCopySummarized() error = %v", err)
+			}
+			if got := stderr.String(); got != tt.want {
+				t.Errorf("error output = %q, want %q", got, tt.want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("standard output = %q, want none", stdout.String())
+			}
+		})
+	}
+
+	t.Run("failure to print is ignored", func(t *testing.T) {
+		handler := NewCopyHandler(output.NewPrinter(&bytes.Buffer{}, &errorWriter{}))
+		if err := handler.OnCopySummarized(target, model.CopySummary{}); err != nil {
+			t.Errorf("OnCopySummarized() error = %v, want nil", err)
+		}
+	})
 }

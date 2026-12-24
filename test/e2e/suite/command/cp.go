@@ -230,6 +230,24 @@ var _ = Describe("1.1 registry users:", func() {
 			CompareRef(src, dst)
 		})
 
+		It("should print a summary to stderr", func() {
+			src := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			dst := RegistryRef(ZOTHost, cpTestRepo("summary"), "copied")
+			out := ORAS("cp", src, dst).
+				MatchErrKeyWords("Summary:", "Copied:", "1 manifest, ", "Duration:", "Source:", src, "Destination:", dst).
+				Exec().Out
+			Expect(out).ShouldNot(gbytes.Say("Summary:"))
+			ORAS("cp", src, dst).
+				MatchErrKeyWords("0 manifests, 0 blobs (0 B)", "Skipped:", "1 manifest (already at the destination)").
+				WithDescription("copy again when everything exists").Exec()
+		})
+
+		It("should print the copied referrers in the summary", func() {
+			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
+			ORAS("cp", "--include-referrers", src, RegistryRef(ZOTHost, cpTestRepo("summary-referrers"), "copied")).
+				MatchErrKeyWords("Copied:", "1 manifest, ", "Referrers:", "2 manifests, ").Exec()
+		})
+
 		It("should copy an image to a new repository via digest", func() {
 			src := RegistryRef(ZOTHost, ImageRepo, foobar.Digest)
 			dst := RegistryRef(ZOTHost, cpTestRepo("digest"), "copiedTag")
