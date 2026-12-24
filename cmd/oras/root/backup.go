@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -342,22 +343,15 @@ func doBackup(
 		if err := metadataHandler.OnTagsFound(set.tags); err != nil {
 			return fail(i, before, err)
 		}
-		if opts.dryRun {
-			fetcher = set.src
-		}
 
 		repoStats := newDigestCounter()
 		if opts.dryRun {
-			referrerCounts, nodesByTag, err := inspectBackupTags(ctx, opts, set)
+			referrerCounts, tagCounts, tagSizes, err := inspectBackupTags(ctx, opts, set, stats, repoStats)
 			if err != nil {
 				return fail(i, before, err)
 			}
 			for j, tag := range set.tags {
-				tagCount, tagSize, err := stats.add(ctx, fetcher, nodesByTag[j], repoStats)
-				if err != nil {
-					return fail(i, before, fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, set.repository, err))
-				}
-				if err := metadataHandler.OnArtifactPulled(set.repository+":"+tag, referrerCounts[j], tagCount, tagSize); err != nil {
+				if err := metadataHandler.OnArtifactPulled(set.repository+":"+tag, referrerCounts[j], tagCounts[j], tagSizes[j]); err != nil {
 					return fail(i, before, err)
 				}
 			}
@@ -475,9 +469,9 @@ func backupOneTag(
 	return referrerCount, nodes, nil
 }
 
-// inspectBackupTags finds the referrers and graph nodes of every tag in set
+// inspectBackupTags finds the referrers and estimated size of every tag in set
 // without writing a backup. Up to --concurrency tags are inspected at a time.
-func inspectBackupTags(ctx context.Context, opts *backupOptions, set backupSet) ([]int, [][]ocispec.Descriptor, error) {
+func inspectBackupTags(ctx context.Context, opts *backupOptions, set backupSet, stats *backupStats, repoStats *digestCounter) ([]int, []int, []int64, error) {
 	limit := opts.Concurrency.Concurrency
 	if limit <= 0 {
 		limit = 8 // the default of --concurrency
@@ -486,7 +480,8 @@ func inspectBackupTags(ctx context.Context, opts *backupOptions, set backupSet) 
 	g.SetLimit(limit)
 
 	referrerCounts := make([]int, len(set.tags))
-	nodesByTag := make([][]ocispec.Descriptor, len(set.tags))
+	tagCounts := make([]int, len(set.tags))
+	tagSizes := make([]int64, len(set.tags))
 	for i, tag := range set.tags {
 		g.Go(func() error {
 			nodes := []ocispec.Descriptor{set.roots[i]}
@@ -510,15 +505,20 @@ func inspectBackupTags(ctx context.Context, opts *backupOptions, set backupSet) 
 					return fmt.Errorf("failed to find referrers of tag %q from %q: %w", tag, set.repository, err)
 				}
 			}
+			tagCount, tagSize, err := stats.add(ctx, set.src, nodes, repoStats)
+			if err != nil {
+				return fmt.Errorf("failed to estimate the size of tag %q from %q: %w", tag, set.repository, err)
+			}
 			referrerCounts[i] = referrerCount
-			nodesByTag[i] = nodes
+			tagCounts[i] = tagCount
+			tagSizes[i] = tagSize
 			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return referrerCounts, nodesByTag, nil
+	return referrerCounts, tagCounts, tagSizes, nil
 }
 
 // recordedReferrerDescriptors returns the referrers recorded for root and its
@@ -554,6 +554,7 @@ func reportPartialBackup(
 			succeeded++
 		}
 	}
+	written := false
 	if succeeded > 0 && !opts.dryRun {
 		if opts.outputFormat == outputFormatTar && opts.outputExisted {
 			// Keep the previous archive. The partial layout lives in a temporary
@@ -563,9 +564,12 @@ func reportPartialBackup(
 			if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
 				return fmt.Errorf("%w; failed to keep the partial backup: %w", err, finalizeErr)
 			}
-			if reportErr := metadataHandler.OnBackupPartial(results); reportErr != nil {
-				logger.Debugf("failed to report the partial backup: %v", reportErr)
-			}
+			written = true
+		}
+	}
+	if !opts.dryRun && len(results) > 1 {
+		if reportErr := metadataHandler.OnBackupPartial(results, written); reportErr != nil {
+			logger.Debugf("failed to report the partial backup: %v", reportErr)
 		}
 	}
 	if rec := backupFailureRecommendation(failedRepo, err); rec != "" {
@@ -681,6 +685,7 @@ func isBackupAuthError(err error) bool {
 
 // digestCounter counts unique descriptors and their total size.
 type digestCounter struct {
+	mu      sync.Mutex
 	digests map[digest.Digest]struct{}
 	count   int
 	size    int64
@@ -691,6 +696,8 @@ func newDigestCounter() *digestCounter {
 }
 
 func (c *digestCounter) add(desc ocispec.Descriptor) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if _, ok := c.digests[desc.Digest]; ok {
 		return false
 	}

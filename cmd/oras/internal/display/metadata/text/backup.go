@@ -131,14 +131,20 @@ func (bh *BackupHandler) OnRepositoryCompleted(_ string, tagCount, artifactCount
 }
 
 // OnBackupPartial implements metadata.BackupHandler.
-func (bh *BackupHandler) OnBackupPartial(results []metadata.BackupRepositoryResult) error {
+func (bh *BackupHandler) OnBackupPartial(results []metadata.BackupRepositoryResult, written bool) error {
 	succeeded := 0
 	for _, result := range results {
 		if !result.Failed && !result.Skipped {
 			succeeded++
 		}
 	}
-	if err := bh.printer.Printf("Partial backup created: %d of %d repositories backed up successfully\n", succeeded, len(results)); err != nil {
+	header := "Backup failed"
+	if written {
+		header = "Partial backup created"
+	} else if succeeded > 0 {
+		header = "Partial backup not written"
+	}
+	if err := bh.printer.Printf("%s: %d of %d repositories backed up successfully\n", header, succeeded, len(results)); err != nil {
 		return err
 	}
 	for _, result := range results {

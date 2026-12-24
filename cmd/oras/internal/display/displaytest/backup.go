@@ -94,7 +94,7 @@ func (h *RecordingBackupMetadataHandler) OnRepositoryCompleted(string, int, int,
 	return nil
 }
 
-func (h *RecordingBackupMetadataHandler) OnBackupPartial([]metadata.BackupRepositoryResult) error {
+func (h *RecordingBackupMetadataHandler) OnBackupPartial([]metadata.BackupRepositoryResult, bool) error {
 	h.Recorder.Record("OnBackupPartial")
 	return nil
 }

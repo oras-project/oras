@@ -131,7 +131,7 @@ type BackupHandler interface {
 	OnTarExported(path string, size int64) error
 	OnBackupSizeEstimated(size int64) error
 	OnBackupCompleted(tagsCount int, size int64, path string, duration time.Duration) error
-	OnBackupPartial(results []BackupRepositoryResult) error
+	OnBackupPartial(results []BackupRepositoryResult, written bool) error
 }
 
 // RestoreHandler handles metadata output for restore events.

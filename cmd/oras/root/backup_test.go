@@ -1580,7 +1580,7 @@ func (m *mockBackupHandler) OnBackupCompleted(_ int, _ int64, _ string, _ time.D
 	return nil
 }
 
-func (m *mockBackupHandler) OnBackupPartial(_ []metadata.BackupRepositoryResult) error {
+func (m *mockBackupHandler) OnBackupPartial(_ []metadata.BackupRepositoryResult, _ bool) error {
 	m.calls = append(m.calls, "OnBackupPartial")
 	return nil
 }
@@ -2280,12 +2280,12 @@ func Test_doBackup_dryRunConcurrency(t *testing.T) {
 		manifests = append(manifests, desc)
 	}
 
-	run := func(t *testing.T, concurrency int, delay func(ocispec.Descriptor) time.Duration) (*orderedBackupHandler, *slowFetchTarget) {
+	run := func(t *testing.T, concurrency int, delay func(ocispec.Descriptor) time.Duration, includeReferrers bool) (*orderedBackupHandler, *slowFetchTarget) {
 		t.Helper()
 		src := &slowFetchTarget{GraphTarget: repo, delay: delay}
 		opts := &backupOptions{
 			output:           filepath.Join(t.TempDir(), "backup"),
-			includeReferrers: true,
+			includeReferrers: includeReferrers,
 			dryRun:           true,
 			sources:          []backupSource{{repository: "localhost:5000/a", tags: tags}},
 		}
@@ -2303,21 +2303,23 @@ func Test_doBackup_dryRunConcurrency(t *testing.T) {
 	shortDelay := func(ocispec.Descriptor) time.Duration { return 20 * time.Millisecond }
 
 	t.Run("same results at any concurrency", func(t *testing.T) {
-		one, _ := run(t, 1, noDelay)
-		many, _ := run(t, 4, noDelay)
+		one, _ := run(t, 1, noDelay, true)
+		many, _ := run(t, 4, noDelay, true)
 		if !reflect.DeepEqual(one.counts, many.counts) || one.size != many.size {
 			t.Errorf("concurrency 4 reported %v and %d, want %v and %d as with concurrency 1", many.counts, many.size, one.counts, one.size)
 		}
 	})
 
 	t.Run("fetches at most --concurrency tags at a time", func(t *testing.T) {
-		_, src := run(t, 3, shortDelay)
-		if got := src.max.Load(); got < 2 || got > 3 {
-			t.Errorf("fetches in progress at once = %d, want 2 or 3", got)
-		}
-		_, src = run(t, 1, shortDelay)
-		if got := src.max.Load(); got != 1 {
-			t.Errorf("fetches in progress at once = %d, want 1", got)
+		for _, includeReferrers := range []bool{false, true} {
+			_, src := run(t, 3, shortDelay, includeReferrers)
+			if got := src.max.Load(); got < 2 || got > 3 {
+				t.Errorf("includeReferrers=%v: fetches in progress at once = %d, want 2 or 3", includeReferrers, got)
+			}
+			_, src = run(t, 1, shortDelay, includeReferrers)
+			if got := src.max.Load(); got != 1 {
+				t.Errorf("includeReferrers=%v: fetches in progress at once = %d, want 1", includeReferrers, got)
+			}
 		}
 	})
 
@@ -2328,7 +2330,7 @@ func Test_doBackup_dryRunConcurrency(t *testing.T) {
 				return 100 * time.Millisecond
 			}
 			return 0
-		})
+		}, true)
 		want := make([]string, len(tags))
 		for i, tag := range tags {
 			want[i] = "localhost:5000/a:" + tag
@@ -2422,7 +2424,7 @@ func Test_doBackup_failedRepositoryLeavesNoTags(t *testing.T) {
 	}
 }
 
-func Test_doBackup_firstRepositoryFailureIsNotPartial(t *testing.T) {
+func Test_doBackup_firstRepositoryFailureIsReported(t *testing.T) {
 	dstRoot := t.TempDir()
 	dst, err := oci.New(dstRoot)
 	if err != nil {
@@ -2448,8 +2450,8 @@ func Test_doBackup_firstRepositoryFailureIsNotPartial(t *testing.T) {
 	if err == nil {
 		t.Fatal("doBackup() error = nil, want the first repository to fail")
 	}
-	if slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
-		t.Errorf("handler calls = %v, want no OnBackupPartial", recorder.Snapshot())
+	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
 	}
 }
 
@@ -2818,8 +2820,8 @@ func Test_doBackup_partialFailureKeepsExistingTar(t *testing.T) {
 	if string(got) != string(want) {
 		t.Errorf("existing tar content = %q, want %q", got, want)
 	}
-	if slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
-		t.Errorf("handler calls = %v, want no OnBackupPartial when the existing tar is kept", recorder.Snapshot())
+	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial when the existing tar is kept", recorder.Snapshot())
 	}
 	if slices.Contains(recorder.Snapshot(), "OnTarExported") {
 		t.Errorf("handler calls = %v, want no OnTarExported when the existing tar is kept", recorder.Snapshot())

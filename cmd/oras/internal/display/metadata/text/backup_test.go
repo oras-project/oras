@@ -296,12 +296,12 @@ func TestBackupHandler_multipleRepositories(t *testing.T) {
 func TestBackupHandler_OnBackupPartial(t *testing.T) {
 	out := &bytes.Buffer{}
 	bh := NewBackupHandler([]string{"localhost:5000/a", "localhost:5000/b", "localhost:5000/c"}, output.NewPrinter(out, os.Stderr), false)
-	err := bh.OnBackupPartial([]metadata.BackupRepositoryResult{
+	results := []metadata.BackupRepositoryResult{
 		{Repository: "localhost:5000/a", TagCount: 1},
 		{Repository: "localhost:5000/b", Failed: true, Reason: "authentication required"},
 		{Repository: "localhost:5000/c", Skipped: true},
-	})
-	if err != nil {
+	}
+	if err := bh.OnBackupPartial(results, true); err != nil {
 		t.Fatal(err)
 	}
 	want := "Partial backup created: 1 of 3 repositories backed up successfully\n" +
@@ -310,6 +310,34 @@ func TestBackupHandler_OnBackupPartial(t *testing.T) {
 		"  - localhost:5000/c (not attempted)\n"
 	if got := out.String(); got != want {
 		t.Errorf("OnBackupPartial() got = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := bh.OnBackupPartial(results, false); err != nil {
+		t.Fatal(err)
+	}
+	want = "Partial backup not written: 1 of 3 repositories backed up successfully\n" +
+		"  ✓ localhost:5000/a (1 tag(s))\n" +
+		"  ✗ localhost:5000/b (authentication required)\n" +
+		"  - localhost:5000/c (not attempted)\n"
+	if got := out.String(); got != want {
+		t.Errorf("OnBackupPartial() unwritten got = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := bh.OnBackupPartial([]metadata.BackupRepositoryResult{
+		{Repository: "localhost:5000/a", Failed: true, Reason: "no tags found"},
+		{Repository: "localhost:5000/b", Skipped: true},
+		{Repository: "localhost:5000/c", Skipped: true},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	want = "Backup failed: 0 of 3 repositories backed up successfully\n" +
+		"  ✗ localhost:5000/a (no tags found)\n" +
+		"  - localhost:5000/b (not attempted)\n" +
+		"  - localhost:5000/c (not attempted)\n"
+	if got := out.String(); got != want {
+		t.Errorf("OnBackupPartial() first failure got = %q, want %q", got, want)
 	}
 }
 

@@ -765,6 +765,7 @@ var _ = Describe("ORAS users:", func() {
 			missing := RegistryRef(ZOTHost, backupTestRepo("partial-tar-missing"), InvalidTag)
 			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag), missing).
 				ExpectFailure().
+				MatchKeyWords("Partial backup not written", repoA, "backed up successfully").
 				MatchErrKeyWords("Error:", InvalidTag).
 				Exec()
 
