@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
@@ -321,5 +322,27 @@ func TestRestoreHandler_Render(t *testing.T) {
 				t.Errorf("Render() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestRestoreHandler_OnRestoreStopped(t *testing.T) {
+	out := &bytes.Buffer{}
+	handler := NewRestoreHandler(output.NewPrinter(out, os.Stderr), false)
+	err := handler.OnRestoreStopped(3, 6, []metadata.RestoreRegistryResult{
+		{Registry: "registry-a.example.com", Restored: 2, Total: 2},
+		{Registry: "registry-b.example.com", Restored: 1, Total: 2},
+		{Registry: "registry-c.example.com", Total: 1, Failed: true},
+		{Registry: "registry-d.example.com", Total: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Restore stopped after 3 of 6 tag(s):\n" +
+		"  ✓ registry-a.example.com (2 of 2 tag(s))\n" +
+		"  - registry-b.example.com (1 of 2 tag(s)): partly restored\n" +
+		"  ✗ registry-c.example.com (0 of 1 tag(s)): failed\n" +
+		"  - registry-d.example.com (0 of 1 tag(s)): not restored\n"
+	if got := out.String(); got != want {
+		t.Errorf("OnRestoreStopped() got = %q, want %q", got, want)
 	}
 }

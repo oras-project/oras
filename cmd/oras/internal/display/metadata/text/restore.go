@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/status/progress/humanize"
 	"oras.land/oras/cmd/oras/internal/output"
 )
@@ -94,6 +95,25 @@ func (rh *RestoreHandler) OnRestoreCompleted(tagsCount int, targets []string, du
 		return rh.printer.Printf("Dry run complete: %d tag(s) would be restored to %s (no data pushed)\n", tagsCount, to)
 	}
 	return rh.printer.Printf("Successfully restored %d tag(s) to %s in %s\n", tagsCount, to, humanize.FormatDuration(duration))
+}
+
+// OnRestoreStopped implements metadata.RestoreHandler.
+func (rh *RestoreHandler) OnRestoreStopped(restoredCount, totalCount int, results []metadata.RestoreRegistryResult) error {
+	var summary strings.Builder
+	fmt.Fprintf(&summary, "Restore stopped after %d of %d tag(s):\n", restoredCount, totalCount)
+	for _, result := range results {
+		mark, status := "✓", ""
+		switch {
+		case result.Failed:
+			mark, status = "✗", ": failed"
+		case result.Restored == 0:
+			mark, status = "-", ": not restored"
+		case result.Restored < result.Total:
+			mark, status = "-", ": partly restored"
+		}
+		fmt.Fprintf(&summary, "  %s %s (%d of %d tag(s))%s\n", mark, result.Registry, result.Restored, result.Total, status)
+	}
+	return rh.printer.Printf("%s", summary.String())
 }
 
 // Render implements metadata.RestoreHandler.

@@ -35,6 +35,7 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
@@ -703,4 +704,107 @@ func Test_doRestore_rulesSeveralRegistries(t *testing.T) {
 	if want := []string{"registry-a.example.com", "registry-b.example.com"}; !reflect.DeepEqual(metadataHandler.targets, want) {
 		t.Errorf("completed targets = %v, want %v", metadataHandler.targets, want)
 	}
+}
+
+// stoppedRestoreHandler records the summary reported when a restore stops.
+type stoppedRestoreHandler struct {
+	displaytest.RecordingRestoreMetadataHandler
+	restored, total int
+	results         []metadata.RestoreRegistryResult
+}
+
+func (h *stoppedRestoreHandler) OnRestoreStopped(restoredCount, totalCount int, results []metadata.RestoreRegistryResult) error {
+	h.restored, h.total, h.results = restoredCount, totalCount, results
+	return h.RecordingRestoreMetadataHandler.OnRestoreStopped(restoredCount, totalCount, results)
+}
+
+func Test_doRestore_rulesStoppedSummary(t *testing.T) {
+	refs := []string{"src.example.com/a:v1", "src.example.com/b:v1", "src.example.com/c:v1", "src.example.com/d:v1"}
+	rulesContent := `{"mappings": [
+		{"source": "src.example.com/a", "target": "registry-a.example.com/app"},
+		{"source": "src.example.com/b", "target": "registry-b.example.com/app"},
+		{"source": "src.example.com/c", "target": "registry-c.example.com/app"},
+		{"source": "src.example.com/d", "target": "registry-d.example.com/app"}
+	]}`
+	run := func(t *testing.T, newTarget func(string) (oras.GraphTarget, error), metadataHandler metadata.RestoreHandler) error {
+		t.Helper()
+		rules, err := loadRestoreRules(writeRulesFile(t, rulesContent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), rules: rules}
+		return doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: &displaytest.CallRecorder{}}, metadataHandler)
+	}
+	newHandler := func() *stoppedRestoreHandler {
+		return &stoppedRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}}}
+	}
+	want := []metadata.RestoreRegistryResult{
+		{Registry: "registry-a.example.com", Restored: 1, Total: 1},
+		{Registry: "registry-b.example.com", Restored: 1, Total: 1},
+		{Registry: "registry-c.example.com", Total: 1, Failed: true},
+		{Registry: "registry-d.example.com", Total: 1},
+	}
+
+	t.Run("push fails", func(t *testing.T) {
+		newTarget, stores := newRestoreTestTargets()
+		handler := newHandler()
+		err := run(t, func(repo string) (oras.GraphTarget, error) {
+			if strings.HasPrefix(repo, "registry-c.example.com/") {
+				return pushFailTarget{memory.New()}, nil
+			}
+			return newTarget(repo)
+		}, handler)
+		if err == nil || !strings.Contains(err.Error(), `to "registry-c.example.com/app:v1"`) {
+			t.Fatalf("doRestore() error = %v, want the push to registry-c to fail", err)
+		}
+		if handler.restored != 2 || handler.total != 4 || !reflect.DeepEqual(handler.results, want) {
+			t.Errorf("summary = %d of %d, %+v, want 2 of 4, %+v", handler.restored, handler.total, handler.results, want)
+		}
+		if _, ok := stores["registry-d.example.com/app"]; ok {
+			t.Error("restore went on after the failure")
+		}
+	})
+
+	t.Run("target cannot be prepared", func(t *testing.T) {
+		newTarget, _ := newRestoreTestTargets()
+		handler := newHandler()
+		err := run(t, func(repo string) (oras.GraphTarget, error) {
+			if strings.HasPrefix(repo, "registry-c.example.com/") {
+				return nil, errors.New("registry unreachable")
+			}
+			return newTarget(repo)
+		}, handler)
+		if err == nil || !strings.Contains(err.Error(), "registry unreachable") {
+			t.Fatalf("doRestore() error = %v, want the target to fail", err)
+		}
+		if !reflect.DeepEqual(handler.results, want) {
+			t.Errorf("summary = %+v, want %+v", handler.results, want)
+		}
+	})
+
+	t.Run("summary error is reported", func(t *testing.T) {
+		newTarget, _ := newRestoreTestTargets()
+		summaryErr := errors.New("display failed")
+		handler := &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}, StoppedErr: summaryErr}
+		err := run(t, func(repo string) (oras.GraphTarget, error) {
+			if strings.HasPrefix(repo, "registry-c.example.com/") {
+				return pushFailTarget{memory.New()}, nil
+			}
+			return newTarget(repo)
+		}, handler)
+		if !errors.Is(err, summaryErr) || !strings.Contains(err.Error(), "registry-c.example.com") {
+			t.Fatalf("doRestore() error = %v, want both the restore and the summary errors", err)
+		}
+	})
+
+	t.Run("no summary on success", func(t *testing.T) {
+		newTarget, _ := newRestoreTestTargets()
+		handler := newHandler()
+		if err := run(t, newTarget, handler); err != nil {
+			t.Fatal(err)
+		}
+		if calls := handler.Recorder.Snapshot(); slices.Contains(calls, "OnRestoreStopped") {
+			t.Errorf("handler calls = %v, want no summary", calls)
+		}
+	})
 }

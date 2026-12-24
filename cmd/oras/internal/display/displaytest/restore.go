@@ -65,6 +65,7 @@ type RecordingRestoreMetadataHandler struct {
 	RepositoriesSkippedErr error
 	ArtifactPushedErr      error
 	CompletedErr           error
+	StoppedErr             error
 }
 
 func (h *RecordingRestoreMetadataHandler) OnTarLoaded(string, int64) error {
@@ -90,6 +91,11 @@ func (h *RecordingRestoreMetadataHandler) OnArtifactPushed(string, string, int) 
 func (h *RecordingRestoreMetadataHandler) OnRestoreCompleted(int, []string, time.Duration) error {
 	h.Recorder.Record("OnRestoreCompleted")
 	return h.CompletedErr
+}
+
+func (h *RecordingRestoreMetadataHandler) OnRestoreStopped(int, int, []metadata.RestoreRegistryResult) error {
+	h.Recorder.Record("OnRestoreStopped")
+	return h.StoppedErr
 }
 
 var _ status.RestoreHandler = (*RecordingRestoreStatusHandler)(nil)
