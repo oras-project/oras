@@ -657,7 +657,7 @@ var _ = Describe("ORAS users:", func() {
 			for _, dryRun := range [][]string{nil, {"--dry-run"}} {
 				args := append([]string{"restore", "--input", backupDir, Flags.ExcludeReferrers, dstRef}, dryRun...)
 				ORAS(args...).ExpectFailure().
-					MatchErrKeyWords("Error:", `"a.example.com/app" and "b.example.com/app" both restore to`, "--preserve-source-registry").
+					MatchErrKeyWords("Error:", `"a.example.com/app" and "b.example.com/app" both restore to`, "--preserve-source-registry", "--rules").
 					Exec()
 			}
 
@@ -906,7 +906,7 @@ var _ = Describe("ORAS users:", func() {
 			// Attempt to restore from empty backup
 			ORAS("restore", "--input", backupDir, dstRef).ExpectFailure().
 				MatchErrKeyWords("Error:", "no tags found").
-				MatchErrKeyWords("oras repo tags --oci-layout"). // test recommendation
+				MatchErrKeyWords("oras repo ls --oci-layout-path", "oras repo tags --oci-layout-path"). // test recommendation
 				Exec()
 		})
 
