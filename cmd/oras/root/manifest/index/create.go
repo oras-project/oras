@@ -166,6 +166,14 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 		return err
 	}
 	if opts.outputPath == "" {
+		// pushIndex ignores a digest reference, because for "index update" it is
+		// the digest of the index before the update
+		if contentutil.IsDigest(opts.Reference) && opts.Reference != desc.Digest.String() {
+			return &oerrors.Error{
+				Err:            fmt.Errorf("the target digest %s does not match the digest %s of the created index", opts.Reference, desc.Digest),
+				Recommendation: "Remove the digest from the target to push the index without tagging it, or specify a tag instead",
+			}
+		}
 		if err := pushIndex(ctx, displayStatus, displayMetadata, target, desc, indexBytes, &opts.Target, opts.extraRefs, opts.GetDisplayReference()); err != nil {
 			return err
 		}
