@@ -150,7 +150,7 @@ func (bh *BackupHandler) OnBackupPartial(results []metadata.BackupRepositoryResu
 	for _, result := range results {
 		switch {
 		case result.Skipped:
-			if err := bh.printer.Printf("  - %s (not attempted)\n", result.Repository); err != nil {
+			if err := bh.printer.Printf("  - %s (not backed up)\n", result.Repository); err != nil {
 				return err
 			}
 		case result.Failed:

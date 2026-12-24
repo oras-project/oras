@@ -109,7 +109,7 @@ With --platform, a multi-platform image is backed up as the manifest for that pl
 
 --dry-run resolves the tags and runs the checks of a backup, then reports the tags, their referrer counts and the estimated size of the backup without writing the output. Only manifests are fetched: the size is computed from the descriptors they list, counting blobs shared between tags once.
 
-When a repository fails, the run stops and that repository is restored to the tags it had before this backup. Repositories that already succeeded are kept. A new tar output is still written with those repositories, and an existing tar output is left unchanged. When several repositories were requested, the command reports which ones succeeded, failed, or were not attempted. A dry run writes nothing and does not report a partial backup.`,
+When a repository fails, the run stops and that repository is restored to the tags it had before this backup. Repositories that already succeeded are kept. A new tar output is still written with those repositories, and an existing tar output is left unchanged. When several repositories were requested, the command reports which ones succeeded, failed, or were not backed up. A dry run writes nothing and does not report a partial backup.`,
 		Example: `  # Back up a single artifact to a directory
   oras backup --output hello localhost:5000/hello:v1
 
@@ -282,13 +282,14 @@ func doBackup(
 	statusHandler status.BackupHandler,
 	metadataHandler metadata.BackupHandler,
 ) error {
-	// Back up one repository at a time so a later failure can keep the
-	// repositories that already succeeded. Blobs shared between repositories
-	// are stored once in the same layout. Backup stays fail-fast, matching
-	// restore's current fail-fast-only rules setting: the first repository
-	// failure stops the run, restores that repository to its previous tags,
-	// keeps the repositories that already succeeded, and reports what
-	// succeeded.
+	// Resolve every repository before copying so a missing tag fails before
+	// earlier repositories are downloaded. Then back up one repository at a
+	// time so a later copy failure can keep the repositories that already
+	// succeeded. Blobs shared between repositories are stored once in the
+	// same layout. Backup stays fail-fast, matching restore's current
+	// fail-fast-only rules setting: the first repository failure stops the
+	// run, restores that repository to its previous tags, keeps the
+	// repositories that already succeeded, and reports what succeeded.
 	if err := metadataHandler.OnBackupStarted(len(opts.sources)); err != nil {
 		return err
 	}
@@ -328,17 +329,25 @@ func doBackup(
 		return stop(index, before, err, true)
 	}
 
+	sets := make([]backupSet, len(opts.sources))
 	for i, source := range opts.sources {
-		if err := metadataHandler.OnRepositoryStarted(i+1, len(opts.sources), source.repository); err != nil {
+		set, err := resolveBackupSet(ctx, opts, logger, newSource, source)
+		if err != nil {
+			results[i].Skipped = false
+			results[i].Failed = true
+			results[i].Reason = backupFailureReason(err)
+			return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, source.repository, err)
+		}
+		sets[i] = set
+	}
+
+	for i, set := range sets {
+		if err := metadataHandler.OnRepositoryStarted(i+1, len(opts.sources), set.repository); err != nil {
 			return stop(i, nil, err, false)
 		}
 		before, err := snapshotBackupTags(ctx, dstOCI)
 		if err != nil {
 			return stop(i, nil, err, false)
-		}
-		set, err := resolveBackupSet(ctx, opts, logger, newSource, source)
-		if err != nil {
-			return fail(i, before, err)
 		}
 		if err := metadataHandler.OnTagsFound(set.tags); err != nil {
 			return fail(i, before, err)
@@ -572,7 +581,7 @@ func reportPartialBackup(
 			logger.Debugf("failed to report the partial backup: %v", reportErr)
 		}
 	}
-	if rec := backupFailureRecommendation(failedRepo, err); rec != "" {
+	if rec := backupFailureRecommendation(failedRepo, opts.Configs, err); rec != "" {
 		return &oerrors.Error{Err: err, Recommendation: rec}
 	}
 	return err
@@ -658,7 +667,7 @@ func restoreBackupSnapshot(ctx context.Context, dst oras.GraphTarget, snapshot m
 	return nil
 }
 
-func backupFailureRecommendation(repository string, err error) string {
+func backupFailureRecommendation(repository string, configs []string, err error) string {
 	if !isBackupAuthError(err) {
 		return ""
 	}
@@ -666,7 +675,20 @@ func backupFailureRecommendation(repository string, err error) string {
 	if i := strings.IndexByte(repository, '/'); i > 0 {
 		host = repository[:i]
 	}
-	return fmt.Sprintf(`Log in with "oras login %s"`, host)
+	login := "oras login " + host
+	for _, path := range configs {
+		login += " --registry-config " + backupCLIArg(path)
+	}
+	return fmt.Sprintf(`Log in with "%s"`, login)
+}
+
+// backupCLIArg quotes arg for a POSIX shell when it is empty or contains
+// characters that would split or expand the login recommendation.
+func backupCLIArg(arg string) string {
+	if arg != "" && !strings.ContainsAny(arg, " \t\n\"'\\$`!") {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'"'"'`) + "'"
 }
 
 func isBackupAuthError(err error) bool {

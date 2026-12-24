@@ -245,6 +245,22 @@ func newBackupTestSource(t *testing.T) oras.GraphTarget {
 	return src
 }
 
+// newBackupTestFetchFailureSource resolves tags but fails to fetch content.
+// The artifact is distinct from newBackupTestSource so a prior repository
+// cannot satisfy the copy from blobs already in the destination.
+func newBackupTestFetchFailureSource(t *testing.T) oras.ReadOnlyGraphTarget {
+	t.Helper()
+	src := memory.New()
+	desc, err := oras.PackManifest(context.Background(), src, oras.PackManifestVersion1_1, "application/example.fail", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Tag(context.Background(), desc, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	return failDigestSource{ReadOnlyGraphTarget: src, digest: desc.Digest}
+}
+
 func Test_doBackup_handlerCalls(t *testing.T) {
 	ctx := context.Background()
 	dstRoot := t.TempDir()
@@ -1701,7 +1717,7 @@ func Test_doBackup_multipleRepositories(t *testing.T) {
 	}
 }
 
-func Test_doBackup_partialFailureKeepsEarlierRepositoryOnResolve(t *testing.T) {
+func Test_doBackup_resolveFailureDoesNotCopyEarlierRepository(t *testing.T) {
 	ctx := context.Background()
 	dstRoot := t.TempDir()
 	dst, err := oci.New(dstRoot)
@@ -1729,8 +1745,11 @@ func Test_doBackup_partialFailureKeepsEarlierRepositoryOnResolve(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `"localhost:5000/b"`) {
 		t.Fatalf("doBackup() error = %v, want no tags found in localhost:5000/b", err)
 	}
-	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
-		t.Errorf("localhost:5000/a:v1 was not kept after localhost:5000/b failed: %v", err)
+	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err == nil {
+		t.Error("localhost:5000/a:v1 was copied before localhost:5000/b failed to resolve")
+	}
+	if slices.Contains(recorder.Snapshot(), "OnArtifactPulled") {
+		t.Errorf("handler calls = %v, want no copy before every repository is resolved", recorder.Snapshot())
 	}
 	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
 		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
@@ -2348,17 +2367,13 @@ func Test_doBackup_partialFailureKeepsSucceededRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := oci.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	sources := map[string]oras.ReadOnlyGraphTarget{
 		"localhost:5000/a": newBackupTestSource(t),
-		"localhost:5000/b": empty,
+		"localhost:5000/b": newBackupTestFetchFailureSource(t),
 	}
 	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
-		{repository: "localhost:5000/b"},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
 	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
@@ -2462,21 +2477,17 @@ func Test_doBackup_partialTarFinalizeFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := oci.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	output := t.TempDir() // a directory cannot be created as the tar archive
 	opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
-		{repository: "localhost:5000/b"},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
 	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
-		return empty, nil
+		return newBackupTestFetchFailureSource(t), nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
@@ -2500,27 +2511,41 @@ func Test_backupFailureReason(t *testing.T) {
 
 func Test_backupFailureRecommendation(t *testing.T) {
 	authErr := &errcode.ErrorResponse{StatusCode: http.StatusUnauthorized}
-	got := backupFailureRecommendation("registry.example.com/app", fmt.Errorf("failed to resolve: %w", authErr))
+	got := backupFailureRecommendation("registry.example.com/app", nil, fmt.Errorf("failed to resolve: %w", authErr))
 	if want := `Log in with "oras login registry.example.com"`; got != want {
 		t.Errorf("backupFailureRecommendation() = %q, want %q", got, want)
 	}
-	if rec := backupFailureRecommendation("registry.example.com/app", errors.New("not found")); rec != "" {
+	got = backupFailureRecommendation("registry.example.com/app", []string{"/tmp/auth.json"}, authErr)
+	if want := `Log in with "oras login registry.example.com --registry-config /tmp/auth.json"`; got != want {
+		t.Errorf("backupFailureRecommendation() = %q, want %q", got, want)
+	}
+	got = backupFailureRecommendation("registry.example.com/app", []string{"/tmp/my auth.json"}, authErr)
+	if want := `Log in with "oras login registry.example.com --registry-config '/tmp/my auth.json'"`; got != want {
+		t.Errorf("backupFailureRecommendation() = %q, want %q", got, want)
+	}
+	got = backupFailureRecommendation("registry.example.com/app", []string{"/tmp/auth.json", "/tmp/fallback.json"}, authErr)
+	if want := `Log in with "oras login registry.example.com --registry-config /tmp/auth.json --registry-config /tmp/fallback.json"`; got != want {
+		t.Errorf("backupFailureRecommendation() = %q, want %q", got, want)
+	}
+	if rec := backupFailureRecommendation("registry.example.com/app", nil, errors.New("not found")); rec != "" {
 		t.Errorf("backupFailureRecommendation() = %q, want empty", rec)
 	}
-	if rec := backupFailureRecommendation("registry.example.com/app", &errcode.ErrorResponse{StatusCode: http.StatusForbidden}); rec != "" {
+	if rec := backupFailureRecommendation("registry.example.com/app", nil, &errcode.ErrorResponse{StatusCode: http.StatusForbidden}); rec != "" {
 		t.Errorf("backupFailureRecommendation() = %q, want empty for 403", rec)
 	}
-	if rec := backupFailureRecommendation("registry.example.com/app", errors.New("unauthorized")); rec != "" {
+	if rec := backupFailureRecommendation("registry.example.com/app", nil, errors.New("unauthorized")); rec != "" {
 		t.Errorf("backupFailureRecommendation() = %q, want empty for an untyped unauthorized message", rec)
 	}
 
-	err := reportPartialBackup(t.TempDir(), &backupOptions{dryRun: true}, logrus.New(),
+	opts := &backupOptions{dryRun: true}
+	opts.Configs = []string{"/tmp/auth.json"}
+	err := reportPartialBackup(t.TempDir(), opts, logrus.New(),
 		&displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}},
 		[]metadata.BackupRepositoryResult{{Repository: "registry.example.com/app", Failed: true}},
 		"registry.example.com/app", authErr)
 	var oerr *oerrors.Error
-	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "oras login registry.example.com") {
-		t.Errorf("reportPartialBackup() error = %v, want a login recommendation", err)
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "oras login registry.example.com") || !strings.Contains(oerr.Recommendation, "--registry-config") {
+		t.Errorf("reportPartialBackup() error = %v, want a login recommendation that includes --registry-config", err)
 	}
 }
 
@@ -2611,21 +2636,17 @@ func Test_doBackup_partialTarKeepsSucceededRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := oci.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	output := filepath.Join(t.TempDir(), "partial.tar")
 	opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
-		{repository: "localhost:5000/b"},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
 	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
-		return empty, nil
+		return newBackupTestFetchFailureSource(t), nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
@@ -2783,10 +2804,6 @@ func Test_doBackup_partialFailureKeepsExistingTar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	empty, err := oci.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	output := filepath.Join(t.TempDir(), "backup.tar")
 	want := []byte("previous complete backup")
 	if err := os.WriteFile(output, want, 0o600); err != nil {
@@ -2798,7 +2815,7 @@ func Test_doBackup_partialFailureKeepsExistingTar(t *testing.T) {
 		outputExisted: true,
 		sources: []backupSource{
 			{repository: "localhost:5000/a", tags: []string{"v1"}},
-			{repository: "localhost:5000/b"},
+			{repository: "localhost:5000/b", tags: []string{"v1"}},
 		},
 	}
 	recorder := &displaytest.CallRecorder{}
@@ -2806,7 +2823,7 @@ func Test_doBackup_partialFailureKeepsExistingTar(t *testing.T) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
-		return empty, nil
+		return newBackupTestFetchFailureSource(t), nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})

@@ -307,7 +307,7 @@ func TestBackupHandler_OnBackupPartial(t *testing.T) {
 	want := "Partial backup created: 1 of 3 repositories backed up successfully\n" +
 		"  ✓ localhost:5000/a (1 tag(s))\n" +
 		"  ✗ localhost:5000/b (authentication required)\n" +
-		"  - localhost:5000/c (not attempted)\n"
+		"  - localhost:5000/c (not backed up)\n"
 	if got := out.String(); got != want {
 		t.Errorf("OnBackupPartial() got = %q, want %q", got, want)
 	}
@@ -319,7 +319,7 @@ func TestBackupHandler_OnBackupPartial(t *testing.T) {
 	want = "Partial backup not written: 1 of 3 repositories backed up successfully\n" +
 		"  ✓ localhost:5000/a (1 tag(s))\n" +
 		"  ✗ localhost:5000/b (authentication required)\n" +
-		"  - localhost:5000/c (not attempted)\n"
+		"  - localhost:5000/c (not backed up)\n"
 	if got := out.String(); got != want {
 		t.Errorf("OnBackupPartial() unwritten got = %q, want %q", got, want)
 	}
@@ -334,8 +334,8 @@ func TestBackupHandler_OnBackupPartial(t *testing.T) {
 	}
 	want = "Backup failed: 0 of 3 repositories backed up successfully\n" +
 		"  ✗ localhost:5000/a (no tags found)\n" +
-		"  - localhost:5000/b (not attempted)\n" +
-		"  - localhost:5000/c (not attempted)\n"
+		"  - localhost:5000/b (not backed up)\n" +
+		"  - localhost:5000/c (not backed up)\n"
 	if got := out.String(); got != want {
 		t.Errorf("OnBackupPartial() first failure got = %q, want %q", got, want)
 	}
