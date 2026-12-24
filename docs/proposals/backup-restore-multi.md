@@ -515,8 +515,11 @@ oras manifest fetch --oci-layout-path base-images.tar docker.io/library/busybox:
 
 ### Discover Referrers
 
+`base-images.tar` was created without `--include-referrers`, so it holds no referrers. Assume `localhost:5000/hello:v1` has an attached SBOM:
+
 ```bash
-oras discover --oci-layout-path base-images.tar docker.io/library/busybox:1.36.1
+oras backup --output referrers.tar --include-referrers localhost:5000/hello:v1
+oras discover --oci-layout-path referrers.tar localhost:5000/hello:v1
 ```
 
 > [!WARNING]
@@ -954,12 +957,13 @@ oras restore --input staging-promotion.tar --rules promotion-rules.json
 
 ### Use Case 3: Disaster Recovery
 
-Create comprehensive backups with scheduled automation:
+Create comprehensive backups, including attached signatures and SBOMs, with scheduled automation:
 
 ```bash
 # Daily backup script for critical repositories
 DATE=$(date +%Y%m%d)
 oras backup --output /backups/critical-apps-$DATE.tar \
+  --include-referrers \
   registry.mycompany.com/production/frontend \
   registry.mycompany.com/production/backend \
   registry.mycompany.com/production/database
@@ -1110,11 +1114,13 @@ Tag-only backups created by earlier versions are the exception: they record no r
 **Tag selection:** the target argument no longer accepts tags. Today `oras restore --input backup.tar target.com/repo:v1,v2` restores only `v1` and `v2`; it is now rejected with an error instead of being reinterpreted, so existing scripts fail visibly rather than restoring everything. Use `--include` instead:
 
 ```bash
-# Before
+# Before: a backup of registry.com/repo, restoring v1 and v2 to target.com/repo
 oras restore --input backup.tar target.com/repo:v1,v2
-# Now
-oras restore --input backup.tar --include '*:v1' --include '*:v2' target.com/repo
+# Now: the repository path repo is kept, so the target is the registry
+oras restore --input backup.tar --include '*:v1' --include '*:v2' target.com
 ```
+
+For a tag-only backup created by an earlier version, which records no repository path, the target is still the repository: `oras restore --input old-backup.tar --include '*:v1' --include '*:v2' target.com/repo`.
 
 **Backup format:** `oras backup` and `oras restore` are experimental, and this proposal changes the backup format without an opt-in flag:
 
