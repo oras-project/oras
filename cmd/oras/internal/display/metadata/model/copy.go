@@ -37,9 +37,9 @@ type CopySummary struct {
 	Referrers CopyCount
 	// Mounted counts the blobs mounted from another repository.
 	Mounted CopyCount
-	// Skipped counts the content found at the destination. What a skipped
+	// Existing counts the content found at the destination. What an existing
 	// manifest references is not checked, so it is not counted.
-	Skipped CopyCount
+	Existing CopyCount
 	// Duration is the time taken by the copy.
 	Duration time.Duration
 }

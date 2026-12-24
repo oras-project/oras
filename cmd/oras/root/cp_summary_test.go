@@ -235,21 +235,21 @@ func Test_copyCmd_summary(t *testing.T) {
 			flags:  []string{"--include-referrers"},
 			dstRef: ":v1",
 			before: []string{},
-			// Both the index and the subject of the referrer are skipped.
-			want: []string{"Copied: 0 manifests, 0 blobs", "Referrers: 2 manifests, 3 blobs", "Skipped: 2 manifests (already at the destination)"},
+			// Both the index and the subject of the referrer exist.
+			want: []string{"Copied: 0 manifests, 0 blobs", "Referrers: 2 manifests, 3 blobs", "Exists: 2 manifests (their content is not counted)"},
 		},
 		{
 			name:   "everything exists",
 			dstRef: ":v1",
 			before: []string{},
-			want:   []string{"Copied: 0 manifests, 0 blobs", "Skipped: 1 manifest (already at the destination)"},
+			want:   []string{"Copied: 0 manifests, 0 blobs", "Exists: 1 manifest (its content is not counted)"},
 		},
 		{
 			name:   "one platform exists",
 			dstRef: ":v1",
 			before: []string{"--platform", "linux/amd64"},
 			// The shared layer is found through the other manifests.
-			want: []string{"Copied: 3 manifests, 4 blobs", "Skipped: 1 manifest, 1 blob (already at the destination)"},
+			want: []string{"Copied: 3 manifests, 4 blobs", "Exists: 1 manifest (its content is not counted), 1 blob"},
 		},
 	}
 	for _, tt := range tests {
@@ -290,8 +290,8 @@ func Test_copyCmd_summaryMissingArtifact(t *testing.T) {
 	src := f.path + "@" + f.amd64.Digest.String()
 	runCopyCommand(t, "--referrers-only", src, dst)
 	_, stderr := runCopyCommand(t, "--include-referrers", src, dst)
-	// The one skipped manifest is the outermost referrer.
-	if got, want := summaryLines(t, stderr)[2], "Skipped: 1 manifest (already at the destination)"; got != want {
+	// The one existing manifest is the outermost referrer.
+	if got, want := summaryLines(t, stderr)[2], "Exists: 1 manifest (its content is not counted)"; got != want {
 		t.Errorf("summary line = %q, want %q", got, want)
 	}
 }
@@ -401,7 +401,7 @@ func Test_doCopy_summaryResetOnMountFallback(t *testing.T) {
 	want := model.CopySummary{
 		ArtifactRequested: true,
 		Copied:            model.CopyCount{Manifests: 1, Blobs: 1, Bytes: manifest.Size + layer.Size},
-		Skipped:           model.CopyCount{Blobs: 1, Bytes: config.Size},
+		Existing:          model.CopyCount{Blobs: 1, Bytes: config.Size},
 	}
 	if got != want {
 		t.Errorf("summary = %+v, want %+v", got, want)
@@ -424,23 +424,23 @@ func Test_copyCounter(t *testing.T) {
 		return summary
 	}
 
-	t.Run("unreported root is skipped only if tagged", func(t *testing.T) {
-		skipped := model.CopyCount{Manifests: 1, Bytes: root.Size}
+	t.Run("unreported root exists only if tagged", func(t *testing.T) {
+		existing := model.CopyCount{Manifests: 1, Bytes: root.Size}
 		for _, tt := range []struct {
 			reference string
 			recursive bool
 			want      model.CopyCount
 		}{
-			{reference: "v1", want: skipped},
-			{reference: "v1", recursive: true, want: skipped},
-			{reference: root.Digest.String(), want: skipped},
+			{reference: "v1", want: existing},
+			{reference: "v1", recursive: true, want: existing},
+			{reference: root.Digest.String(), want: existing},
 			{reference: root.Digest.String(), recursive: true},
 			{reference: "", recursive: true},
 		} {
 			opts := &copyOptions{recursive: tt.recursive}
 			opts.To.Reference = tt.reference
-			if got := newCounter().summarize(root, opts).Skipped; got != tt.want {
-				t.Errorf("skipped with reference %q and recursive %t = %+v, want %+v", tt.reference, tt.recursive, got, tt.want)
+			if got := newCounter().summarize(root, opts).Existing; got != tt.want {
+				t.Errorf("existing with reference %q and recursive %t = %+v, want %+v", tt.reference, tt.recursive, got, tt.want)
 			}
 		}
 	})
@@ -449,7 +449,7 @@ func Test_copyCounter(t *testing.T) {
 			t.Errorf("summary = %+v, want an empty summary", got)
 		}
 	})
-	t.Run("content copied then skipped counts as copied", func(t *testing.T) {
+	t.Run("content copied then found counts as copied", func(t *testing.T) {
 		c := newCounter()
 		c.successors[root.Digest] = []digest.Digest{blob.Digest}
 		_ = c.PostCopy(ctx, blob)

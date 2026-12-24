@@ -415,26 +415,26 @@ func TestCopyHandler_OnCopySummarized(t *testing.T) {
 				Copied:             model.CopyCount{Manifests: 3, Blobs: 1, Bytes: 2048},
 				Referrers:          model.CopyCount{Manifests: 1, Blobs: 2, Bytes: 100},
 				Mounted:            model.CopyCount{Blobs: 1, Bytes: 5 * 1024 * 1024},
-				Skipped:            model.CopyCount{Manifests: 2, Blobs: 1, Bytes: 10},
+				Existing:           model.CopyCount{Manifests: 2, Blobs: 1, Bytes: 10},
 				Duration:           7 * time.Second,
 			},
 			want: "Summary:\n" +
 				"  Copied:      3 manifests, 1 blob (2 KB)\n" +
 				"  Referrers:   1 manifest, 2 blobs (100 B)\n" +
 				"  Mounted:     1 blob (5 MB)\n" +
-				"  Skipped:     2 manifests, 1 blob (already at the destination)\n" +
+				"  Exists:      2 manifests (their content is not counted), 1 blob\n" +
 				"  Duration:    7s\n" + targets,
 		},
 		{
-			name: "only skipped blobs",
+			name: "only existing blobs",
 			summary: model.CopySummary{
 				ArtifactRequested: true,
-				Skipped:           model.CopyCount{Blobs: 2},
+				Existing:          model.CopyCount{Blobs: 2},
 				Duration:          time.Millisecond,
 			},
 			want: "Summary:\n" +
 				"  Copied:      0 manifests, 0 blobs (0 B)\n" +
-				"  Skipped:     2 blobs (already at the destination)\n" +
+				"  Exists:      2 blobs\n" +
 				"  Duration:    1ms\n" + targets,
 		},
 		{

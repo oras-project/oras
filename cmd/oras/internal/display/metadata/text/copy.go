@@ -74,8 +74,9 @@ func (h *CopyHandler) OnCopySummarized(target *option.BinaryTarget, summary mode
 	if summary.Mounted.Blobs > 0 {
 		line("Mounted", fmt.Sprintf("%s (%s)", pluralize(summary.Mounted.Blobs, "blob"), formatSize(summary.Mounted.Bytes)))
 	}
-	if skipped := formatSkipped(summary.Skipped); skipped != "" {
-		line("Skipped", skipped)
+	if existing := formatExisting(summary.Existing); existing != "" {
+		// the word that the status output uses
+		line("Exists", existing)
 	}
 	line("Duration", humanize.FormatDuration(summary.Duration))
 	line("Source", target.From.GetDisplayReference())
@@ -88,21 +89,21 @@ func formatCopyCount(count model.CopyCount) string {
 	return fmt.Sprintf("%s, %s (%s)", pluralize(count.Manifests, "manifest"), pluralize(count.Blobs, "blob"), formatSize(count.Bytes))
 }
 
-// formatSkipped describes the skipped content, or returns an empty string if
-// nothing is skipped. No size is shown, since what a skipped manifest references
-// is not counted.
-func formatSkipped(count model.CopyCount) string {
+// formatExisting describes the content found at the destination, or returns an
+// empty string if there is none. No size is shown, since what an existing
+// manifest references is not counted.
+func formatExisting(count model.CopyCount) string {
 	var parts []string
-	if count.Manifests > 0 {
-		parts = append(parts, pluralize(count.Manifests, "manifest"))
+	switch {
+	case count.Manifests == 1:
+		parts = append(parts, "1 manifest (its content is not counted)")
+	case count.Manifests > 1:
+		parts = append(parts, fmt.Sprintf("%d manifests (their content is not counted)", count.Manifests))
 	}
 	if count.Blobs > 0 {
 		parts = append(parts, pluralize(count.Blobs, "blob"))
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return strings.Join(parts, ", ") + " (already at the destination)"
+	return strings.Join(parts, ", ")
 }
 
 func formatSize(size int64) string {

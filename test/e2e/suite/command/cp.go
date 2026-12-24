@@ -238,7 +238,7 @@ var _ = Describe("1.1 registry users:", func() {
 				Exec().Out
 			Expect(out).ShouldNot(gbytes.Say("Summary:"))
 			ORAS("cp", src, dst).
-				MatchErrKeyWords("0 manifests, 0 blobs (0 B)", "Skipped:", "1 manifest (already at the destination)").
+				MatchErrKeyWords("0 manifests, 0 blobs (0 B)", "Exists:", "1 manifest (its content is not counted)").
 				WithDescription("copy again when everything exists").Exec()
 		})
 

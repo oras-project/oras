@@ -30,11 +30,11 @@ import (
 
 // copyOutcome is what happened to a content during a copy. When a content is
 // reported more than once, the greatest outcome wins: a blob shared by two
-// referrers is copied with the first and skipped with the second.
+// referrers is copied with the first and exists for the second.
 type copyOutcome int
 
 const (
-	copyOutcomeSkipped copyOutcome = iota + 1
+	copyOutcomeExists copyOutcome = iota + 1
 	copyOutcomeMounted
 	copyOutcomeCopied
 )
@@ -81,7 +81,7 @@ func (c *copyCounter) record(desc ocispec.Descriptor, outcome copyOutcome) {
 
 // OnCopySkipped implements status.CopyHandler.
 func (c *copyCounter) OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error {
-	c.record(desc, copyOutcomeSkipped)
+	c.record(desc, copyOutcomeExists)
 	return c.CopyHandler.OnCopySkipped(ctx, desc)
 }
 
@@ -131,15 +131,15 @@ func (c *copyCounter) summarize(root ocispec.Descriptor, opts *copyOptions) mode
 	tagged := !opts.referrersOnly && opts.To.Reference != "" &&
 		(!opts.recursive || opts.To.Reference != root.Digest.String())
 	if _, ok := c.records[root.Digest]; !ok && tagged {
-		c.records[root.Digest] = copyRecord{desc: root, outcome: copyOutcomeSkipped}
+		c.records[root.Digest] = copyRecord{desc: root, outcome: copyOutcomeExists}
 	}
 
 	artifact := c.reachableFrom(root.Digest)
 	for dgst, record := range c.records {
 		var count *model.CopyCount
 		switch record.outcome {
-		case copyOutcomeSkipped:
-			count = &summary.Skipped
+		case copyOutcomeExists:
+			count = &summary.Existing
 		case copyOutcomeMounted:
 			count = &summary.Mounted
 		default:
@@ -159,7 +159,7 @@ func (c *copyCounter) summarize(root ocispec.Descriptor, opts *copyOptions) mode
 }
 
 // reachableFrom returns root and everything it references, directly or not,
-// according to the recorded successors. The successors of a skipped manifest are
+// according to the recorded successors. The successors of an existing manifest are
 // not known, so if an existing index misses a manifest, and that manifest is
 // copied as the subject of a referrer, it counts as referrer content.
 func (c *copyCounter) reachableFrom(root digest.Digest) map[digest.Digest]struct{} {
