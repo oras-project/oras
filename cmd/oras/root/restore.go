@@ -80,8 +80,8 @@ All artifacts in the backup are restored unless --include is used. Each --includ
 any sequence of characters within the repository or the tag.
 
 With --rules, a JSON rules file maps each source repository <registry>/<repository> in the backup to a target
-repository instead, and no target is given. Repositories that no rule maps are not restored. All targets must be on
-the same registry. For example:
+repository instead, and no target is given. Repositories that no rule maps are not restored. Targets can be on
+different registries. For example:
 
   {
     "settings": {"exclude-referrers": false},
@@ -160,7 +160,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 					}
 				}
 				// the rules name every target, all on one registry
-				opts.rules, opts.target, err = loadRestoreRules(opts.rulesPath)
+				opts.rules, err = loadRestoreRules(opts.rulesPath)
 				if err != nil {
 					return err
 				}
@@ -354,7 +354,7 @@ func doRestore(
 		if !ok {
 			dstRepo, err = newTarget(dstRepos[i])
 			if err != nil {
-				return fmt.Errorf("failed to prepare target repository %q: %w", dstRepos[i], err)
+				return restoreStopped(metadataHandler, dstRepos, i, fmt.Errorf("failed to prepare target repository %q: %w", dstRepos[i], err))
 			}
 			targets[dstRepos[i]] = dstRepo
 		}
@@ -389,7 +389,7 @@ func doRestore(
 			tagOpts.FindPredecessors = lists.findPredecessors(repository)
 			return recursiveCopy(ctx, srcOCI, trackedDst, dstTag, roots[i], tagOpts)
 		}(); err != nil {
-			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRef, oerrors.UnwrapCopyError(err))
+			return restoreStopped(metadataHandler, dstRepos, i, fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRef, oerrors.UnwrapCopyError(err)))
 		}
 
 		if err := metadataHandler.OnArtifactPushed(srcRefs[i], dstRef, referrerCount); err != nil {
@@ -398,7 +398,39 @@ func doRestore(
 	}
 
 	duration := time.Since(startTime)
-	return metadataHandler.OnRestoreCompleted(len(tags), opts.target, duration)
+	completedTargets := []string{opts.target}
+	if opts.rules != nil {
+		completedTargets = opts.rules.targetRegistries()
+	}
+	return metadataHandler.OnRestoreCompleted(len(tags), completedTargets, duration)
+}
+
+// restoreStopped reports, per target registry, the tags restored before the
+// tag at index failed, and returns err. Tags are restored in order and the
+// restore stops at the first failure, so the tags before index are restored.
+func restoreStopped(metadataHandler metadata.RestoreHandler, dstRepos []string, failed int, err error) error {
+	var results []metadata.RestoreRegistryResult
+	index := make(map[string]int) // registry -> index in results
+	for i, dstRepo := range dstRepos {
+		registry, _, _ := strings.Cut(dstRepo, "/")
+		j, ok := index[registry]
+		if !ok {
+			j = len(results)
+			index[registry] = j
+			results = append(results, metadata.RestoreRegistryResult{Registry: registry})
+		}
+		results[j].Total++
+		switch {
+		case i < failed:
+			results[j].Restored++
+		case i == failed:
+			results[j].Failed = true
+		}
+	}
+	if summaryErr := metadataHandler.OnRestoreStopped(failed, len(dstRepos), results); summaryErr != nil {
+		return errors.Join(err, summaryErr)
+	}
+	return err
 }
 
 // warnIfReplacingIndex warns when pushing a single manifest would narrow an

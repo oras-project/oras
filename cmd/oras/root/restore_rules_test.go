@@ -35,6 +35,7 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
@@ -51,10 +52,9 @@ func writeRulesFile(t *testing.T, content string) string {
 func Test_loadRestoreRules(t *testing.T) {
 	longRepository := strings.Repeat("a", maxRepositoryLength+1)
 	tests := []struct {
-		name         string
-		content      string
-		wantRegistry string
-		wantErr      string
+		name    string
+		content string
+		wantErr string
 	}{
 		{
 			name: "all fields",
@@ -65,7 +65,6 @@ func Test_loadRestoreRules(t *testing.T) {
 					{"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
 				]
 			}`,
-			wantRegistry: "registry.example.com",
 		},
 		{
 			name:    "unknown field",
@@ -126,14 +125,6 @@ func Test_loadRestoreRules(t *testing.T) {
 			wantErr: `mapping 2: source "docker.io/library/nginx" is mapped more than once`,
 		},
 		{
-			name: "targets on two registries",
-			content: `{"mappings": [
-				{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"},
-				{"source": "docker.io/library/alpine", "target": "ghcr.io/example/alpine"}
-			]}`,
-			wantErr: "targets on more than one registry are not supported yet",
-		},
-		{
 			name:    "tag-mappings key not in tags",
 			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tags": ["1.26"], "tag-mappings": {"1.25": "stable"}}]}`,
 			wantErr: `mapping 1: tag "1.25" in tag-mappings is not in "tags", so it would not be restored`,
@@ -176,7 +167,7 @@ func Test_loadRestoreRules(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rules, registry, err := loadRestoreRules(writeRulesFile(t, tt.content))
+			rules, err := loadRestoreRules(writeRulesFile(t, tt.content))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("loadRestoreRules() error = %v, want %q", err, tt.wantErr)
@@ -186,9 +177,6 @@ func Test_loadRestoreRules(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadRestoreRules() error = %v", err)
 			}
-			if registry != tt.wantRegistry {
-				t.Errorf("loadRestoreRules() registry = %q, want %q", registry, tt.wantRegistry)
-			}
 			if len(rules.Mappings) != 2 || rules.Mappings[0].TagMappings["1.25"] != "stable" || !rules.Settings.ExcludeReferrers {
 				t.Errorf("loadRestoreRules() rules = %+v", rules)
 			}
@@ -196,8 +184,22 @@ func Test_loadRestoreRules(t *testing.T) {
 	}
 }
 
+func Test_restoreRules_targetRegistries(t *testing.T) {
+	rules, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [
+		{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx"},
+		{"source": "docker.io/library/alpine", "target": "ghcr.io/example/alpine"},
+		{"source": "docker.io/library/redis", "target": "registry.example.com/cache/redis"}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rules.targetRegistries(), []string{"registry.example.com", "ghcr.io"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("targetRegistries() = %v, want %v", got, want)
+	}
+}
+
 func Test_loadRestoreRules_tagMappingsCaseSensitive(t *testing.T) {
-	rules, _, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"v1": "lower", "V1": "upper"}}]}`))
+	rules, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "tag-mappings": {"v1": "lower", "V1": "upper"}}]}`))
 	if err != nil {
 		t.Fatalf("loadRestoreRules() error = %v", err)
 	}
@@ -207,17 +209,17 @@ func Test_loadRestoreRules_tagMappingsCaseSensitive(t *testing.T) {
 }
 
 func Test_loadRestoreRules_byteOrderMark(t *testing.T) {
-	_, registry, err := loadRestoreRules(writeRulesFile(t, "\ufeff"+`{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
+	rules, err := loadRestoreRules(writeRulesFile(t, "\ufeff"+`{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
 	if err != nil {
 		t.Fatalf("loadRestoreRules() error = %v", err)
 	}
-	if registry != "registry.example.com" {
-		t.Errorf("loadRestoreRules() registry = %q, want %q", registry, "registry.example.com")
+	if got := rules.targetRegistries(); !reflect.DeepEqual(got, []string{"registry.example.com"}) {
+		t.Errorf("loadRestoreRules() target registries = %v, want [registry.example.com]", got)
 	}
 }
 
 func Test_loadRestoreRules_missingFile(t *testing.T) {
-	if _, _, err := loadRestoreRules(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "failed to read rules file") {
+	if _, err := loadRestoreRules(filepath.Join(t.TempDir(), "missing.json")); err == nil || !strings.Contains(err.Error(), "failed to read rules file") {
 		t.Fatalf("loadRestoreRules() error = %v, want a read error", err)
 	}
 }
@@ -231,7 +233,7 @@ func Test_loadRestoreRules_firstUnselectedTagMapping(t *testing.T) {
 	// Go randomizes map iteration order, so repeated loads would report
 	// different keys if the keys were not sorted.
 	for range 20 {
-		if _, _, err := loadRestoreRules(path); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := loadRestoreRules(path); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("loadRestoreRules() error = %v, want %q", err, want)
 		}
 	}
@@ -310,7 +312,7 @@ func Test_restoreRules_apply(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rules, _, err := loadRestoreRules(writeRulesFile(t, tt.rules))
+			rules, err := loadRestoreRules(writeRulesFile(t, tt.rules))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -332,7 +334,7 @@ func Test_restoreRules_apply(t *testing.T) {
 }
 
 func Test_restoreRules_applyTagOnlyBackup(t *testing.T) {
-	rules, _, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
+	rules, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +347,7 @@ func Test_restoreRules_applyTagOnlyBackup(t *testing.T) {
 }
 
 func Test_restoreRules_applyInvalidReference(t *testing.T) {
-	rules, _, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
+	rules, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,11 +360,11 @@ func Test_doRestore_rules(t *testing.T) {
 	refs := []string{"docker.io/library/nginx:1.25", "docker.io/library/nginx:1.26", "mirror.gcr.io/library/nginx:1.25"}
 	run := func(t *testing.T, rulesContent string, dryRun bool) (map[string]*memory.Store, []string, error) {
 		t.Helper()
-		rules, registry, err := loadRestoreRules(writeRulesFile(t, rulesContent))
+		rules, err := loadRestoreRules(writeRulesFile(t, rulesContent))
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), target: registry, rules: rules, dryRun: dryRun}
+		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), rules: rules, dryRun: dryRun}
 		recorder := &displaytest.CallRecorder{}
 		newTarget, stores := newRestoreTestTargets()
 		err = doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
@@ -430,11 +432,11 @@ func (pushFailTarget) Push(context.Context, ocispec.Descriptor, io.Reader) error
 }
 
 func Test_doRestore_rulesFailureNamesRenamedTag(t *testing.T) {
-	rules, registry, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "tag-mappings": {"1.25": "stable"}}]}`))
+	rules, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "tag-mappings": {"1.25": "stable"}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, "docker.io/library/nginx:1.25"), target: registry, rules: rules}
+	opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, "docker.io/library/nginx:1.25"), rules: rules}
 	newTarget := func(string) (oras.GraphTarget, error) {
 		return pushFailTarget{memory.New()}, nil
 	}
@@ -482,11 +484,11 @@ func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rules, registry, err := loadRestoreRules(writeRulesFile(t, tt.rules))
+			rules, err := loadRestoreRules(writeRulesFile(t, tt.rules))
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := &restoreOptions{input: layout, target: registry, rules: rules, excludeReferrers: tt.flag}
+			opts := &restoreOptions{input: layout, rules: rules, excludeReferrers: tt.flag}
 			logger, _ := logrustest.NewNullLogger()
 			recorder := &displaytest.CallRecorder{}
 			newTarget, stores := newRestoreTestTargets()
@@ -528,11 +530,11 @@ func Test_doRestore_rulesTagMappingsKeepReferrerLists(t *testing.T) {
 
 	restore := func(rulesContent string) (map[string]*memory.Store, error) {
 		t.Helper()
-		rules, registry, err := loadRestoreRules(writeRulesFile(t, rulesContent))
+		rules, err := loadRestoreRules(writeRulesFile(t, rulesContent))
 		if err != nil {
 			t.Fatal(err)
 		}
-		opts := &restoreOptions{input: layout, target: registry, rules: rules}
+		opts := &restoreOptions{input: layout, rules: rules}
 		logger, _ := logrustest.NewNullLogger()
 		recorder := &displaytest.CallRecorder{}
 		newTarget, stores := newRestoreTestTargets()
@@ -645,4 +647,164 @@ func Test_restoreCmd_rulesRestores(t *testing.T) {
 	if err == nil || errors.Is(err, errRepositoryCollision) || !strings.Contains(err.Error(), "failed to prepare OCI store") {
 		t.Fatalf("Execute() error = %v, want the restore to run", err)
 	}
+}
+
+// completedRestoreHandler records the targets reported when a restore completes.
+type completedRestoreHandler struct {
+	displaytest.RecordingRestoreMetadataHandler
+	targets []string
+}
+
+func (h *completedRestoreHandler) OnRestoreCompleted(tagsCount int, targets []string, duration time.Duration) error {
+	h.targets = targets
+	return h.RecordingRestoreMetadataHandler.OnRestoreCompleted(tagsCount, targets, duration)
+}
+
+func Test_doRestore_rulesSeveralRegistries(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	copyTestDescriptor(t, base, repoB, manifest, "v1")
+	sigA := packTestManifest(t, repoA, "application/vnd.example.sig", &manifest)
+	sigB := packTestManifest(t, repoB, "application/vnd.example.sig", &manifest)
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB})
+
+	// the same repository path and tag on two registries is not a conflict
+	rules, err := loadRestoreRules(writeRulesFile(t, `{"mappings": [
+		{"source": "localhost:5000/a", "target": "registry-a.example.com/app"},
+		{"source": "localhost:5000/b", "target": "registry-b.example.com/app"}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := &restoreOptions{input: layout, rules: rules}
+	logger, _ := logrustest.NewNullLogger()
+	recorder := &displaytest.CallRecorder{}
+	metadataHandler := &completedRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}}
+	newTarget, stores := newRestoreTestTargets()
+	if err := doRestore(ctx, opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, metadataHandler); err != nil {
+		t.Fatal(err)
+	}
+
+	for repo, sig := range map[string]ocispec.Descriptor{"registry-a.example.com/app": sigA, "registry-b.example.com/app": sigB} {
+		store, ok := stores[repo]
+		if !ok {
+			t.Fatalf("restored to %v, want %s", stores, repo)
+		}
+		if _, err := store.Resolve(ctx, "v1"); err != nil {
+			t.Errorf("tag v1 not restored to %s: %v", repo, err)
+		}
+		assertReferrers(t, store, manifest, sig.Digest)
+	}
+	if want := []string{"registry-a.example.com", "registry-b.example.com"}; !reflect.DeepEqual(metadataHandler.targets, want) {
+		t.Errorf("completed targets = %v, want %v", metadataHandler.targets, want)
+	}
+}
+
+// stoppedRestoreHandler records the summary reported when a restore stops.
+type stoppedRestoreHandler struct {
+	displaytest.RecordingRestoreMetadataHandler
+	restored, total int
+	results         []metadata.RestoreRegistryResult
+}
+
+func (h *stoppedRestoreHandler) OnRestoreStopped(restoredCount, totalCount int, results []metadata.RestoreRegistryResult) error {
+	h.restored, h.total, h.results = restoredCount, totalCount, results
+	return h.RecordingRestoreMetadataHandler.OnRestoreStopped(restoredCount, totalCount, results)
+}
+
+func Test_doRestore_rulesStoppedSummary(t *testing.T) {
+	refs := []string{"src.example.com/a:v1", "src.example.com/b:v1", "src.example.com/c:v1", "src.example.com/d:v1"}
+	rulesContent := `{"mappings": [
+		{"source": "src.example.com/a", "target": "registry-a.example.com/app"},
+		{"source": "src.example.com/b", "target": "registry-b.example.com/app"},
+		{"source": "src.example.com/c", "target": "registry-c.example.com/app"},
+		{"source": "src.example.com/d", "target": "registry-d.example.com/app"}
+	]}`
+	run := func(t *testing.T, newTarget func(string) (oras.GraphTarget, error), metadataHandler metadata.RestoreHandler) error {
+		t.Helper()
+		rules, err := loadRestoreRules(writeRulesFile(t, rulesContent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), rules: rules}
+		return doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: &displaytest.CallRecorder{}}, metadataHandler)
+	}
+	newHandler := func() *stoppedRestoreHandler {
+		return &stoppedRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}}}
+	}
+	want := []metadata.RestoreRegistryResult{
+		{Registry: "registry-a.example.com", Restored: 1, Total: 1},
+		{Registry: "registry-b.example.com", Restored: 1, Total: 1},
+		{Registry: "registry-c.example.com", Total: 1, Failed: true},
+		{Registry: "registry-d.example.com", Total: 1},
+	}
+
+	t.Run("push fails", func(t *testing.T) {
+		newTarget, stores := newRestoreTestTargets()
+		handler := newHandler()
+		err := run(t, func(repo string) (oras.GraphTarget, error) {
+			if strings.HasPrefix(repo, "registry-c.example.com/") {
+				return pushFailTarget{memory.New()}, nil
+			}
+			return newTarget(repo)
+		}, handler)
+		if err == nil || !strings.Contains(err.Error(), `to "registry-c.example.com/app:v1"`) {
+			t.Fatalf("doRestore() error = %v, want the push to registry-c to fail", err)
+		}
+		if handler.restored != 2 || handler.total != 4 || !reflect.DeepEqual(handler.results, want) {
+			t.Errorf("summary = %d of %d, %+v, want 2 of 4, %+v", handler.restored, handler.total, handler.results, want)
+		}
+		if _, ok := stores["registry-d.example.com/app"]; ok {
+			t.Error("restore went on after the failure")
+		}
+	})
+
+	t.Run("target cannot be prepared", func(t *testing.T) {
+		newTarget, _ := newRestoreTestTargets()
+		handler := newHandler()
+		err := run(t, func(repo string) (oras.GraphTarget, error) {
+			if strings.HasPrefix(repo, "registry-c.example.com/") {
+				return nil, errors.New("registry unreachable")
+			}
+			return newTarget(repo)
+		}, handler)
+		if err == nil || !strings.Contains(err.Error(), "registry unreachable") {
+			t.Fatalf("doRestore() error = %v, want the target to fail", err)
+		}
+		if !reflect.DeepEqual(handler.results, want) {
+			t.Errorf("summary = %+v, want %+v", handler.results, want)
+		}
+	})
+
+	t.Run("summary error is reported", func(t *testing.T) {
+		newTarget, _ := newRestoreTestTargets()
+		summaryErr := errors.New("display failed")
+		handler := &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}, StoppedErr: summaryErr}
+		err := run(t, func(repo string) (oras.GraphTarget, error) {
+			if strings.HasPrefix(repo, "registry-c.example.com/") {
+				return pushFailTarget{memory.New()}, nil
+			}
+			return newTarget(repo)
+		}, handler)
+		if !errors.Is(err, summaryErr) || !strings.Contains(err.Error(), "registry-c.example.com") {
+			t.Fatalf("doRestore() error = %v, want both the restore and the summary errors", err)
+		}
+	})
+
+	t.Run("no summary on success", func(t *testing.T) {
+		newTarget, _ := newRestoreTestTargets()
+		handler := newHandler()
+		if err := run(t, newTarget, handler); err != nil {
+			t.Fatal(err)
+		}
+		if calls := handler.Recorder.Snapshot(); slices.Contains(calls, "OnRestoreStopped") {
+			t.Errorf("handler calls = %v, want no summary", calls)
+		}
+	})
 }

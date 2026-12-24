@@ -131,7 +131,22 @@ type RestoreHandler interface {
 	// selector, such as --include, does not select.
 	OnRepositoriesSkipped(repos []string, selector string) error
 	OnArtifactPushed(srcRef, dstRef string, referrerCount int) error
-	OnRestoreCompleted(tagsCount int, repo string, duration time.Duration) error
+	OnRestoreCompleted(tagsCount int, targets []string, duration time.Duration) error
+	// OnRestoreStopped reports, per target registry, the tags restored before
+	// restoring a tag failed.
+	OnRestoreStopped(restoredCount, totalCount int, results []RestoreRegistryResult) error
+}
+
+// RestoreRegistryResult is the outcome of a restore for one target registry.
+type RestoreRegistryResult struct {
+	// Registry is the target registry.
+	Registry string
+	// Restored is the number of tags restored to the registry.
+	Restored int
+	// Total is the number of tags to restore to the registry.
+	Total int
+	// Failed reports whether restoring a tag to the registry failed.
+	Failed bool
 }
 
 // BlobPushHandler handles metadata output for blob push events.
