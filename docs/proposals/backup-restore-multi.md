@@ -256,7 +256,7 @@ oras restore --input base-images.tar \
 **Pattern syntax:** `[<registry>/]<repository>[:<tag>]`
 
 - A pattern is split into a repository part and a tag part at the last `:` that comes after the last `/`. A `:` before the last `/` belongs to a registry port, so `registry.lan:5000/app` has no tag part and `registry.lan:5000/app:v1` has the tag part `v1`
-- The repository part matches a stored `<registry>/<repository>` either in full or without its registry, so the registry is optional. Its first path component is read as a registry when it contains a `.` or a `:` or is `localhost`, as in the ORAS reference parser; such a pattern matches only in full. `ghcr.io/*` therefore selects repositories from `ghcr.io`, not a repository whose path starts with `ghcr.io/` on another registry (such as one restored with `--preserve-source-registry`). To select those, give the full reference, e.g. `airgap.internal.company/ghcr.io/*`
+- The repository part matches a stored `<registry>/<repository>` either in full or without its registry, so the registry is optional. Its first path component is read as a registry when it contains a `.` or a `:` or is `localhost`, as Docker reference parsing does; such a pattern matches only in full. `ghcr.io/*` therefore selects repositories from `ghcr.io`, not a repository whose path starts with `ghcr.io/` on another registry (such as one restored with `--preserve-source-registry`). To select those, give the full reference, e.g. `airgap.internal.company/ghcr.io/*`
 - The tag part matches the stored tag. Without a tag part, every tag of the matching repositories is selected
 - `*` matches any sequence of characters, including `/`, within the part it appears in. Because the parts are split first, `*` never crosses from the repository into the tag: `library/alpine*` matches `library/alpine` and `library/alpine-edge`, with all their tags, and `library/alpine:3.*` matches tags of `library/alpine` starting with `3.`
 - Patterns are compared literally against the stored references. Docker Hub short names are not expanded, so `alpine` does not match `docker.io/library/alpine`; use `library/alpine`. When a pattern matches nothing, the error lists stored repositories whose last path component equals the pattern's, e.g. "did you mean `library/alpine`?"
@@ -397,7 +397,7 @@ The source host is turned into a valid repository path component:
 - A port separator `:` is replaced by `_`, e.g. `registry.lan:5000/app` → `airgap.internal.company/registry.lan_5000/app`. Host names cannot contain `_`, so this cannot collide with another host.
 - An IPv6 literal host (e.g. `[::1]:5000`) cannot be encoded and fails before anything is pushed; use a rules file (Mode 3) for those repositories.
 
-The full target name, `<target-registry>/<repository>` including any namespace and the encoded host, must stay within 255 characters, the limit that the distribution-spec notes many clients impose; a longer name fails before anything is pushed.
+The full target name, `<target-registry>/<repository>`, including any namespace and the encoded host, must stay within 255 characters, the limit that the distribution-spec notes many clients impose; a longer name fails before anything is pushed.
 
 The flag applies to Mode 1 and Mode 2. It cannot be combined with `--rules`, where targets are given in full. It is also rejected before anything is pushed for a tag-only backup created by an earlier version, which records no source registry to keep.
 
@@ -692,7 +692,7 @@ Pulled tag localhost:5000/other/app:1.0 with 0 referrer(s)
 
 #### Restore Behavior
 
-`oras restore` treats an entry as a referrer list, not as a tag, when its tag has the form `<alg>-<encoded digest>`, its content is an image index, and the digest is that of a manifest in the backup. Because the specification truncates the tag, the digest is matched by prefix: the tag's algorithm and encoded parts must equal the first 32 and 64 characters of those of the manifest's digest. For `sha256` this is an exact match; for longer digests such as `sha512`, a tag may match more than one manifest. Restore therefore also checks the `subject` of each referrer it pushes and keeps only those whose subject is the manifest being restored, as clients of the referrers tag schema do. Referrer lists are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags.
+`oras restore` treats an entry as a referrer list, not as a tag, when its tag has the form `<alg>-<encoded digest>`, its content is an image index, and the digest is that of a manifest in the backup. Because the specification truncates the tag, the digest is matched by prefix: the tag's algorithm must equal the first 32 characters of the manifest digest's algorithm, and its encoded part the first 64 characters of the encoded digest. For `sha256` this is an exact match; for longer digests such as `sha512`, a tag may match more than one manifest. Restore therefore also checks the `subject` of each referrer it pushes and keeps only those whose subject is the manifest being restored. Referrer lists are not counted or listed as tags, are not matched by `--include`, and are not pushed as tags.
 
 For each tag it restores, only the referrers reachable through that repository's lists are restored and counted. A subject without a list in that repository has no referrers there. With `--exclude-referrers`, referrer lists are ignored and no referrers are restored.
 
@@ -841,12 +841,13 @@ Other validation errors, all raised before any artifact is copied:
 
 - **Removed registry flags**: any of the flags listed in [Removed Flags](#removed-flags), with an error that names the per-registry replacement
 - **Target collisions**: two source repositories map to the same target repository (see [Collisions](#collisions))
-- **Invalid target names**: a target repository that is not a valid repository name, or whose full name `<target-registry>/<repository>` is longer than 255 characters, including an IPv6 source host with `--preserve-source-registry` (see [Keeping the Source Registry in the Target Path](#keeping-the-source-registry-in-the-target-path))
+- **Invalid target names**: a target repository that is not a valid repository name, or whose full name `<target-registry>/<repository>` is longer than 255 characters. This covers an IPv6 source host with `--preserve-source-registry`, which cannot be encoded (see [Keeping the Source Registry in the Target Path](#keeping-the-source-registry-in-the-target-path))
 - **Tag conflicts**: two sources write the same tag to the same target repository
 - **Tag or digest in the restore target**: the positional argument must be `<target-registry>[/<namespace>]`; use `--include` to select tags
 - **Unmatched patterns**: an `--include` pattern that matches nothing in the backup
 - **Missing target repository**: a backup created by an earlier version (tag-only `ref.name`) restored to a bare registry such as `target.com`
-- **Conflicting options**: `--preserve-source-registry` or `--include` used together with `--rules`, or `--preserve-source-registry` used with a tag-only backup created by an earlier version
+- **No source registry to keep**: `--preserve-source-registry` used with a backup created by an earlier version (tag-only `ref.name`)
+- **Conflicting options**: `--preserve-source-registry` or `--include` used together with `--rules`
 
 ## Authentication Handling
 
