@@ -826,9 +826,9 @@ type countingBackupHandler struct {
 	counts map[string][]int
 }
 
-func (h *countingBackupHandler) OnArtifactPulled(ref string, referrerCount int) error {
+func (h *countingBackupHandler) OnArtifactPulled(ref string, referrerCount, _ int, _ int64) error {
 	h.counts[ref] = append(h.counts[ref], referrerCount)
-	return h.RecordingBackupMetadataHandler.OnArtifactPulled(ref, referrerCount)
+	return h.RecordingBackupMetadataHandler.OnArtifactPulled(ref, referrerCount, 0, 0)
 }
 
 // countingRestoreHandler records every referrer count reported for each pushed

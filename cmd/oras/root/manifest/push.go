@@ -39,6 +39,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/file"
 	"oras.land/oras/internal/listener"
+	"oras.land/oras/internal/manifestutil"
 )
 
 type pushOptions struct {
@@ -165,6 +166,10 @@ func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 			Err:            fmt.Errorf(`the media type %q given by the flag "--media-type" does not match the media type %q in %q`, mediaType, contentMediaType, opts.fileRef),
 			Recommendation: `Remove the "--media-type" flag or set it to the media type in the manifest JSON`,
 		}
+	}
+
+	if err := manifestutil.ValidateMediaType(mediaType); err != nil {
+		return fmt.Errorf("invalid media type of the manifest: %w", err)
 	}
 
 	// prepare manifest descriptor

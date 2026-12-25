@@ -38,6 +38,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/command"
 	"oras.land/oras/cmd/oras/internal/display"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -197,7 +198,7 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 
 func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, rootInSource bool) error {
 	warnIfCopyReplacesIndex(ctx, logger, src, dst, opts)
-	desc, err := doCopy(ctx, statusHandler, src, dst, opts)
+	desc, summary, err := doCopy(ctx, statusHandler, src, dst, opts)
 	if err != nil {
 		return err
 	}
@@ -214,6 +215,10 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 		opts.To.RawReference = opts.To.Path
 	}
 
+	// Scripts parse the lines that follow, so the summary goes before them.
+	if err := metadataHandler.OnCopySummarized(&opts.BinaryTarget, summary); err != nil {
+		return err
+	}
 	if err := metadataHandler.OnCopied(&opts.BinaryTarget, desc); err != nil {
 		return err
 	}
@@ -386,7 +391,7 @@ func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandle
 	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource.Target(), dst, opts, false)
 }
 
-func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, err error) {
+func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
 	// Prepare copy options
 	extendedCopyGraphOptions := oras.DefaultExtendedCopyGraphOptions
 	extendedCopyGraphOptions.Concurrency = opts.Concurrency.Concurrency
@@ -411,7 +416,7 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 	}
 	dst, err = copyHandler.StartTracking(dst)
 	if err != nil {
-		return desc, err
+		return desc, summary, err
 	}
 	defer func() {
 		stopErr := copyHandler.StopTracking()
@@ -421,10 +426,12 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 	}()
 
 	// Hook up handlers
-	extendedCopyGraphOptions.OnCopySkipped = copyHandler.OnCopySkipped
-	extendedCopyGraphOptions.PreCopy = copyHandler.PreCopy
-	extendedCopyGraphOptions.PostCopy = copyHandler.PostCopy
-	extendedCopyGraphOptions.OnMounted = copyHandler.OnMounted
+	counter := newCopyCounter(copyHandler)
+	extendedCopyGraphOptions.OnCopySkipped = counter.OnCopySkipped
+	extendedCopyGraphOptions.PreCopy = counter.PreCopy
+	extendedCopyGraphOptions.PostCopy = counter.PostCopy
+	extendedCopyGraphOptions.OnMounted = counter.OnMounted
+	extendedCopyGraphOptions.FindSuccessors = counter.findSuccessors
 
 	rOpts := oras.DefaultResolveOptions
 	if len(opts.Platforms.Platforms) == 1 {
@@ -478,13 +485,17 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 					errResp.StatusCode == http.StatusForbidden {
 					// Disable mounting and retry
 					extendedCopyGraphOptions.MountFrom = nil
+					counter.reset()
 					desc, err = executeCopy(extendedCopyGraphOptions)
 				}
 			}
 		}
 	}
-	// leave the CopyError to oerrors.Modifier for prefix processing
-	return desc, err
+	if err != nil {
+		// leave the CopyError to oerrors.Modifier for prefix processing
+		return desc, summary, err
+	}
+	return desc, counter.summarize(desc, opts), nil
 }
 
 // recursiveCopy copies an artifact and its referrers from one target to another.

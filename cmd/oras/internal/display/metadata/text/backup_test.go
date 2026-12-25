@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
@@ -100,8 +101,6 @@ func TestBackupHandler_OnTarExporting(t *testing.T) {
 }
 
 func TestBackupHandler_OnArtifactPulled(t *testing.T) {
-	tag := "latest"
-	referrerCount := 3
 	tests := []struct {
 		name    string
 		out     io.Writer
@@ -112,14 +111,14 @@ func TestBackupHandler_OnArtifactPulled(t *testing.T) {
 			name:    "good path",
 			out:     &bytes.Buffer{},
 			wantErr: false,
-			want:    fmt.Sprintf("Pulled tag %s with %d referrer(s)\n", tag, referrerCount),
+			want:    "Pulled tag latest with 3 referrer(s) (4 artifacts, 1 KB)\n",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
 			bh := NewBackupHandler([]string{"any"}, printer, false)
-			if err := bh.OnArtifactPulled(tag, referrerCount); (err != nil) != tt.wantErr {
+			if err := bh.OnArtifactPulled("any:latest", 3, 4, 1024); (err != nil) != tt.wantErr {
 				t.Errorf("OnArtifactPulled() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if !tt.wantErr {
@@ -234,14 +233,14 @@ func TestBackupHandler_OnBackupCompleted(t *testing.T) {
 			name:    "good path",
 			out:     &bytes.Buffer{},
 			wantErr: false,
-			want:    fmt.Sprintf("Successfully backed up %d tag(s) from %q to %q in %s.\n", tagsCount, repo, path, "30s"),
+			want:    fmt.Sprintf("Successfully backed up %d tag(s) from %q (1 KB) to %q in %s.\n", tagsCount, repo, path, "30s"),
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
 			bh := NewBackupHandler([]string{repo}, printer, false)
-			if err := bh.OnBackupCompleted(tagsCount, path, duration); (err != nil) != tt.wantErr {
+			if err := bh.OnBackupCompleted(tagsCount, 1024, path, duration); (err != nil) != tt.wantErr {
 				t.Errorf("OnBackupCompleted() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if !tt.wantErr {
@@ -272,19 +271,73 @@ func TestBackupHandler_multipleRepositories(t *testing.T) {
 
 	out := &bytes.Buffer{}
 	bh := NewBackupHandler(repos, output.NewPrinter(out, os.Stderr), false)
-	if err := bh.OnTagsFound([]string{"localhost:5000/a:v1", "localhost:5000/b:v1", "localhost:5000/a:v2"}); err != nil {
+	if err := bh.OnBackupStarted(2); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.String(), "Found 2 repository(ies) with 3 tag(s):\n  - localhost:5000/a: v1, v2\n  - localhost:5000/b: v1\n"; got != want {
-		t.Errorf("OnTagsFound() got = %q, want %q", got, want)
+	if err := bh.OnRepositoryStarted(1, 2, repos[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := bh.OnTagsFound([]string{"v1", "v2"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "Backing up 2 repositories...\n[1/2] localhost:5000/a\n  Found 2 tag(s) in localhost:5000/a: v1, v2\n"; got != want {
+		t.Errorf("progress got = %q, want %q", got, want)
 	}
 
 	out.Reset()
-	if err := bh.OnBackupCompleted(3, "bases.tar", time.Second); err != nil {
+	if err := bh.OnBackupCompleted(3, 2048, "bases.tar", time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.String(), fmt.Sprintf("Successfully backed up 3 tag(s) from 2 repository(ies) to %q in 1s.\n", "bases.tar"); got != want {
+	if got, want := out.String(), fmt.Sprintf("Successfully backed up 3 tag(s) from 2 repository(ies) (2 KB) to %q in 1s.\n", "bases.tar"); got != want {
 		t.Errorf("OnBackupCompleted() got = %q, want %q", got, want)
+	}
+}
+
+func TestBackupHandler_OnBackupPartial(t *testing.T) {
+	out := &bytes.Buffer{}
+	bh := NewBackupHandler([]string{"localhost:5000/a", "localhost:5000/b", "localhost:5000/c"}, output.NewPrinter(out, os.Stderr), false)
+	results := []metadata.BackupRepositoryResult{
+		{Repository: "localhost:5000/a", TagCount: 1},
+		{Repository: "localhost:5000/b", Failed: true, Reason: "authentication required"},
+		{Repository: "localhost:5000/c", Skipped: true},
+	}
+	if err := bh.OnBackupPartial(results, true); err != nil {
+		t.Fatal(err)
+	}
+	want := "Partial backup created: 1 of 3 repositories backed up successfully\n" +
+		"  ✓ localhost:5000/a (1 tag(s))\n" +
+		"  ✗ localhost:5000/b (authentication required)\n" +
+		"  - localhost:5000/c (not backed up)\n"
+	if got := out.String(); got != want {
+		t.Errorf("OnBackupPartial() got = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := bh.OnBackupPartial(results, false); err != nil {
+		t.Fatal(err)
+	}
+	want = "Partial backup not written: 1 of 3 repositories backed up successfully\n" +
+		"  ✓ localhost:5000/a (1 tag(s))\n" +
+		"  ✗ localhost:5000/b (authentication required)\n" +
+		"  - localhost:5000/c (not backed up)\n"
+	if got := out.String(); got != want {
+		t.Errorf("OnBackupPartial() unwritten got = %q, want %q", got, want)
+	}
+
+	out.Reset()
+	if err := bh.OnBackupPartial([]metadata.BackupRepositoryResult{
+		{Repository: "localhost:5000/a", Failed: true, Reason: "no tags found"},
+		{Repository: "localhost:5000/b", Skipped: true},
+		{Repository: "localhost:5000/c", Skipped: true},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	want = "Backup failed: 0 of 3 repositories backed up successfully\n" +
+		"  ✗ localhost:5000/a (no tags found)\n" +
+		"  - localhost:5000/b (not backed up)\n" +
+		"  - localhost:5000/c (not backed up)\n"
+	if got := out.String(); got != want {
+		t.Errorf("OnBackupPartial() first failure got = %q, want %q", got, want)
 	}
 }
 
@@ -308,16 +361,24 @@ func TestBackupHandler_dryRun(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			out := &bytes.Buffer{}
 			bh := NewBackupHandler(tt.repos, output.NewPrinter(out, os.Stderr), true)
-			if err := bh.OnArtifactPulled("v1", 2); err != nil {
+			if err := bh.OnRepositoryStarted(1, len(tt.repos), "localhost:5000/a"); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			if err := bh.OnArtifactPulled("localhost:5000/a:v1", 2, 3, 1024); err != nil {
 				t.Fatal(err)
 			}
 			if err := bh.OnBackupSizeEstimated(1024); err != nil {
 				t.Fatal(err)
 			}
-			if err := bh.OnBackupCompleted(2, "backup.tar", time.Second); err != nil {
+			if err := bh.OnBackupCompleted(2, 1024, "backup.tar", time.Second); err != nil {
 				t.Fatal(err)
 			}
-			want := "Dry run: would pull tag v1 with 2 referrer(s)\nEstimated backup size: 1 KB\n" + tt.wantCompleted
+			pulled := "Dry run: would pull tag v1 with 2 referrer(s) (3 artifacts, 1 KB)\n"
+			if len(tt.repos) > 1 {
+				pulled = "  " + pulled
+			}
+			want := pulled + "Estimated backup size: 1 KB\n" + tt.wantCompleted
 			if got := out.String(); got != want {
 				t.Errorf("output = %q, want %q", got, want)
 			}

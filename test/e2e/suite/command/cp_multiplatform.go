@@ -38,7 +38,8 @@ var _ = Describe("Multi-platform copy users:", func() {
 			dst := RegistryRef(ZOTHost, cpMultiPlatformTestRepo("multi-platform"), "copiedMulti")
 
 			// Copy multiple platforms: linux/amd64 and linux/arm64
-			ORAS("cp", src, dst, "--platform", "linux/amd64,linux/arm64").Exec()
+			ORAS("cp", src, dst, "--platform", "linux/amd64,linux/arm64").
+				MatchKeyWords("Summary:", "3 manifests, ").Exec()
 
 			// validate
 			// Check that the resulting manifest index contains only the selected platforms

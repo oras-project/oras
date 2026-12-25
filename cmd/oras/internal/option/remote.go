@@ -652,8 +652,12 @@ func (remo *Remote) DecorateCredentialError(err error) *oerrors.Error {
 	if path, pathErr := remo.ConfigPath(); pathErr == nil {
 		configPath += fmt.Sprintf("at %q ", path)
 	}
+	recommendation := fmt.Sprintf(`Please check whether the registry credential stored in the authentication file%sis correct`, configPath)
+	if existing := oerrors.RecommendationOf(err); existing != "" {
+		recommendation = existing
+	}
 	return &oerrors.Error{
 		Err:            oerrors.TrimErrBasicCredentialNotFound(err),
-		Recommendation: fmt.Sprintf(`Please check whether the registry credential stored in the authentication file%sis correct`, configPath),
+		Recommendation: recommendation,
 	}
 }
