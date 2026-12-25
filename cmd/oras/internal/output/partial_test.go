@@ -17,6 +17,8 @@ package output
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -63,6 +65,46 @@ func TestOpenPartial_keepsLinkAndMode(t *testing.T) {
 	}
 }
 
+func TestOpenPartial_longName(t *testing.T) {
+	// 255 bytes is the usual limit of a file name
+	for _, length := range []int{234, 235, 255} {
+		t.Run(strconv.Itoa(length), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), strings.Repeat("a", length))
+			p, err := OpenPartial(path, digest.FromString("new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.WriteString("new"); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "new" {
+				t.Fatalf("output = %q, %v, want %q", got, err, "new")
+			}
+		})
+	}
+}
+
+func Test_partialPath(t *testing.T) {
+	dir := t.TempDir()
+	dgst := digest.FromString("blob")
+	path := partialPath(filepath.Join(dir, "out"), dgst)
+	if filepath.Dir(path) != dir {
+		t.Errorf("partialPath() = %s, want it in %s", path, dir)
+	}
+	if again := partialPath(filepath.Join(dir, "out"), dgst); again != path {
+		t.Errorf("partialPath() = %s, then %s, want the same path", path, again)
+	}
+	if other := partialPath(filepath.Join(dir, "other"), dgst); other == path {
+		t.Error("partialPath() is the same for different output files")
+	}
+	if other := partialPath(filepath.Join(dir, "out"), digest.FromString("other")); other == path {
+		t.Error("partialPath() is the same for different blobs")
+	}
+}
+
 func TestOpenPartial_rejected(t *testing.T) {
 	dir := t.TempDir()
 	dgst := digest.FromString("new")
@@ -79,7 +121,7 @@ func TestOpenPartial_rejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "out")
-	if err := os.Symlink(victim, out+"."+dgst.Encoded()[:partialDigestLength]+".partial"); err != nil {
+	if err := os.Symlink(victim, partialPath(out, dgst)); err != nil {
 		t.Skipf("cannot create symbolic links: %v", err)
 	}
 	if _, err := OpenPartial(out, dgst); err == nil {

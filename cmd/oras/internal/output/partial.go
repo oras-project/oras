@@ -25,11 +25,6 @@ import (
 	"github.com/opencontainers/go-digest"
 )
 
-// partialDigestLength is the number of digest characters in the name of a
-// partial file. It only needs to tell blobs apart: the whole content is
-// verified against the full digest before it is committed.
-const partialDigestLength = 12
-
 // PartialFile holds the content of an unfinished download next to its output
 // path, so that a later run can continue it.
 type PartialFile struct {
@@ -39,8 +34,9 @@ type PartialFile struct {
 }
 
 // OpenPartial opens the partial file of the content identified by dgst for the
-// output path, creating it if it does not exist. The digest is part of the file
-// name, so content left by a different blob is never picked up.
+// output path, creating it if it does not exist. Its name is derived from the
+// output file name and the digest, so content left by a different blob or for a
+// different output file is never picked up.
 //
 // A symbolic link at path is resolved, so the link itself is kept on commit.
 // Unlike [WriteFile], path cannot be a non-regular file (e.g. a FIFO), since
@@ -54,7 +50,7 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 
-	name := fmt.Sprintf("%s.%s.partial", target, dgst.Encoded()[:partialDigestLength])
+	name := partialPath(target, dgst)
 	// the name is predictable, so do not follow a link planted at it
 	if partialInfo, err := os.Lstat(name); err == nil && !partialInfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("partial file %s is not a regular file", name)
@@ -76,6 +72,14 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 	return &PartialFile{File: file, target: target, size: partialInfo.Size()}, nil
+}
+
+// partialPath returns the path of the partial file for target. The name is a
+// hash, so that it has a fixed length and cannot exceed the file name length
+// limit however long the output file name is.
+func partialPath(target string, dgst digest.Digest) string {
+	id := digest.FromString(filepath.Base(target) + "\n" + dgst.String())
+	return filepath.Join(filepath.Dir(target), ".oras-partial-"+id.Encoded())
 }
 
 // Size returns the number of bytes the file held when it was opened.

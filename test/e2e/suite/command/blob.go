@@ -41,7 +41,8 @@ const (
 
 // partialBlobPath returns where --resume keeps the partial content of a blob.
 func partialBlobPath(outputPath, dgst string) string {
-	return outputPath + "." + digest.Digest(dgst).Encoded()[:12] + ".partial"
+	id := digest.FromString(filepath.Base(outputPath) + "\n" + dgst)
+	return filepath.Join(filepath.Dir(outputPath), ".oras-partial-"+id.Encoded())
 }
 
 var _ = Describe("ORAS beginners:", func() {

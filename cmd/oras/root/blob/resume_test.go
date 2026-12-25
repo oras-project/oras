@@ -120,7 +120,7 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 	dgst := digest.FromBytes(server.blob)
 	f := &resumeFixture{server: server, origin: repo, output: filepath.Join(t.TempDir(), "blob")}
 	f.logger, f.logs = logrustest.NewNullLogger()
-	f.partial = f.output + "." + dgst.Encoded()[:12] + ".partial"
+	f.partial = filepath.Join(filepath.Dir(f.output), ".oras-partial-"+digest.FromString("blob\n"+dgst.String()).Encoded())
 	f.opts.Reference = dgst.String()
 	f.opts.outputPath = f.output
 	f.opts.resume = true
