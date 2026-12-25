@@ -28,6 +28,11 @@ func TestOpenPartial_keepsLinkAndMode(t *testing.T) {
 	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Windows does not keep the permission bits, so compare with the actual mode
+	original, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("cannot create symbolic links: %v", err)
@@ -49,8 +54,12 @@ func TestOpenPartial_keepsLinkAndMode(t *testing.T) {
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("link was replaced: %v, %v", info, err)
 	}
-	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("target mode = %v, %v, want 0600", info.Mode(), err)
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode() != original.Mode() {
+		t.Fatalf("target mode = %v, want %v", info.Mode(), original.Mode())
 	}
 }
 
