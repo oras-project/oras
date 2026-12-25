@@ -24,6 +24,7 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
+	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -34,6 +35,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/graph"
 	"oras.land/oras/internal/registryutil"
 )
@@ -186,15 +188,19 @@ func runAttach(cmd *cobra.Command, opts *attachOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to resolve %s: %w", opts.Reference, err)
 	}
-	statusHandler, metadataHandler, err := display.NewAttachHandler(opts.Printer, opts.Format, opts.TTY, store)
+	// Pack in memory, since the file store writes a generated config that has a
+	// title to the working directory.
+	memoryStore := memory.New()
+	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+	statusHandler, metadataHandler, err := display.NewAttachHandler(opts.Printer, opts.Format, opts.TTY, union)
 	if err != nil {
 		return err
 	}
-	_, err = doAttach(ctx, opts, store, dst, subject, statusHandler, metadataHandler)
+	_, err = doAttach(ctx, opts, store, memoryStore, dst, subject, statusHandler, metadataHandler)
 	return err
 }
 
-func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst oras.GraphTarget, subject ocispec.Descriptor, statusHandler status.AttachHandler, metadataHandler metadata.AttachHandler) (ocispec.Descriptor, error) {
+func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memoryStore *memory.Store, dst oras.GraphTarget, subject ocispec.Descriptor, statusHandler status.AttachHandler, metadataHandler metadata.AttachHandler) (ocispec.Descriptor, error) {
 	t, err := opts.ReproducibleTime()
 	if err != nil {
 		return ocispec.Descriptor{}, err
@@ -238,6 +244,16 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
+	if title := opts.Annotations[option.AnnotationConfig][ocispec.AnnotationTitle]; configDesc == nil && title != "" {
+		// The generated empty config can share its title only with a layer that
+		// has the same content.
+		for _, desc := range descs {
+			name := desc.Annotations[ocispec.AnnotationTitle]
+			if cleanFileName(name) == cleanFileName(title) && desc.Digest != ocispec.DescriptorEmptyJSON.Digest {
+				return ocispec.Descriptor{}, fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
+			}
+		}
+	}
 
 	// prepare push
 	dst, stopTrack, err := statusHandler.TrackTarget(dst)
@@ -256,7 +272,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	opts.ApplyReproducible(&packOpts)
 
 	pack := func() (ocispec.Descriptor, error) {
-		return oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, opts.artifactType, packOpts)
+		return oras.PackManifest(ctx, memoryStore, oras.PackManifestVersion1_1, opts.artifactType, packOpts)
 	}
 
 	copyFunc := func(root ocispec.Descriptor) error {
@@ -274,7 +290,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 			}
 			return content.Successors(ctx, fetcher, node)
 		}
-		err := oras.CopyGraph(ctx, store, dst, root, graphCopyOptions)
+		err := oras.CopyGraph(ctx, contentutil.MultiReadOnlyTarget(memoryStore, store), dst, root, graphCopyOptions)
 		return oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 	}
 
@@ -290,5 +306,5 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	}
 
 	// Export manifest
-	return root, opts.ExportManifest(ctx, store, root)
+	return root, opts.ExportManifest(ctx, memoryStore, root)
 }

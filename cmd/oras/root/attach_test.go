@@ -32,6 +32,7 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
+	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/spf13/cobra"
 
@@ -136,7 +137,7 @@ func Test_doAttach_handlerCalls(t *testing.T) {
 	statusHandler := &displaytest.RecordingAttachStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingAttachMetadataHandler{Recorder: recorder}
 
-	if _, err := doAttach(ctx, opts, store, dst, subject, statusHandler, metadataHandler); err != nil {
+	if _, err := doAttach(ctx, opts, store, memory.New(), dst, subject, statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,7 +192,7 @@ func Test_doAttach_nonreproducible_withoutSourceDateEpoch(t *testing.T) {
 			artifactType: "application/example.artifact",
 			Target:       option.Target{Path: layoutDir},
 		}
-		root, err := doAttach(ctx, opts, store, dst, subject, statusHandler, metadataHandler)
+		root, err := doAttach(ctx, opts, store, memory.New(), dst, subject, statusHandler, metadataHandler)
 		if err != nil {
 			t.Fatalf("attach %d: %v", idx, err)
 		}
@@ -245,7 +246,7 @@ func Test_doAttach_reproducible_withSourceDateEpoch(t *testing.T) {
 			artifactType: "application/example.artifact",
 			Target:       option.Target{Path: layoutDir},
 		}
-		root, err := doAttach(ctx, opts, store, dst, subject, statusHandler, metadataHandler)
+		root, err := doAttach(ctx, opts, store, memory.New(), dst, subject, statusHandler, metadataHandler)
 		if err != nil {
 			t.Fatalf("attach %d: %v", idx, err)
 		}
@@ -301,7 +302,7 @@ func Test_doAttach_reproducible_preservesUserCreated(t *testing.T) {
 			ocispec.AnnotationCreated: "2020-01-01T00:00:00Z",
 		},
 	}
-	root, err := doAttach(ctx, opts, store, dst, subject, statusHandler, metadataHandler)
+	root, err := doAttach(ctx, opts, store, memory.New(), dst, subject, statusHandler, metadataHandler)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,6 +365,35 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
 			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
 		},
+		{
+			name:        "empty config with the title of an existing file",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantTitle:   "config.json",
+			wantConfig:  `{}`,
+		},
+		{
+			name:        "empty config with a new title",
+			annotations: `{"$config":{"org.opencontainers.image.title":"settings.json"}}`,
+			wantTitle:   "settings.json",
+			wantConfig:  `{}`,
+		},
+		{
+			name:        "empty config title same as a layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name:        "empty config title with another spelling of a layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./hi.txt"}}`,
+			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name:        "empty config title same as a layer with the same content",
+			annotations: `{"$config":{"org.opencontainers.image.title":"empty.json"}}`,
+			layers:      []string{"empty.json"},
+			wantTitle:   "empty.json",
+			wantConfig:  `{}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -376,6 +406,7 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			for name, data := range map[string]string{
 				"hi.txt":            "hello world",
 				"config.json":       `{"foo":"bar"}`,
+				"empty.json":        `{}`,
 				"other/config.json": `{"other":true}`,
 				"annotations.json":  tt.annotations,
 			} {
@@ -411,9 +442,11 @@ func Test_attachCmd_configTitle(t *testing.T) {
 				"--oci-layout",
 				"--artifact-type", "doc/example",
 				"--annotation-file", "annotations.json",
-				"--config", tt.config,
 				"--export-manifest", "manifest.json",
 				layoutDir + ":v1",
+			}
+			if tt.config != "" {
+				args = append(args, "--config", tt.config)
 			}
 			cmd.SetArgs(append(args, layers...))
 			cmd.SetContext(ctx)
