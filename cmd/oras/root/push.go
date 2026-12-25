@@ -728,6 +728,11 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		if title, ok := annotations[ocispec.AnnotationTitle]; ok {
 			name = title
 		}
+		// Each recursive manifest uses the generated config title. Reject a
+		// layer with that title before it can collide during pull.
+		if title := opts.Annotations[option.AnnotationConfig][ocispec.AnnotationTitle]; title != "" && name == title {
+			return fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
+		}
 
 		if err := statusHandler.OnFileLoading(name); err != nil {
 			return err
