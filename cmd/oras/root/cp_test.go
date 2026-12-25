@@ -46,6 +46,7 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -144,7 +145,7 @@ func Test_doCopy(t *testing.T) {
 	recorder := &displaytest.CallRecorder{}
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	// test
-	_, err := doCopy(context.Background(), handler, memStore, dst, &opts)
+	_, _, err := doCopy(context.Background(), handler, memStore, dst, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func Test_doCopy_skipped(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, err := doCopy(context.Background(), handler, memStore, memStore, &opts)
+	_, _, err := doCopy(context.Background(), handler, memStore, memStore, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func Test_copyAndFinalize_handlerCalls(t *testing.T) {
 	if err := copyAndFinalize(context.Background(), logrus.New(), statusHandler, metadataHandler, memStore, memory.New(), &opts, true); err != nil {
 		t.Fatalf("copyAndFinalize() error = %v", err)
 	}
-	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopied", "Render"}; !slices.Equal(got, want) {
+	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopySummarized", "OnCopied", "Render"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
 	}
 }
@@ -312,7 +313,7 @@ func Test_copyAndFinalize_onCopiedError(t *testing.T) {
 	if !errors.Is(err, wantedErr) {
 		t.Fatalf("copyAndFinalize() error = %v, want %v", err, wantedErr)
 	}
-	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopied"}; !slices.Equal(got, want) {
+	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopySummarized", "OnCopied"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
 	}
 }
@@ -341,13 +342,22 @@ func Test_doCopy_mounted(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, err = doCopy(context.Background(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// validate
 	if got, want := recorder.Snapshot(), []string{"OnMounted", "PreCopy", "PostCopy"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
+	}
+	summary.Duration = 0
+	wantSummary := model.CopySummary{
+		ArtifactRequested: true,
+		Copied:            model.CopyCount{Manifests: 1, Bytes: int64(len(manifestContent))},
+		Mounted:           model.CopyCount{Blobs: 1, Bytes: int64(len(configContent))},
+	}
+	if summary != wantSummary {
+		t.Errorf("summary = %+v, want %+v", summary, wantSummary)
 	}
 }
 
@@ -448,7 +458,7 @@ func Test_doCopy_mountFallback(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, err = doCopy(context.Background(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,6 +473,14 @@ func Test_doCopy_mountFallback(t *testing.T) {
 	// validate output shows "Copied" instead of "Mounted"
 	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "PreCopy", "PostCopy"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
+	}
+	summary.Duration = 0
+	wantSummary := model.CopySummary{
+		ArtifactRequested: true,
+		Copied:            model.CopyCount{Manifests: 1, Blobs: 1, Bytes: int64(len(manifestContent) + len(configContent))},
+	}
+	if summary != wantSummary {
+		t.Errorf("summary = %+v, want %+v", summary, wantSummary)
 	}
 }
 

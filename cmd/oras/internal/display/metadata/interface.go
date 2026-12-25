@@ -106,6 +106,7 @@ type CopyHandler interface {
 	TaggedHandler
 	Renderer
 
+	OnCopySummarized(target *option.BinaryTarget, summary model.CopySummary) error
 	OnCopied(target *option.BinaryTarget, desc ocispec.Descriptor) error
 }
 
