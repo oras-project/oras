@@ -69,7 +69,7 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 			return nil, err
 		}
 		var file ocispec.Descriptor
-		if config != nil && name == config.title {
+		if config != nil && sameTitlePath(name, config.title) {
 			file, err = reuseConfigFile(config, name, mediaType, filename)
 		} else {
 			file, err = addFile(ctx, store, name, mediaType, filename)
@@ -102,6 +102,23 @@ func cleanFileName(filename string) string {
 		name = filepath.ToSlash(name)
 	}
 	return name
+}
+
+// sameTitlePath compares the destination paths used by the file store.
+// Keep the original titles in descriptors even when their paths are aliases.
+func sameTitlePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	absA, err := filepath.Abs(a)
+	if err != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	absB, err := filepath.Abs(b)
+	if err != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return absA == absB
 }
 
 // lookupFileAnnotations returns the annotations given for a file in the

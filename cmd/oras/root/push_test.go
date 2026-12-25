@@ -1450,6 +1450,18 @@ func Test_runPushRecursive_configTitleCollision(t *testing.T) {
 			wantErr:     `layer "config.json" has the same name as the "$config" title`,
 		},
 		{
+			name:        "aliased config title",
+			file:        "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "aliased layer title",
+			file:        "sub/input.txt",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"sub/input.txt":{"org.opencontainers.image.title":"./config.json"}}`,
+			wantErr:     `layer "./config.json" has the same name as the "$config" title`,
+		},
+		{
 			name:        "distinct titles",
 			file:        "sub/input.txt",
 			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
@@ -1896,6 +1908,19 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 				t.Fatalf("error %q does not contain %q", err.Error(), tt.wantErr)
 			}
 		})
+	}
+}
+
+func Test_pushCmd_stdin_aliasedAnnotationTitle(t *testing.T) {
+	annoFile := filepath.Join(t.TempDir(), "annotations.json")
+	if err := os.WriteFile(annoFile, []byte(`{"other.txt":{"org.opencontainers.image.title":"./dup.txt"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("data"),
+		"--stdin-name", "dup.txt", "--annotation-file", annoFile,
+		"localhost:5000/test:v1", "other.txt", "-")
+	if err == nil || !strings.Contains(err.Error(), `stdin name "dup.txt" duplicates the name of file "other.txt"`) {
+		t.Fatalf("got error %v, want duplicate stdin name error", err)
 	}
 }
 
@@ -2371,6 +2396,32 @@ func Test_runPush_configTitle(t *testing.T) {
 			wantErr:     `layer "config.json" has the same name as the "$config" title`,
 		},
 		{
+			name:        "generated config title aliases a layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "annotated layer title aliases config title",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"hi.txt":{"org.opencontainers.image.title":"x/../config.json"}}`,
+			wantErr:     `layer "x/../config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "config title alias for same file",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "./config.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "distinct titles preserve annotations",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./settings.json"},"hi.txt":{"org.opencontainers.image.title":"./hello.txt"}}`,
+			wantTitle:   "./settings.json",
+			wantConfig:  `{}`,
+			wantLayers:  []string{"./hello.txt"},
+		},
+		{
 			name:        "platform config title same as a layer name",
 			args:        []string{"--artifact-platform", "linux/amd64"},
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
@@ -2658,6 +2709,20 @@ func Test_runPush_stdin_generatedConfigTitle(t *testing.T) {
 	dir := t.TempDir()
 	annotationFile := filepath.Join(dir, "annotations.json")
 	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"config.json"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("hello"),
+		"--oci-layout", "--annotation-file", annotationFile, "--stdin-name", "config.json",
+		filepath.Join(dir, "layout")+":v1", "-")
+	if err == nil || !strings.Contains(err.Error(), `layer "config.json" has the same name as the "$config" title`) {
+		t.Fatalf("got error %v, want a duplicate config title error", err)
+	}
+}
+
+func Test_runPush_stdin_aliasedConfigTitle(t *testing.T) {
+	dir := t.TempDir()
+	annotationFile := filepath.Join(dir, "annotations.json")
+	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"./config.json"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	err := runPushCmdWithStdin(t, strings.NewReader("hello"),

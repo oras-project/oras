@@ -274,7 +274,7 @@ func pushCmd() *cobra.Command {
 					if title, ok := fileAnnotations[ocispec.AnnotationTitle]; ok {
 						name = title
 					}
-					if name == opts.stdinName {
+					if sameTitlePath(name, opts.stdinName) {
 						return fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref)
 					}
 				}
@@ -534,7 +534,7 @@ func doPushCommand(
 ) error {
 	regularRefs, stdinIdx := splitStdinFileRef(opts.FileRefs)
 	hasStdin := stdinIdx >= 0
-	if hasStdin && opts.titledConfig != nil && opts.stdinName == opts.titledConfig.title {
+	if hasStdin && opts.titledConfig != nil && sameTitlePath(opts.stdinName, opts.titledConfig.title) {
 		return fmt.Errorf("layer %q has the same name as the %q title", opts.stdinName, option.AnnotationConfig)
 	}
 
@@ -730,7 +730,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		// Each recursive manifest uses the generated config title. Reject a
 		// layer with that title before it can collide during pull.
-		if title := opts.Annotations[option.AnnotationConfig][ocispec.AnnotationTitle]; title != "" && name == title {
+		if title := opts.Annotations[option.AnnotationConfig][ocispec.AnnotationTitle]; title != "" && sameTitlePath(name, title) {
 			return fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
 		}
 
