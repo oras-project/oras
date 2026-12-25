@@ -2302,6 +2302,23 @@ func Test_runPush_configTitle(t *testing.T) {
 			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
 		},
 		{
+			name:        "generated config with a title",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantTitle:   "config.json",
+			wantConfig:  `{}`,
+		},
+		{
+			name:        "generated config title same as a layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "generated config title same as an annotated layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"hi.txt":{"org.opencontainers.image.title":"config.json"}}`,
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
 			name:        "platform config title same as a layer name",
 			args:        []string{"--artifact-platform", "linux/amd64"},
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
@@ -2582,5 +2599,19 @@ func Test_pushCmd_repeatedExtraTagListedOnceWithLayoutPath(t *testing.T) {
 	}
 	if len(doc.ReferenceAsTags) != 1 {
 		t.Errorf("referenceAsTags = %q, want one entry", doc.ReferenceAsTags)
+	}
+}
+
+func Test_runPush_stdin_generatedConfigTitle(t *testing.T) {
+	dir := t.TempDir()
+	annotationFile := filepath.Join(dir, "annotations.json")
+	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"config.json"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("hello"),
+		"--oci-layout", "--annotation-file", annotationFile, "--stdin-name", "config.json",
+		filepath.Join(dir, "layout")+":v1", "-")
+	if err == nil || !strings.Contains(err.Error(), `layer "config.json" has the same name as the "$config" title`) {
+		t.Fatalf("got error %v, want a duplicate config title error", err)
 	}
 }

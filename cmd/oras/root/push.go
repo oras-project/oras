@@ -418,6 +418,9 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
 			opts.titledConfig = &titledConfig{title: title, desc: desc}
 		}
+	} else if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+		// The generated config has no file path, but its title must still be reserved.
+		opts.titledConfig = &titledConfig{title: title}
 	}
 	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
 	statusHandler, metadataHandler, err := display.NewPushHandler(opts.Printer, opts.Format, opts.TTY, union)
@@ -531,6 +534,9 @@ func doPushCommand(
 ) error {
 	regularRefs, stdinIdx := splitStdinFileRef(opts.FileRefs)
 	hasStdin := stdinIdx >= 0
+	if hasStdin && opts.titledConfig != nil && opts.stdinName == opts.titledConfig.title {
+		return fmt.Errorf("layer %q has the same name as the %q title", opts.stdinName, option.AnnotationConfig)
+	}
 
 	var descs []ocispec.Descriptor
 	if len(regularRefs) > 0 || !hasStdin {
