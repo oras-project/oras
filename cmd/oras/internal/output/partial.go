@@ -31,6 +31,7 @@ type PartialFile struct {
 	*os.File
 	target string
 	size   int64
+	mode   *fs.FileMode // permissions of the existing output file, if any
 }
 
 // OpenPartial opens the partial file of the content identified by dgst for the
@@ -55,15 +56,22 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	p := &PartialFile{File: file, target: target}
 	partialInfo, err := file.Stat()
 	if err == nil && info != nil {
-		err = file.Chmod(info.Mode().Perm())
+		mode := info.Mode().Perm()
+		p.mode = &mode
+		// Do not expose the content to more users than the output file does,
+		// but keep the owner able to reopen it, even if the output file is
+		// read-only. Commit applies the exact mode.
+		err = file.Chmod(mode | 0600)
 	}
 	if err != nil {
 		_ = file.Close()
 		return nil, err
 	}
-	return &PartialFile{File: file, target: target, size: partialInfo.Size()}, nil
+	p.size = partialInfo.Size()
+	return p, nil
 }
 
 // openPartialFile opens the regular file at name for reading and writing,
@@ -130,7 +138,8 @@ func (p *PartialFile) Size() int64 {
 	return p.size
 }
 
-// Commit moves the file to the output path. The caller must have verified the
+// Commit moves the file to the output path, with the permissions of the file it
+// replaces, if any. The caller must have verified the
 // content. It fails if the partial file was replaced since it was opened.
 func (p *PartialFile) Commit() error {
 	if err := p.Sync(); err != nil {
@@ -139,6 +148,11 @@ func (p *PartialFile) Commit() error {
 	// check before closing, so that the identity of the file cannot be reused
 	if err := checkSameFile(p.File, p.Name()); err != nil {
 		return err
+	}
+	if p.mode != nil {
+		if err := p.Chmod(*p.mode); err != nil {
+			return err
+		}
 	}
 	if err := p.Close(); err != nil {
 		return err
