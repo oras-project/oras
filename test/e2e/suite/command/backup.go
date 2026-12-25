@@ -27,6 +27,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	. "github.com/onsi/gomega"
@@ -73,6 +74,23 @@ func backupReferrers(layoutPath, layoutRef string) []string {
 
 func backupTestRepo(text string) string {
 	return fmt.Sprintf("command/backup/%d/%s", GinkgoRandomSeed(), text)
+}
+
+// prepareBackupCopyFailureRepo pushes a unique artifact, then deletes its blob.
+// Tag resolve still succeeds, and the later copy fails when the blob is fetched.
+// The payload is unique so an earlier repository cannot satisfy the copy from
+// blobs already stored in the destination. The repository is stored on Host
+// because Zot rejects manifests with missing blobs and denies blob deletion.
+func prepareBackupCopyFailureRepo(repo string) string {
+	workDir := GinkgoT().TempDir()
+	payload := []byte("backup copy failure " + repo)
+	Expect(os.WriteFile(filepath.Join(workDir, "payload"), payload, 0o600)).To(Succeed())
+	ref := RegistryRef(Host, repo, "broken")
+	ORAS("push", ref, "payload:application/vnd.oras.backup.test.v1").
+		WithWorkDir(workDir).
+		Exec()
+	ORAS("blob", "delete", RegistryRef(Host, repo, digest.FromBytes(payload).String()), "--force").Exec()
+	return ref
 }
 
 var _ = Describe("ORAS beginners:", func() {
@@ -702,7 +720,7 @@ var _ = Describe("ORAS users:", func() {
 			ORAS("backup", "--output", singleDir, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
 			multiDir := filepath.Join(tmpDir, "backup-multi-repo")
 			ORAS("backup", "--output", multiDir, RegistryRef(ZOTHost, repoA, foobar.Tag), fmt.Sprintf("%s/%s", ZOTHost, repoB)).
-				MatchKeyWords("Found 2 repository(ies) with 2 tag(s)", "Successfully backed up 2 tag(s) from 2 repository(ies)").
+				MatchKeyWords("Backing up 2 repositories", "[1/2]", "[2/2]", "Successfully backed up 2 tag(s) from 2 repository(ies)").
 				Exec()
 
 			// both full references are stored, and the shared blobs are stored once
@@ -735,6 +753,89 @@ var _ = Describe("ORAS users:", func() {
 				Exec()
 		})
 
+		It("should fail before copying when a later repository tag cannot be resolved", func() {
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA := backupTestRepo("partial-a")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-partial")
+			missing := RegistryRef(ZOTHost, backupTestRepo("partial-missing"), InvalidTag)
+			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, repoA, foobar.Tag), missing).
+				ExpectFailure().
+				MatchKeyWords("Backup failed", repoA, "not backed up").
+				MatchErrKeyWords("Error:", InvalidTag).
+				Exec()
+
+			ORAS("manifest", "fetch", ociLayoutPath, outDir, RegistryRef(ZOTHost, repoA, foobar.Tag)).
+				ExpectFailure().
+				Exec()
+		})
+
+		It("should keep a partial backup when a later repository fails", func() {
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA := backupTestRepo("partial-copy-a")
+			repoB := backupTestRepo("partial-copy-b")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			broken := prepareBackupCopyFailureRepo(repoB)
+
+			outDir := filepath.Join(GinkgoT().TempDir(), "backup-partial-copy")
+			ORAS("backup", "--output", outDir, RegistryRef(ZOTHost, repoA, foobar.Tag), broken).
+				ExpectFailure().
+				MatchKeyWords("Partial backup created", repoA, "backed up successfully", repoB).
+				MatchErrKeyWords("Error:").
+				Exec()
+
+			verifyBackupDirectoryStructure(outDir)
+			compareBackupRef(srcRef, outDir, RegistryRef(ZOTHost, repoA, foobar.Tag))
+		})
+
+		It("should keep an existing tar archive when a later repository tag cannot be resolved", func() {
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA := backupTestRepo("partial-tar-a")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+
+			outTar := filepath.Join(GinkgoT().TempDir(), "backup-partial.tar")
+			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			before, err := os.ReadFile(outTar)
+			Expect(err).ToNot(HaveOccurred())
+
+			missing := RegistryRef(ZOTHost, backupTestRepo("partial-tar-missing"), InvalidTag)
+			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag), missing).
+				ExpectFailure().
+				MatchKeyWords("Backup failed", repoA, "not backed up").
+				MatchErrKeyWords("Error:", InvalidTag).
+				Exec()
+
+			after, err := os.ReadFile(outTar)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(after).To(Equal(before))
+			compareBackupRef(srcRef, outTar, RegistryRef(ZOTHost, repoA, foobar.Tag))
+		})
+
+		It("should keep an existing tar archive when a later repository fails", func() {
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			repoA := backupTestRepo("partial-tar-copy-a")
+			ORAS("cp", srcRef, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+
+			outTar := filepath.Join(GinkgoT().TempDir(), "backup-partial-copy.tar")
+			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag)).Exec()
+			before, err := os.ReadFile(outTar)
+			Expect(err).ToNot(HaveOccurred())
+
+			repoB := backupTestRepo("partial-tar-copy-b")
+			broken := prepareBackupCopyFailureRepo(repoB)
+			ORAS("backup", "--output", outTar, RegistryRef(ZOTHost, repoA, foobar.Tag), broken).
+				ExpectFailure().
+				MatchKeyWords("Partial backup not written", repoA, "backed up successfully", repoB).
+				MatchErrKeyWords("Error:").
+				Exec()
+
+			after, err := os.ReadFile(outTar)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(after).To(Equal(before))
+			compareBackupRef(srcRef, outTar, RegistryRef(ZOTHost, repoA, foobar.Tag))
+		})
+
 		It("should back up several repositories with their own referrers", func() {
 			repoA := backupTestRepo("multi-ref-a")
 			repoB := backupTestRepo("multi-ref-b")
@@ -749,7 +850,7 @@ var _ = Describe("ORAS users:", func() {
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-referrers")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
-				MatchKeyWords("Successfully backed up 2 tag(s)", refA+" with 1 referrer(s)", refB+" with 0 referrer(s)").
+				MatchKeyWords("Successfully backed up 2 tag(s)", repoA, repoB, "with 1 referrer(s)", "with 0 referrer(s)").
 				Exec()
 
 			dstRepo := backupTestRepo("multi-ref-restore")
@@ -779,7 +880,7 @@ var _ = Describe("ORAS users:", func() {
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-shared-referrer")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
-				MatchKeyWords(refA+" with 1 referrer(s)", refB+" with 1 referrer(s)").
+				MatchKeyWords(repoA, repoB, "with 1 referrer(s)").
 				Exec()
 
 			dstRepo := backupTestRepo("multi-shared-ref-restore")
@@ -817,7 +918,7 @@ var _ = Describe("ORAS users:", func() {
 
 			outDir := filepath.Join(GinkgoT().TempDir(), "backup-multi-repo-nested-referrers")
 			ORAS("backup", "--output", outDir, Flags.IncludeReferrers, refA, refB).
-				MatchKeyWords(refA+" with 2 referrer(s)", refB+" with 0 referrer(s)").
+				MatchKeyWords(repoA, repoB, "with 2 referrer(s)", "with 0 referrer(s)").
 				Exec()
 
 			dstRepo := backupTestRepo("multi-nested-ref-restore")
@@ -838,7 +939,7 @@ var _ = Describe("ORAS users:", func() {
 			zotRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
 			fallbackRef := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
 			ORAS("backup", "--output", outDir, zotRef, fallbackRef).
-				MatchKeyWords("Pulled tag").
+				MatchKeyWords("Backing up 2 repositories", "Repository complete").
 				Exec()
 			verifyBackupDirectoryStructure(outDir)
 			compareBackupRef(zotRef, outDir, zotRef)
