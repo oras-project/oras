@@ -72,7 +72,7 @@ func (opts *Common) ApplyFlags(fs *pflag.FlagSet) {
 
 // Parse gets target options from user input.
 func (opts *Common) Parse(cmd *cobra.Command) error {
-	opts.Printer = output.NewPrinter(cmd.OutOrStdout(), cmd.ErrOrStderr())
+	opts.Printer = output.NewPrinter(cmd.OutOrStdout(), cmd.OutOrStderr())
 	// Reset on each execution, including re-executions of the same command.
 	opts.authCaches = newAuthCacheStore()
 	if ctx := cmd.Context(); ctx != nil {

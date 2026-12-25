@@ -39,7 +39,7 @@ var _ = Describe("Multi-platform copy users:", func() {
 
 			// Copy multiple platforms: linux/amd64 and linux/arm64
 			ORAS("cp", src, dst, "--platform", "linux/amd64,linux/arm64").
-				MatchErrKeyWords("Summary:", "3 manifests, ").Exec()
+				MatchKeyWords("Summary:", "3 manifests, ").Exec()
 
 			// validate
 			// Check that the resulting manifest index contains only the selected platforms

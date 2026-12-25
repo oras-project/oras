@@ -125,19 +125,19 @@ func newSummaryFixture(t *testing.T) summaryFixture {
 }
 
 // runCopyCommand runs the cp command between OCI layouts, and returns its
-// standard output and error output.
-func runCopyCommand(t *testing.T, args ...string) (string, string) {
+// standard output.
+func runCopyCommand(t *testing.T, args ...string) string {
 	t.Helper()
 	cmd := copyCmd()
 	cmd.SetContext(context.Background())
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
+	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetArgs(append([]string{"--from-oci-layout", "--to-oci-layout", "--no-tty"}, args...))
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("cp %v error = %v", args, err)
 	}
-	return stdout.String(), stderr.String()
+	return stdout.String()
 }
 
 var (
@@ -145,14 +145,20 @@ var (
 	sizePattern   = regexp.MustCompile(` \([\d.]+ K?B\)$`)
 )
 
-// summaryLines returns the lines of the summary but the duration.
-func summaryLines(t *testing.T, stderr string) []string {
+// summaryLines returns the lines of the summary but the duration. The summary
+// must be followed by only the Copied and Digest lines.
+func summaryLines(t *testing.T, stdout string) []string {
 	t.Helper()
-	_, summary, ok := strings.Cut(stderr, "Summary:\n")
+	_, summary, ok := strings.Cut(stdout, "Summary:\n")
 	if !ok {
-		t.Fatalf("no summary in error output %q", stderr)
+		t.Fatalf("no summary in standard output %q", stdout)
 	}
 	lines := strings.Split(strings.TrimSpace(summary), "\n")
+	n := len(lines) - 2
+	if n < 0 || !strings.HasPrefix(lines[n], "Copied ") || !strings.HasPrefix(lines[n+1], "Digest: sha256:") {
+		t.Fatalf("standard output %q does not end with the Copied and Digest lines", stdout)
+	}
+	lines = lines[:n]
 	for i := range lines {
 		lines[i] = spacesPattern.ReplaceAllString(strings.TrimSpace(lines[i]), " ")
 	}
@@ -258,9 +264,9 @@ func Test_copyCmd_summary(t *testing.T) {
 			if tt.before != nil {
 				runCopyCommand(t, append(tt.before, f.path+":v1", dst)...)
 			}
-			stdout, stderr := runCopyCommand(t, append(tt.flags, f.path+":v1", dst)...)
+			stdout := runCopyCommand(t, append(tt.flags, f.path+":v1", dst)...)
 
-			lines := summaryLines(t, stderr)
+			lines := summaryLines(t, stdout)
 			for i, line := range lines {
 				// sizes are checked by Test_doCopy_summary
 				lines[i] = sizePattern.ReplaceAllString(line, "")
@@ -270,12 +276,8 @@ func Test_copyCmd_summary(t *testing.T) {
 				t.Errorf("summary = %q, want %q", lines, want)
 			}
 
-			if strings.Contains(stdout, "Summary") {
-				t.Errorf("standard output %q contains the summary", stdout)
-			}
-			out := strings.Split(strings.TrimSpace(stdout), "\n")
-			if n := len(out); n < 2 || out[n-2] != "Copied "+from+" => [oci-layout] "+dst || !strings.HasPrefix(out[n-1], "Digest: sha256:") {
-				t.Errorf("standard output %q does not end with the Copied and Digest lines", stdout)
+			if copied := "\nCopied " + from + " => [oci-layout] " + dst + "\nDigest: "; !strings.Contains(stdout, copied) {
+				t.Errorf("standard output %q does not contain %q", stdout, copied)
 			}
 		})
 	}
@@ -289,9 +291,9 @@ func Test_copyCmd_summaryMissingArtifact(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "dst")
 	src := f.path + "@" + f.amd64.Digest.String()
 	runCopyCommand(t, "--referrers-only", src, dst)
-	_, stderr := runCopyCommand(t, "--include-referrers", src, dst)
+	stdout := runCopyCommand(t, "--include-referrers", src, dst)
 	// The one existing manifest is the outermost referrer.
-	if got, want := summaryLines(t, stderr)[2], "Exists: 1 manifest (its content is not counted)"; got != want {
+	if got, want := summaryLines(t, stdout)[2], "Exists: 1 manifest (its content is not counted)"; got != want {
 		t.Errorf("summary line = %q, want %q", got, want)
 	}
 }

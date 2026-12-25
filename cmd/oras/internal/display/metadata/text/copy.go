@@ -57,7 +57,7 @@ func (h *CopyHandler) OnCopied(target *option.BinaryTarget, desc ocispec.Descrip
 }
 
 // OnCopySummarized implements metadata.CopyHandler. The summary is printed to
-// the error output, since scripts parse the standard output.
+// the standard output, like the status output without a terminal.
 func (h *CopyHandler) OnCopySummarized(target *option.BinaryTarget, summary model.CopySummary) error {
 	var sb strings.Builder
 	sb.WriteString("Summary:\n")
@@ -81,8 +81,7 @@ func (h *CopyHandler) OnCopySummarized(target *option.BinaryTarget, summary mode
 	line("Duration", humanize.FormatDuration(summary.Duration))
 	line("Source", target.From.GetDisplayReference())
 	line("Destination", target.To.GetDisplayReference())
-	h.printer.PrintErrf("%s", sb.String())
-	return nil
+	return h.printer.Printf("%s", sb.String())
 }
 
 func formatCopyCount(count model.CopyCount) string {

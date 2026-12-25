@@ -452,17 +452,17 @@ func TestCopyHandler_OnCopySummarized(t *testing.T) {
 			if err := handler.OnCopySummarized(target, tt.summary); err != nil {
 				t.Fatalf("OnCopySummarized() error = %v", err)
 			}
-			if got := stderr.String(); got != tt.want {
-				t.Errorf("error output = %q, want %q", got, tt.want)
+			if got := stdout.String(); got != tt.want {
+				t.Errorf("standard output = %q, want %q", got, tt.want)
 			}
-			if stdout.Len() != 0 {
-				t.Errorf("standard output = %q, want none", stdout.String())
+			if stderr.Len() != 0 {
+				t.Errorf("error output = %q, want none", stderr.String())
 			}
 		})
 	}
 
 	t.Run("failure to print is ignored", func(t *testing.T) {
-		handler := NewCopyHandler(output.NewPrinter(&bytes.Buffer{}, &errorWriter{}))
+		handler := NewCopyHandler(output.NewPrinter(&errorWriter{}, &bytes.Buffer{}))
 		if err := handler.OnCopySummarized(target, model.CopySummary{}); err != nil {
 			t.Errorf("OnCopySummarized() error = %v, want nil", err)
 		}
