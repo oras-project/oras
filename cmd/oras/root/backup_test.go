@@ -1428,6 +1428,9 @@ func Test_resolveTags(t *testing.T) {
 		if !errors.Is(err, errdef.ErrInvalidReference) {
 			t.Errorf("resolveSourceTags() error = %v, want %v", err, errdef.ErrInvalidReference)
 		}
+		if got := strings.Count(err.Error(), "invalid tag"); got != 1 {
+			t.Errorf("resolveSourceTags() error = %q, want \"invalid tag\" once, got %d", err.Error(), got)
+		}
 	})
 
 	t.Run("error resolving one of the listed tags", func(t *testing.T) {
@@ -2686,7 +2689,7 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		return src, desc
 	}
 
-	runLegacy := func(t *testing.T, seed func(ctx context.Context, dst *oci.Store), sources []backupSource, repos map[string]oras.ReadOnlyGraphTarget) []string {
+	runLegacy := func(t *testing.T, seed func(ctx context.Context, dst *oci.Store), sources []backupSource, repos map[string]oras.ReadOnlyGraphTarget) ([]string, []*logrus.Entry) {
 		t.Helper()
 		ctx := t.Context()
 		dstRoot := t.TempDir()
@@ -2701,8 +2704,9 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 			outputFormat: outputFormatDir,
 			sources:      sources,
 		}
+		logger, hook := logrustest.NewNullLogger()
 		recorder := &displaytest.CallRecorder{}
-		if err := doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		if err := doBackup(ctx, opts, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
 			return repos[repo], nil
 		}, dst, dstRoot, time.Now(),
 			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
@@ -2717,14 +2721,23 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return refs
+		return refs, hook.AllEntries()
+	}
+
+	hasKeptLegacyWarning := func(entries []*logrus.Entry) bool {
+		for _, entry := range entries {
+			if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, `keeping existing tag-only entry "v1"`) {
+				return true
+			}
+		}
+		return false
 	}
 
 	t.Run("multi-source backup keeps unrelated tag-only entry", func(t *testing.T) {
 		legacySrc, legacyDesc := makeSource(t, "legacy")
 		srcA, _ := makeSource(t, "source-a")
 		srcB, _ := makeSource(t, "source-b")
-		got := runLegacy(t,
+		got, entries := runLegacy(t,
 			func(ctx context.Context, dst *oci.Store) {
 				if err := oras.CopyGraph(ctx, legacySrc, dst, legacyDesc, oras.DefaultCopyGraphOptions); err != nil {
 					t.Fatal(err)
@@ -2742,12 +2755,15 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		if !slices.Contains(got, "v1") {
 			t.Errorf("references = %v, want legacy tag-only entry v1 preserved", got)
 		}
+		if !hasKeptLegacyWarning(entries) {
+			t.Errorf("expected warning for kept tag-only entry v1, got entries: %v", entries)
+		}
 	})
 
 	t.Run("multi-source backup removes matching-digest tag-only entry", func(t *testing.T) {
 		srcA, descA := makeSource(t, "source-a")
 		srcB, _ := makeSource(t, "source-b")
-		got := runLegacy(t,
+		got, entries := runLegacy(t,
 			func(ctx context.Context, dst *oci.Store) {
 				if err := oras.CopyGraph(ctx, srcA, dst, descA, oras.DefaultCopyGraphOptions); err != nil {
 					t.Fatal(err)
@@ -2765,12 +2781,15 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		if slices.Contains(got, "v1") {
 			t.Errorf("references = %v, want matching-digest legacy entry v1 removed", got)
 		}
+		if hasKeptLegacyWarning(entries) {
+			t.Errorf("unexpected warning when matching-digest legacy entry v1 was removed: %v", entries)
+		}
 	})
 
 	t.Run("single-source backup keeps unrelated tag-only entry when layout holds another repository", func(t *testing.T) {
 		legacySrc, legacyDesc := makeSource(t, "legacy-a")
 		srcB, _ := makeSource(t, "source-b")
-		got := runLegacy(t,
+		got, entries := runLegacy(t,
 			func(ctx context.Context, dst *oci.Store) {
 				if err := oras.CopyGraph(ctx, legacySrc, dst, legacyDesc, oras.DefaultCopyGraphOptions); err != nil {
 					t.Fatal(err)
@@ -2788,12 +2807,15 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		if !slices.Contains(got, "v1") {
 			t.Errorf("references = %v, want unrelated legacy entry v1 preserved", got)
 		}
+		if !hasKeptLegacyWarning(entries) {
+			t.Errorf("expected warning for kept tag-only entry v1, got entries: %v", entries)
+		}
 	})
 
 	t.Run("single-source backup removes different-digest tag-only entry when layout has no other repository", func(t *testing.T) {
 		legacySrc, legacyDesc := makeSource(t, "legacy-b")
 		srcB, _ := makeSource(t, "updated-b")
-		got := runLegacy(t,
+		got, entries := runLegacy(t,
 			func(ctx context.Context, dst *oci.Store) {
 				if err := oras.CopyGraph(ctx, legacySrc, dst, legacyDesc, oras.DefaultCopyGraphOptions); err != nil {
 					t.Fatal(err)
@@ -2807,6 +2829,9 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		)
 		if slices.Contains(got, "v1") {
 			t.Errorf("references = %v, want upgraded single-repo legacy entry v1 removed", got)
+		}
+		if hasKeptLegacyWarning(entries) {
+			t.Errorf("unexpected warning when upgraded legacy entry v1 was removed: %v", entries)
 		}
 	})
 }

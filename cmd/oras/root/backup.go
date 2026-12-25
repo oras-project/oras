@@ -368,7 +368,7 @@ func doBackup(
 			}
 		} else {
 			for j, tag := range set.tags {
-				referrerCount, nodes, err := backupOneTag(ctx, opts, statusHandler, dstOCI, dstRoot, set, j, copyGraphOpts, extCopyGraphOpts)
+				referrerCount, nodes, err := backupOneTag(ctx, opts, logger, statusHandler, dstOCI, dstRoot, set, j, copyGraphOpts, extCopyGraphOpts)
 				if err != nil {
 					return fail(i, before, err)
 				}
@@ -417,6 +417,7 @@ func doBackup(
 func backupOneTag(
 	ctx context.Context,
 	opts *backupOptions,
+	logger logrus.FieldLogger,
 	statusHandler status.BackupHandler,
 	dstOCI oras.GraphTarget,
 	dstRoot string,
@@ -474,7 +475,7 @@ func backupOneTag(
 		}
 		nodes = append(nodes, refs...)
 	}
-	if err := untagLegacyRef(ctx, dstOCI, set.repository, tag, root, len(opts.sources) > 1); err != nil {
+	if err := untagLegacyRef(ctx, logger, dstOCI, set.repository, tag, root, len(opts.sources) > 1); err != nil {
 		return 0, nil, fmt.Errorf("failed to remove tag-only entry %q from %q: %w", tag, dstRoot, err)
 	}
 	return referrerCount, nodes, nil
@@ -994,7 +995,7 @@ func (t *backupTarget) Exists(ctx context.Context, target ocispec.Descriptor) (b
 // single-source backup into a layout with no entries from other repositories.
 // Backups created by earlier versions store only the tag, so backing up into
 // such an output would otherwise leave two entries that restore to the same tag.
-func untagLegacyRef(ctx context.Context, dst oras.GraphTarget, repository, tag string, root ocispec.Descriptor, multiple bool) error {
+func untagLegacyRef(ctx context.Context, logger logrus.FieldLogger, dst oras.GraphTarget, repository, tag string, root ocispec.Descriptor, multiple bool) error {
 	untagger, ok := dst.(interface {
 		Untag(ctx context.Context, reference string) error
 	})
@@ -1010,11 +1011,20 @@ func untagLegacyRef(ctx context.Context, dst oras.GraphTarget, repository, tag s
 	}
 	if legacy.Digest != root.Digest {
 		if multiple {
+			if logger != nil {
+				logger.Warnf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository)
+			}
 			return nil
 		}
 		hasOther, err := hasOtherBackupRepository(ctx, dst, repository)
-		if err != nil || hasOther {
+		if err != nil {
 			return err
+		}
+		if hasOther {
+			if logger != nil {
+				logger.Warnf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository)
+			}
+			return nil
 		}
 	}
 	if err := untagger.Untag(ctx, tag); err != nil && !errors.Is(err, errdef.ErrNotFound) {
@@ -1317,10 +1327,7 @@ func fetchJSON(ctx context.Context, src content.ReadOnlyStorage, desc ocispec.De
 // that does not match the OCI tag grammar before using it in a reference.
 func resolveSourceTags(ctx context.Context, target oras.ReadOnlyTarget, specifiedTags []string) ([]string, []ocispec.Descriptor, error) {
 	return resolveTagsWithValidator(ctx, target, specifiedTags, func(tag string) error {
-		if err := (properties.Reference{Tag: tag}).ValidateTag(); err != nil {
-			return fmt.Errorf("invalid tag %q: %w", tag, err)
-		}
-		return nil
+		return (properties.Reference{Tag: tag}).ValidateTag()
 	})
 }
 
