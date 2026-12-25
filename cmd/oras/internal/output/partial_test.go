@@ -15,6 +15,8 @@ limitations under the License.
 package output
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -102,6 +104,71 @@ func Test_partialPath(t *testing.T) {
 	}
 	if other := partialPath(filepath.Join(dir, "out"), digest.FromString("other")); other == path {
 		t.Error("partialPath() is the same for different blobs")
+	}
+}
+
+func Test_openPartialFile_link(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("victim"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+	for name, target := range map[string]string{"existing target": victim, "dangling": missing} {
+		t.Run(name, func(t *testing.T) {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("cannot create symbolic links: %v", err)
+			}
+			if file, err := openPartialFile(link); err == nil {
+				_ = file.Close()
+				t.Error("openPartialFile() followed a symbolic link")
+			}
+		})
+	}
+	if _, err := os.Lstat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("target of the dangling link was created: %v", err)
+	}
+}
+
+func TestPartialFile_Commit_replaced(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace func(name, other string) error
+	}{
+		{name: "another file", replace: func(name, other string) error { return os.Rename(other, name) }},
+		{name: "symbolic link", replace: func(name, other string) error { return os.Symlink(other, name) }},
+		{name: "removed", replace: func(string, string) error { return nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out := filepath.Join(dir, "out")
+			other := filepath.Join(dir, "other")
+			for path, data := range map[string]string{out: "original", other: "unverified"} {
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := OpenPartial(out, digest.FromString("new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = p.Close() }()
+			// moving an open file away can fail on Windows
+			if err := os.Rename(p.Name(), filepath.Join(dir, "moved")); err != nil {
+				t.Skipf("cannot move the open partial file: %v", err)
+			}
+			if err := tt.replace(p.Name(), other); err != nil {
+				t.Skipf("cannot replace the partial file: %v", err)
+			}
+			if err := p.Commit(); err == nil {
+				t.Error("Commit() succeeded with a replaced partial file")
+			}
+			if got, err := os.ReadFile(out); err != nil || string(got) != "original" {
+				t.Errorf("output = %q, %v, want it unchanged", got, err)
+			}
+		})
 	}
 }
 

@@ -51,15 +51,7 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 	}
 
 	name := partialPath(target, dgst)
-	// the name is predictable, so do not follow a link planted at it
-	if partialInfo, err := os.Lstat(name); err == nil && !partialInfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("partial file %s is not a regular file", name)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	// no truncation or append mode: existing content is kept, and runs sharing
-	// a partial file write the same bytes at the same offsets
-	file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0666)
+	file, err := openPartialFile(name)
 	if err != nil {
 		return nil, err
 	}
@@ -72,6 +64,57 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 	return &PartialFile{File: file, target: target, size: partialInfo.Size()}, nil
+}
+
+// openPartialFile opens the regular file at name for reading and writing,
+// creating it if it does not exist. The name is predictable, so a symbolic link
+// planted at it is not followed.
+//
+// Existing content is kept without truncation or append mode, so runs sharing a
+// partial file write the same bytes at the same offsets.
+func openPartialFile(name string) (*os.File, error) {
+	var file *os.File
+	var err error
+	for range 3 {
+		file, err = os.OpenFile(name, os.O_RDWR|openNoFollowFlag, 0)
+		if !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		// O_EXCL never follows a symbolic link, not even a dangling one
+		file, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+		// created by another run in the meantime
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSameFile(file, name); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// checkSameFile ensures that name still refers to file, which must be a regular
+// file, and not to a symbolic link or another file.
+func checkSameFile(file *os.File, name string) error {
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !current.Mode().IsRegular() {
+		return fmt.Errorf("partial file %s is not a regular file", name)
+	}
+	if !os.SameFile(opened, current) {
+		return fmt.Errorf("partial file %s was replaced while in use", name)
+	}
+	return nil
 }
 
 // partialPath returns the path of the partial file for target. The name is a
@@ -88,9 +131,13 @@ func (p *PartialFile) Size() int64 {
 }
 
 // Commit moves the file to the output path. The caller must have verified the
-// content.
+// content. It fails if the partial file was replaced since it was opened.
 func (p *PartialFile) Commit() error {
 	if err := p.Sync(); err != nil {
+		return err
+	}
+	// check before closing, so that the identity of the file cannot be reused
+	if err := checkSameFile(p.File, p.Name()); err != nil {
 		return err
 	}
 	if err := p.Close(); err != nil {
