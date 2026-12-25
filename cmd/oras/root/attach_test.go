@@ -360,6 +360,21 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			wantErr:     `layer "config.json" has the same name as the "$config" title`,
 		},
 		{
+			name:        "config title aliases a different layer",
+			config:      "other/config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "config title aliases the same file",
+			config:      "./config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "./config.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
 			name:        "config title same as a layer name",
 			config:      "config.json",
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,

@@ -274,7 +274,7 @@ func pushCmd() *cobra.Command {
 					if title, ok := fileAnnotations[ocispec.AnnotationTitle]; ok {
 						name = title
 					}
-					if name == opts.stdinName {
+					if sameTitlePath(name, opts.stdinName) {
 						return fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref)
 					}
 				}
@@ -418,6 +418,9 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
 			opts.titledConfig = &titledConfig{title: title, desc: desc}
 		}
+	} else if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+		// The generated config has no file path, but its title must still be reserved.
+		opts.titledConfig = &titledConfig{title: title}
 	}
 	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
 	statusHandler, metadataHandler, err := display.NewPushHandler(opts.Printer, opts.Format, opts.TTY, union)
@@ -531,6 +534,9 @@ func doPushCommand(
 ) error {
 	regularRefs, stdinIdx := splitStdinFileRef(opts.FileRefs)
 	hasStdin := stdinIdx >= 0
+	if hasStdin && opts.titledConfig != nil && sameTitlePath(opts.stdinName, opts.titledConfig.title) {
+		return fmt.Errorf("layer %q has the same name as the %q title", opts.stdinName, option.AnnotationConfig)
+	}
 
 	var descs []ocispec.Descriptor
 	if len(regularRefs) > 0 || !hasStdin {
@@ -721,6 +727,11 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		annotations, _ := lookupFileAnnotations(opts.Annotations, fileNode.Path)
 		if title, ok := annotations[ocispec.AnnotationTitle]; ok {
 			name = title
+		}
+		// Each recursive manifest uses the generated config title. Reject a
+		// layer with that title before it can collide during pull.
+		if title := opts.Annotations[option.AnnotationConfig][ocispec.AnnotationTitle]; title != "" && sameTitlePath(name, title) {
+			return fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
 		}
 
 		if err := statusHandler.OnFileLoading(name); err != nil {
