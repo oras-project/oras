@@ -170,12 +170,23 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 
 	// Prepare source
+	var src oras.ReadOnlyGraphTarget
 	src, err := opts.From.NewReadonlyTarget(ctx, opts.Common, logger)
 	if err != nil {
 		return err
 	}
 	if err := opts.EnsureSourceTargetReferenceNotEmpty(cmd); err != nil {
 		return err
+	}
+	if opts.recursive || opts.referrersOnly {
+		var targetPlatform *ocispec.Platform
+		if len(opts.Platforms.Platforms) == 1 {
+			targetPlatform = opts.Platforms.Platforms[0]
+		}
+		src, err = scopeBackupReferrers(ctx, logger, src, opts.From, targetPlatform)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Prepare destination
