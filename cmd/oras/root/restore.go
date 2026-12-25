@@ -159,7 +159,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 						return rulesConflictError("--" + flag)
 					}
 				}
-				// the rules name every target, all on one registry
+				// the rules name every target, possibly on several registries
 				opts.rules, err = loadRestoreRules(opts.rulesPath)
 				if err != nil {
 					return err
