@@ -55,8 +55,8 @@ func TestPrinter_Println(t *testing.T) {
 	if mockWriter.errorCount != 2 {
 		t.Error("Expected two errors actual <" + strconv.Itoa(mockWriter.errorCount) + ">")
 	}
-	if err != nil {
-		t.Error("Expected error to be ignored")
+	if err == nil {
+		t.Error("Expected error got <nil>")
 	}
 }
 

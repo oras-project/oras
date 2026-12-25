@@ -1211,6 +1211,9 @@ func TestFinalizeBackupOutput(t *testing.T) {
 		if !errors.Is(err, expectedErr) {
 			t.Errorf("Expected error %v, got: %v", expectedErr, err)
 		}
+		if _, err := os.Stat(opts.output); err != nil {
+			t.Errorf("Expected the tar file to be kept, got: %v", err)
+		}
 	})
 
 	t.Run("Error in OnTarExported", func(t *testing.T) {
