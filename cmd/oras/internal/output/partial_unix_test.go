@@ -92,3 +92,64 @@ func TestOpenPartial_mode(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenPartial_danglingSymlink(t *testing.T) {
+	tests := []struct {
+		name  string
+		links [][2]string // target and name of each link
+		want  string
+	}{
+		{name: "relative", links: [][2]string{{"missing", "link"}}, want: "missing"},
+		{name: "chain", links: [][2]string{{"sub/next", "link"}, {"missing", "sub/next"}}, want: "sub/missing"},
+		{name: "parent of a linked directory", links: [][2]string{{"sub/deep", "dir"}, {"dir/../missing", "link"}}, want: "sub/missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "sub", "deep"), 0777); err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range tt.links {
+				if err := os.Symlink(l[0], filepath.Join(dir, l[1])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(dir, "link")
+			p, err := OpenPartial(link, digest.FromString("new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.WriteString("new"); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, tt.want)); err != nil || string(got) != "new" {
+				t.Errorf("target = %q, %v, want %q", got, err, "new")
+			}
+			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("link was replaced: %v, %v", info, err)
+			}
+		})
+	}
+}
+
+func TestOpenPartial_danglingSymlinkRejected(t *testing.T) {
+	for name, target := range map[string]string{
+		"missing directory": "missing/file",
+		"trailing slash":    "missing/",
+		"loop":              "link",
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := OpenPartial(link, digest.FromString("new")); err == nil {
+				_ = p.Close()
+				t.Error("OpenPartial() error = nil, want an error")
+			}
+		})
+	}
+}

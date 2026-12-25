@@ -39,7 +39,8 @@ type PartialFile struct {
 // output file name and the digest, so content left by a different blob or for a
 // different output file is never picked up.
 //
-// A symbolic link at path is resolved, so the link itself is kept on commit.
+// A symbolic link at path is resolved, so the link itself is kept on commit. If
+// its target does not exist, the target is created on commit.
 // Unlike [WriteFile], path cannot be a non-regular file (e.g. a FIFO), since
 // content written to it cannot be read back.
 func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
@@ -167,7 +168,8 @@ func (p *PartialFile) Discard() error {
 }
 
 // resolveRegular resolves symbolic links in path and ensures that it is either
-// a regular file or missing, in which case the returned info is nil.
+// a regular file or missing, in which case the returned info is nil. The target
+// of a dangling link counts as missing.
 func resolveRegular(path string) (string, fs.FileInfo, error) {
 	if _, err := os.Lstat(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -176,6 +178,10 @@ func resolveRegular(path string) (string, fs.FileInfo, error) {
 		return "", nil, err
 	}
 	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		target, err = resolveDangling(path)
+		return target, nil, err
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -187,4 +193,55 @@ func resolveRegular(path string) (string, fs.FileInfo, error) {
 		return "", nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	return target, info, nil
+}
+
+// maxLinks limits the symbolic links followed by resolveDangling.
+const maxLinks = 40
+
+// resolveDangling follows the symbolic link at path to the missing file it
+// refers to. The directory of that file must exist.
+func resolveDangling(path string) (string, error) {
+	// A link such as /dev/stdout can be opened although it does not resolve to
+	// a path, e.g. /proc/self/fd/1 -> pipe:[N].
+	if _, err := os.Stat(path); err == nil {
+		return "", fmt.Errorf("%s does not resolve to a regular file", path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	current := path
+	for range maxLinks {
+		// Split and concatenate rather than Dir and Join, which would remove
+		// ".." without resolving the links before it.
+		dir, name := filepath.Split(current)
+		if name == "" || name == "." || name == ".." {
+			return "", &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+		}
+		if dir == "" {
+			dir = "."
+		}
+		dir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", err
+		}
+		current = filepath.Join(dir, name)
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return current, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return "", fmt.Errorf("%s changed while it was being resolved", path)
+		}
+		link, err := os.Readlink(current)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(link) {
+			link = dir + string(filepath.Separator) + link
+		}
+		current = link
+	}
+	return "", fmt.Errorf("too many symbolic links in %s", path)
 }
