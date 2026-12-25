@@ -55,6 +55,7 @@ func (s *blobServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Accept-Ranges", "bytes") // even if ranges are ignored
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Length", strconv.Itoa(len(s.blob)))
 		return
@@ -109,6 +110,7 @@ type resumeFixture struct {
 
 func newResumeFixture(t *testing.T) *resumeFixture {
 	t.Helper()
+	t.Setenv("ORAS_CACHE", "")
 	server := &blobServer{blob: bytes.Repeat([]byte("0123456789"), 10)}
 	ts := httptest.NewServer(server)
 	t.Cleanup(ts.Close)
@@ -130,7 +132,11 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 func (f *resumeFixture) fetch(t *testing.T) error {
 	t.Helper()
 	blobs := f.origin.Blobs()
-	_, err := f.opts.doResumableFetch(t.Context(), blobs, blobs, f.logger)
+	src, err := f.opts.CachedTarget(blobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.opts.doResumableFetch(t.Context(), src, blobs, f.logger)
 	return err
 }
 
@@ -296,6 +302,37 @@ func Test_doResumableFetch_connectionDropped(t *testing.T) {
 	if got, err := os.ReadFile(f.partial); err != nil || !bytes.Equal(got, f.server.blob[:40]) {
 		t.Fatalf("partial file = %q, %v, want it unchanged", got, err)
 	}
+}
+
+func Test_doResumableFetch_cache(t *testing.T) {
+	t.Run("hit", func(t *testing.T) {
+		f := newResumeFixture(t)
+		t.Setenv("ORAS_CACHE", t.TempDir())
+		if err := f.fetch(t); err != nil { // prime the cache
+			t.Fatal(err)
+		}
+		f.checkRanges(t, "")
+		if err := os.Remove(f.output); err != nil {
+			t.Fatal(err)
+		}
+
+		f.writePartial(t, f.server.blob[:40])
+		if err := f.fetch(t); err != nil {
+			t.Fatal(err)
+		}
+		f.checkFetched(t)
+		f.checkRanges(t, "") // no further request for the content
+	})
+	t.Run("miss", func(t *testing.T) {
+		f := newResumeFixture(t)
+		t.Setenv("ORAS_CACHE", t.TempDir())
+		f.writePartial(t, f.server.blob[:40])
+		if err := f.fetch(t); err != nil {
+			t.Fatal(err)
+		}
+		f.checkFetched(t)
+		f.checkRanges(t, "bytes=40-99")
+	})
 }
 
 func Test_doResumableFetch_tty(t *testing.T) {

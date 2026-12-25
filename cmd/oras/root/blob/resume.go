@@ -80,7 +80,7 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 		case desc.Size:
 			return io.NopCloser(bytes.NewReader(nil)), nil
 		default:
-			return fetchRemainder(ctx, src, origin, desc, offset, onFallback)
+			return opts.fetchRemainder(ctx, src, origin, desc, offset, onFallback)
 		}
 	}}
 	defer func() { _ = remainder.Close() }()
@@ -102,11 +102,24 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 // fetchRemainder returns the content of desc starting at offset, where
 // 0 < offset < desc.Size.
 //
-// If the remainder cannot be requested on its own, e.g. since the registry
+// A cached blob is used without requesting it from the registry. Otherwise, if
+// the remainder cannot be requested on its own, e.g. since the registry
 // ignores range requests, it fetches the whole blob and skips the first offset
 // bytes, so that the content already on disk is kept either way. onFallback is
 // called with the reason if a range request was tried first.
-func fetchRemainder(ctx context.Context, src, origin oras.ReadOnlyTarget, desc ocispec.Descriptor, offset int64, onFallback func(error)) (io.ReadCloser, error) {
+func (opts *fetchBlobOptions) fetchRemainder(ctx context.Context, src, origin oras.ReadOnlyTarget, desc ocispec.Descriptor, offset int64, onFallback func(error)) (io.ReadCloser, error) {
+	if rc, err := opts.FetchCached(ctx, desc); err == nil {
+		if seeker, ok := rc.(io.Seeker); ok {
+			_, err = seeker.Seek(offset, io.SeekStart)
+		} else {
+			_, err = io.CopyN(io.Discard, rc, offset)
+		}
+		if err != nil {
+			_ = rc.Close()
+			return nil, err
+		}
+		return rc, nil
+	}
 	if ranged, ok := origin.(registry.BlobFetchAt); ok {
 		rc, err := ranged.FetchAt(ctx, desc, offset)
 		if err == nil {
@@ -122,6 +135,7 @@ func fetchRemainder(ctx context.Context, src, origin oras.ReadOnlyTarget, desc o
 	if err != nil {
 		return nil, err
 	}
+	// do not seek, since that would send another range request
 	if _, err := io.CopyN(io.Discard, rc, offset); err != nil {
 		_ = rc.Close()
 		return nil, err
