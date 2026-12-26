@@ -387,8 +387,46 @@ func Test_doBackup_tagsFoundError(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
 	}
-	if got, want := recorder.Snapshot(), []string{"OnBackupStarted", "OnRepositoryStarted", "OnTagsFound"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("handler calls = %v, want %v", got, want)
+	calls := recorder.Snapshot()
+	if !slices.Contains(calls, "OnArtifactPulled") || !slices.Contains(calls, "OnRepositoryCompleted") {
+		t.Errorf("handler calls = %v, want the backup to continue after the print error", calls)
+	}
+	if slices.Contains(calls, "OnBackupCompleted") {
+		t.Errorf("handler calls = %v, want no OnBackupCompleted after a print error", calls)
+	}
+}
+
+func Test_doBackup_printErrorKeepsTarArchive(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		handler func(err error) *displaytest.RecordingBackupMetadataHandler
+	}{
+		{"tags found", func(err error) *displaytest.RecordingBackupMetadataHandler {
+			return &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, TagsFoundErr: err}
+		}},
+		{"artifact pulled", func(err error) *displaytest.RecordingBackupMetadataHandler {
+			return &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, ArtifactPulledErr: err}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dstRoot := t.TempDir()
+			dst, err := oci.New(dstRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(t.TempDir(), "backup.tar")
+			opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}}
+			wantErr := errors.New("print failed")
+			metadataHandler := tt.handler(wantErr)
+			err = doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+				&displaytest.RecordingBackupStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
+			}
+			if fi, err := os.Stat(output); err != nil || fi.Size() == 0 {
+				t.Fatalf("tar archive %s was not kept: %v", output, err)
+			}
+		})
 	}
 }
 
@@ -2624,11 +2662,11 @@ func Test_doBackup_tagsFoundErrorKeepsEarlierRepository(t *testing.T) {
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
 	}
-	if _, err := dst.Resolve(ctx, "localhost:5000/a:v1"); err != nil {
-		t.Errorf("partial backup lost localhost:5000/a:v1: %v", err)
-	}
-	if !slices.Contains(recorder.Snapshot(), "OnBackupPartial") {
-		t.Errorf("handler calls = %v, want OnBackupPartial", recorder.Snapshot())
+	// A print error does not stop the backup, so both repositories are kept.
+	for _, ref := range []string{"localhost:5000/a:v1", "localhost:5000/b:v1"} {
+		if _, err := dst.Resolve(ctx, ref); err != nil {
+			t.Errorf("backup lost %s: %v", ref, err)
+		}
 	}
 }
 

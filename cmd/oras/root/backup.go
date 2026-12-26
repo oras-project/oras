@@ -309,6 +309,14 @@ func doBackup(
 	}
 	stats := newBackupStats()
 	var tagsBackedUp int
+	// A failed print must not discard a backup that is still being written,
+	// so the first one is kept and returned after the output is finalized.
+	var printErr error
+	keepPrintErr := func(err error) {
+		if printErr == nil {
+			printErr = err
+		}
+	}
 	fetcher := content.Fetcher(dstOCI)
 	if opts.dryRun {
 		fetcher = nil
@@ -350,7 +358,10 @@ func doBackup(
 			return stop(i, nil, err, false)
 		}
 		if err := metadataHandler.OnTagsFound(set.tags); err != nil {
-			return fail(i, before, err)
+			if opts.dryRun {
+				return fail(i, before, err)
+			}
+			keepPrintErr(err)
 		}
 
 		repoStats := newDigestCounter()
@@ -375,7 +386,7 @@ func doBackup(
 					return fail(i, before, fmt.Errorf("failed to measure tag %q from %q: %w", tag, set.repository, err))
 				}
 				if err := metadataHandler.OnArtifactPulled(set.repository+":"+tag, referrerCount, tagCount, tagSize); err != nil {
-					return fail(i, before, err)
+					keepPrintErr(err)
 				}
 				tagsBackedUp++
 			}
@@ -405,7 +416,13 @@ func doBackup(
 		return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
 	}
 	if err := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); err != nil {
+		if printErr != nil {
+			return fmt.Errorf("%w; failed to keep the backup: %w", printErr, err)
+		}
 		return err
+	}
+	if printErr != nil {
+		return printErr
 	}
 	return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
 }
