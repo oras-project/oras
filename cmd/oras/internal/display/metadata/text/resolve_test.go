@@ -17,6 +17,7 @@ package text
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -64,6 +65,17 @@ func TestResolveHandle_onResolved(t *testing.T) {
 			got := buf.String()
 			if got != tt.expected {
 				t.Errorf("OnResolved() output = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestResolveHandler_OnResolved_printError(t *testing.T) {
+	for _, fullRef := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fullRef=%t", fullRef), func(t *testing.T) {
+			handler := NewResolveHandler(output.NewPrinter(&errorWriter{}, &bytes.Buffer{}), fullRef, "localhost:5000/test")
+			if err := handler.OnResolved(ocispec.Descriptor{Digest: "sha256:abcd1234"}); err == nil {
+				t.Error("OnResolved() error = nil, want an error")
 			}
 		})
 	}

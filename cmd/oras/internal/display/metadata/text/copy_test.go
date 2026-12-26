@@ -461,10 +461,10 @@ func TestCopyHandler_OnCopySummarized(t *testing.T) {
 		})
 	}
 
-	t.Run("failure to print is ignored", func(t *testing.T) {
+	t.Run("failure to print is returned", func(t *testing.T) {
 		handler := NewCopyHandler(output.NewPrinter(&errorWriter{}, &bytes.Buffer{}))
-		if err := handler.OnCopySummarized(target, model.CopySummary{}); err != nil {
-			t.Errorf("OnCopySummarized() error = %v, want nil", err)
+		if err := handler.OnCopySummarized(target, model.CopySummary{}); err == nil {
+			t.Error("OnCopySummarized() error = nil, want an error")
 		}
 	})
 }
