@@ -462,7 +462,7 @@ func backupOneTag(
 	// as copied artifacts. The count comes from the referrers the copy found.
 	if seen != nil {
 		var err error
-		referrerCount, err = writeRecordedReferrerLists(ctx, dstOCI, set.repository, root, seen)
+		referrerCount, err = writeRecordedReferrerLists(ctx, dstOCI, set.repository, set.tags, root, seen)
 		if err != nil {
 			return 0, nil, fmt.Errorf("failed to record referrers of tag %q from %q: %w", tag, set.repository, err)
 		}

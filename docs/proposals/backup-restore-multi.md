@@ -685,7 +685,7 @@ With `--include-referrers`, for each tag, `oras backup`:
 1. Copies the artifact and its referrers from the source repository, as today.
 2. Writes, for the tag's manifest and for every subject in its referrer tree, an image index listing that subject's direct referrers **in the source repository**, and tags it `<registry>/<repository>:<alg>-<encoded digest>`.
 
-A list is written only when the subject has referrers. Two tags in the same repository that point to the same manifest share one list. The reported referrer count is taken from these lists:
+A list is written only when the subject has referrers. Repeating a backup into the same directory replaces the list of a subject that no longer has referrers with an empty one. Two tags in the same repository that point to the same manifest share one list. The reported referrer count is taken from these lists:
 
 ```console
 $ oras backup --output backup --include-referrers localhost:5000/hello:v1 localhost:5000/other/app:1.0

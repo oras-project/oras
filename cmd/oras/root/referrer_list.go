@@ -142,6 +142,37 @@ func (s *referrerListSet) add(repository string, subject digest.Digest, refs []o
 	}
 }
 
+// nameReplacedReferrers marks the referrers of subject in src that a replaced
+// list names. The index of a replaced list stays in the layout, untagged.
+func (s *referrerListSet) nameReplacedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, subject digest.Digest) error {
+	desc, err := src.Resolve(ctx, subject.String())
+	if err != nil {
+		// An index in the layout may list a manifest the layout does not hold.
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	// A manifest that index.json does not list resolves as a plain blob.
+	if !isReferrerSubject(desc) {
+		return nil
+	}
+	refs, err := registry.Referrers(ctx, src, desc, "")
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		parents, err := src.Predecessors(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(parents, descriptor.IsIndex) {
+			s.named[ref.Digest] = struct{}{}
+		}
+	}
+	return nil
+}
+
 // referrersTag returns the referrers tag schema tag for desc.
 // The encoded digest is limited to 64 characters.
 func referrersTag(desc ocispec.Descriptor) (string, error) {
@@ -216,16 +247,18 @@ func (s *referrerSeen) direct(dgst digest.Digest) []ocispec.Descriptor {
 
 // writeRecordedReferrerLists writes an image index of each subject's direct
 // referrers from seen and tags it repository:<algorithm>-<encoded digest>.
-// A list is written only when the subject has referrers. The returned count is
-// taken from those lists. Manifests an index itself lists are not referrers.
-func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repository string, root ocispec.Descriptor, seen *referrerSeen) (int, error) {
+// A list is written only when the subject has referrers. When it has none, a
+// list left by an earlier backup is cleared. tags are the tags being backed up
+// from repository. The returned count is taken from the written lists.
+// Manifests an index itself lists are not referrers.
+func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repository string, tags []string, root ocispec.Descriptor, seen *referrerSeen) (int, error) {
 	count, err := walkReferrerSubjects(ctx, dst, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		refs, err := recordedReferrers(ctx, dst, desc, seen.direct(desc.Digest))
 		if err != nil {
 			return nil, err
 		}
 		if len(refs) == 0 {
-			return nil, nil
+			return nil, clearReferrerList(ctx, dst, repository, tags, desc)
 		}
 		if err := putReferrerList(ctx, dst, repository, desc, refs); err != nil {
 			return nil, err
@@ -249,6 +282,30 @@ func recordedReferrers(ctx context.Context, fetcher content.Fetcher, desc ocispe
 		return nil, err
 	}
 	return withoutDigests(refs, children), nil
+}
+
+// clearReferrerList replaces the list dst holds for subject in repository, if
+// any, with an empty one. A list that is itself one of the tags being backed up
+// is a copy of the source and is kept.
+func clearReferrerList(ctx context.Context, dst oras.GraphTarget, repository string, tags []string, subject ocispec.Descriptor) error {
+	tag, err := referrersTag(subject)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(tags, tag) {
+		return nil
+	}
+	list, err := dst.Resolve(ctx, repository+":"+tag)
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("failed to resolve referrer list %s: %w", tag, err)
+	}
+	if list.MediaType != ocispec.MediaTypeImageIndex {
+		return nil
+	}
+	return putReferrerList(ctx, dst, repository, subject, nil)
 }
 
 // skipReferrerListTags drops tags that use the referrers tag schema.
@@ -296,6 +353,13 @@ func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, r
 			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to read referrer list %q: %w", ref, err)
 		}
 		lists.add(repository, subject, cleanReferrers(manifests))
+		if len(manifests) == 0 {
+			// The referrers the list named before it was cleared are still in
+			// the layout. Count them as named so that restore does not warn.
+			if err := lists.nameReplacedReferrers(ctx, src, subject); err != nil {
+				return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to find referrers of %s: %w", subject, err)
+			}
+		}
 	}
 	return keptRefs, keptTags, keptRoots, lists, nil
 }
