@@ -44,6 +44,12 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 		return ocispec.Descriptor{}, err
 	}
 	partial, err := output.OpenPartial(opts.outputPath, desc.Digest)
+	if errors.Is(err, output.ErrPartialInUse) {
+		return ocispec.Descriptor{}, &oerrors.Error{
+			Err:            fmt.Errorf("another run is already downloading %s to %s", desc.Digest, opts.outputPath),
+			Recommendation: "Wait for it to finish, or use a different output path.",
+		}
+	}
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}

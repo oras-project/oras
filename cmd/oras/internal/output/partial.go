@@ -21,12 +21,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/opencontainers/go-digest"
 )
 
+// ErrPartialInUse is returned when another run is using the partial file.
+var ErrPartialInUse = errors.New("partial file is in use by another process")
+
+// errPartialMoved is returned when the path of an open partial file no longer
+// refers to it.
+var errPartialMoved = errors.New("partial file was moved, removed or replaced")
+
 // PartialFile holds the content of an unfinished download next to its output
-// path, so that a later run can continue it.
+// path, so that a later run can continue it. It is locked until it is closed, so
+// that no other run writes to it, even after it was moved to the output path.
 type PartialFile struct {
 	*os.File
 	target string
@@ -41,6 +50,8 @@ type PartialFile struct {
 //
 // A symbolic link at path is resolved, so the link itself is kept on commit. If
 // its target does not exist, the target is created on commit.
+// It fails with [ErrPartialInUse] if another run has the partial file open.
+//
 // Unlike [WriteFile], path cannot be a non-regular file (e.g. a FIFO), since
 // content written to it cannot be read back.
 func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
@@ -75,45 +86,61 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 	return p, nil
 }
 
-// openPartialFile opens the regular file at name for reading and writing,
-// creating it if it does not exist. The name is predictable, so a symbolic link
-// planted at it is not followed.
-//
-// Existing content is kept without truncation or append mode, so runs sharing a
-// partial file write the same bytes at the same offsets.
+// openPartialFile opens and locks the regular file at name for reading and
+// writing, creating it if it does not exist. The name is predictable, so a
+// symbolic link planted at it is not followed.
 func openPartialFile(name string) (*os.File, error) {
-	var file *os.File
 	var err error
 	for range 3 {
+		var file *os.File
 		file, err = os.OpenFile(name, os.O_RDWR|openNoFollowFlag, 0)
-		if !errors.Is(err, fs.ErrNotExist) {
-			break
+		if errors.Is(err, fs.ErrNotExist) {
+			// O_EXCL never follows a symbolic link, not even a dangling one
+			file, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
+			if errors.Is(err, fs.ErrExist) {
+				continue // created by another run in the meantime
+			}
 		}
-		// O_EXCL never follows a symbolic link, not even a dangling one
-		file, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
-		if !errors.Is(err, fs.ErrExist) {
-			break
+		if err != nil {
+			return nil, err
 		}
-		// created by another run in the meantime
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := checkSameFile(file, name); err != nil {
+		if err = lockPartialFile(file, name); err == nil {
+			return file, nil
+		}
 		_ = file.Close()
-		return nil, err
+		if !errors.Is(err, errPartialMoved) {
+			return nil, err
+		}
 	}
-	return file, nil
+	return nil, err
+}
+
+// lockPartialFile locks file, which was opened from name.
+//
+// Another run may have finished between opening and locking, in which case file
+// is now its output and must not be written to. checkSameFile detects this.
+func lockPartialFile(file *os.File, name string) error {
+	if err := tryLock(file); err != nil {
+		if errors.Is(err, ErrPartialInUse) {
+			return err
+		}
+		return fmt.Errorf("failed to lock partial file %s: %w", name, err)
+	}
+	return checkSameFile(file, name)
 }
 
 // checkSameFile ensures that name still refers to file, which must be a regular
-// file, and not to a symbolic link or another file.
+// file, and not to a symbolic link or another file. It returns errPartialMoved if
+// the file is gone or is another regular file.
 func checkSameFile(file *os.File, name string) error {
 	opened, err := file.Stat()
 	if err != nil {
 		return err
 	}
 	current, err := os.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", errPartialMoved, name)
+	}
 	if err != nil {
 		return err
 	}
@@ -121,7 +148,7 @@ func checkSameFile(file *os.File, name string) error {
 		return fmt.Errorf("partial file %s is not a regular file", name)
 	}
 	if !os.SameFile(opened, current) {
-		return fmt.Errorf("partial file %s was replaced while in use", name)
+		return fmt.Errorf("%w: %s", errPartialMoved, name)
 	}
 	return nil
 }
@@ -155,16 +182,26 @@ func (p *PartialFile) Commit() error {
 			return err
 		}
 	}
-	if err := p.Close(); err != nil {
-		return err
-	}
-	return os.Rename(p.Name(), p.target)
+	return p.release(func() error { return os.Rename(p.Name(), p.target) })
 }
 
 // Discard closes and removes the file.
 func (p *PartialFile) Discard() error {
-	_ = p.Close()
-	return os.Remove(p.Name())
+	return p.release(func() error { return os.Remove(p.Name()) })
+}
+
+// release closes the file and calls move, which moves or removes it. Closing
+// also unlocks the file, so it is done last where an open file can be moved.
+// Windows does not allow that, but there a run opening the file in between makes
+// move fail, rather than sharing the file.
+func (p *PartialFile) release(move func() error) error {
+	if runtime.GOOS == "windows" {
+		if err := p.Close(); err != nil {
+			return err
+		}
+		return move()
+	}
+	return errors.Join(move(), p.Close())
 }
 
 // resolveRegular resolves symbolic links in path and ensures that it is either

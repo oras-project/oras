@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -193,5 +194,87 @@ func TestOpenPartial_rejected(t *testing.T) {
 	}
 	if _, err := OpenPartial(out, dgst); err == nil {
 		t.Error("OpenPartial() followed a symbolic link")
+	}
+}
+
+func TestOpenPartial_inUse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out")
+	dgst := digest.FromString("new")
+	first, err := OpenPartial(path, dgst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	if _, err := first.WriteString("ne"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := OpenPartial(path, dgst); !errors.Is(err, ErrPartialInUse) {
+		if err == nil {
+			_ = p.Close()
+		}
+		t.Fatalf("OpenPartial() error = %v, want %v", err, ErrPartialInUse)
+	}
+	// other programs can still read the content
+	if got, err := os.ReadFile(first.Name()); err != nil || string(got) != "ne" {
+		t.Fatalf("partial file = %q, %v, want %q", got, err, "ne")
+	}
+	// a different blob does not share the partial file
+	other, err := OpenPartial(path, digest.FromString("other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Discard(); err != nil {
+		t.Fatal(err)
+	}
+
+	// closing releases the lock and keeps the content
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := OpenPartial(path, dgst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Size() != 2 {
+		t.Errorf("Size() = %d, want 2", second.Size())
+	}
+	if err := second.Discard(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A run can open the partial file right before another run moves it to the
+// output path. It must not use that file, which is no longer a partial file.
+func Test_lockPartialFile_moved(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open file cannot be moved on Windows")
+	}
+	path := filepath.Join(t.TempDir(), "out")
+	first, err := OpenPartial(path, digest.FromString("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	late, err := os.OpenFile(first.Name(), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = late.Close() }()
+	if err := lockPartialFile(late, first.Name()); !errors.Is(err, ErrPartialInUse) {
+		t.Fatalf("lockPartialFile() error = %v before the commit, want %v", err, ErrPartialInUse)
+	}
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lockPartialFile(late, first.Name()); !errors.Is(err, errPartialMoved) {
+		t.Fatalf("lockPartialFile() error = %v after the commit, want %v", err, errPartialMoved)
+	}
+	// nor if a third run has started a new partial file since
+	third, err := OpenPartial(path, digest.FromString("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = third.Close() }()
+	if err := lockPartialFile(late, first.Name()); !errors.Is(err, errPartialMoved) {
+		t.Fatalf("lockPartialFile() error = %v with a new partial file, want %v", err, errPartialMoved)
 	}
 }

@@ -45,6 +45,9 @@ type blobServer struct {
 	dropRange   bool // close the connection on range requests
 	cutAt       int  // drop the connection before this blob offset if positive
 
+	// onGet is called in each GET request, if set
+	onGet func()
+
 	mu     sync.Mutex
 	ranges []string
 }
@@ -64,6 +67,9 @@ func (s *blobServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.ranges = append(s.ranges, requested)
 	s.mu.Unlock()
+	if s.onGet != nil {
+		s.onGet()
+	}
 	start := 0
 	if requested != "" && s.dropRange {
 		panic(http.ErrAbortHandler)
@@ -333,6 +339,36 @@ func Test_doResumableFetch_cache(t *testing.T) {
 		f.checkFetched(t)
 		f.checkRanges(t, "bytes=40-99")
 	})
+}
+
+func Test_doResumableFetch_concurrent(t *testing.T) {
+	f := newResumeFixture(t)
+	f.writePartial(t, f.server.blob[:40])
+	requested := make(chan struct{})
+	proceed := make(chan struct{})
+	f.server.onGet = func() {
+		close(requested)
+		<-proceed
+	}
+	first := make(chan error, 1)
+	go func() { first <- f.fetch(t) }()
+	select {
+	case <-requested:
+	case err := <-first:
+		t.Fatalf("first fetch returned %v before requesting the content", err)
+	}
+
+	// the second run fails at once, without touching what the first one uses
+	err := f.fetch(t)
+	close(proceed)
+	if err == nil || !strings.Contains(err.Error(), "another run is already downloading") {
+		t.Errorf("second fetch error = %v, want it to mention the other run", err)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("first fetch error = %v", err)
+	}
+	f.checkFetched(t)
+	f.checkRanges(t, "bytes=40-99")
 }
 
 func Test_doResumableFetch_tty(t *testing.T) {
