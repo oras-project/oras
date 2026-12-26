@@ -233,13 +233,27 @@ func (p *PartialFile) release(move func() error) error {
 
 // resolveRegular resolves symbolic links in path and ensures that it is either
 // a regular file or missing, in which case the returned info is nil. The target
-// of a dangling link counts as missing.
+// of a dangling link counts as missing. The directory of the returned path does
+// not contain symbolic links followed by "..", so that [filepath.Dir] is correct.
 func resolveRegular(path string) (string, fs.FileInfo, error) {
+	if runtime.GOOS == "windows" {
+		// Windows removes ".." before following links, the same as Clean
+		path = filepath.Clean(path)
+	}
 	if _, err := os.Lstat(path); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", nil, err
+		}
+		if runtime.GOOS == "windows" {
 			return path, nil, nil
 		}
-		return "", nil, err
+		target, err := resolveDangling(path)
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			// report the output path rather than a part of it
+			err = &fs.PathError{Op: "open", Path: path, Err: pathErr.Err}
+		}
+		return target, nil, err
 	}
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -262,8 +276,8 @@ func resolveRegular(path string) (string, fs.FileInfo, error) {
 // maxLinks limits the symbolic links followed by resolveDangling.
 const maxLinks = 40
 
-// resolveDangling follows the symbolic link at path to the missing file it
-// refers to. The directory of that file must exist.
+// resolveDangling returns the missing file that path refers to, following path if
+// it is a symbolic link. The directory of that file must exist.
 func resolveDangling(path string) (string, error) {
 	// A link such as /dev/stdout can be opened although it does not resolve to
 	// a path, e.g. /proc/self/fd/1 -> pipe:[N].

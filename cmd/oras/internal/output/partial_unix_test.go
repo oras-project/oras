@@ -18,6 +18,8 @@ limitations under the License.
 package output
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -191,5 +193,58 @@ func Test_checkOwner(t *testing.T) {
 	}
 	if err := checkOwner(info, os.Geteuid()+1); err == nil {
 		t.Error("checkOwner() accepted the file of another user")
+	}
+}
+
+func TestOpenPartial_parentOfLink(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exists=%v", exists), func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "real", "sub"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join("real", "sub"), filepath.Join(dir, "link")); err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(dir, "real", "out")
+			if exists {
+				if err := os.WriteFile(want, []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// refers to real/out, while filepath.Join would return out
+			p, err := OpenPartial(dir+"/link/../out", digest.FromString("new"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = p.Close() }()
+			if _, err := os.Stat(filepath.Join(dir, "real", filepath.Base(p.Name()))); err != nil {
+				t.Fatalf("partial file %s is not next to the output file: %v", p.Name(), err)
+			}
+			if _, err := p.WriteString("new"); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(want); err != nil || string(got) != "new" {
+				t.Fatalf("output = %q, %v, want %q", got, err, "new")
+			}
+		})
+	}
+}
+
+func TestOpenPartial_parentOfMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := "missing/../out"
+	_, err := OpenPartial(path, digest.FromString("new"))
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || !errors.Is(err, fs.ErrNotExist) || pathErr.Path != path {
+		t.Fatalf("OpenPartial() error = %v, want %s not to exist", err, path)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("directory has %v, %v, want it empty", entries, err)
 	}
 }
