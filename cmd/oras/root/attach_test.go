@@ -409,6 +409,22 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			wantTitle:   "empty.json",
 			wantConfig:  `{}`,
 		},
+		{
+			name:        "config file titled $config also attached as a layer",
+			config:      "./$config",
+			annotations: `{"$config":{"org.opencontainers.image.title":"$config"}}`,
+			layers:      []string{"./$config", "hi.txt"},
+			wantTitle:   "$config",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"$config", "hi.txt"},
+		},
+		{
+			name:        "different file with literal $config title",
+			config:      "other/config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"$config"}}`,
+			layers:      []string{"./$config"},
+			wantErr:     `layer "$config" has the same name as the "$config" title`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -421,6 +437,7 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			for name, data := range map[string]string{
 				"hi.txt":            "hello world",
 				"config.json":       `{"foo":"bar"}`,
+				"$config":           `{"foo":"bar"}`,
 				"empty.json":        `{}`,
 				"other/config.json": `{"other":true}`,
 				"annotations.json":  tt.annotations,
@@ -516,6 +533,126 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			}
 			if !slices.Equal(gotLayers, wantLayers) {
 				t.Errorf("layers = %v, want %v", gotLayers, wantLayers)
+			}
+		})
+	}
+}
+
+func Test_attachCmd_emptyConfigTitlePathAliases(t *testing.T) {
+	tests := []struct {
+		name      string
+		title     func(workDir string) string
+		layer     string
+		wantErr   string
+		wantTitle func(workDir string) string
+	}{
+		{
+			name: "parent path alias of a layer",
+			title: func(workDir string) string {
+				return filepath.ToSlash(filepath.Join("..", filepath.Base(workDir), "hi.txt"))
+			},
+			layer:   "hi.txt",
+			wantErr: `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name: "absolute path alias of a layer",
+			title: func(workDir string) string {
+				return filepath.Join(workDir, "hi.txt")
+			},
+			layer:   "hi.txt",
+			wantErr: `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name: "parent path alias of a layer with empty JSON content",
+			title: func(workDir string) string {
+				return filepath.ToSlash(filepath.Join("..", filepath.Base(workDir), "empty.json"))
+			},
+			layer: "empty.json",
+			wantTitle: func(workDir string) string {
+				return filepath.ToSlash(filepath.Join("..", filepath.Base(workDir), "empty.json"))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			baseDir := t.TempDir()
+			workDir := filepath.Join(baseDir, "work")
+			if err := os.Mkdir(workDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(workDir)
+			// Re-read cwd after Chdir so symlinks (e.g. /var -> /private/var) match filepath.Abs.
+			cwd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			configTitle := tt.title(cwd)
+			annBytes, err := json.Marshal(map[string]map[string]string{
+				option.AnnotationConfig: {
+					ocispec.AnnotationTitle: configTitle,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string]string{
+				"hi.txt":           "hello world",
+				"empty.json":       `{}`,
+				"annotations.json": string(annBytes),
+			} {
+				if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			layoutDir := filepath.Join(baseDir, "layout")
+			store, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Tag(ctx, subject, "v1"); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := attachCmd()
+			cmd.SetOut(&strings.Builder{})
+			cmd.SetErr(&strings.Builder{})
+			cmd.SetArgs([]string{
+				"--oci-layout",
+				"--artifact-type", "doc/example",
+				"--annotation-file", "annotations.json",
+				"--export-manifest", "manifest.json",
+				layoutDir + ":v1",
+				tt.layer,
+			})
+			cmd.SetContext(ctx)
+			err = cmd.Execute()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Execute() error = %v, want error containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			manifestBytes, err := os.ReadFile("manifest.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest ocispec.Manifest
+			if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := manifest.Config.Annotations[ocispec.AnnotationTitle], tt.wantTitle(cwd); got != want {
+				t.Errorf("config title = %q, want %q", got, want)
 			}
 		})
 	}

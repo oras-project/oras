@@ -2427,6 +2427,22 @@ func Test_runPush_configTitle(t *testing.T) {
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
 			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
 		},
+		{
+			name:        "config file titled $config also pushed as a layer",
+			args:        []string{"--config", "./$config"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"$config"}}`,
+			layers:      []string{"./$config", "hi.txt"},
+			wantTitle:   "$config",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"$config", "hi.txt"},
+		},
+		{
+			name:        "different file with literal $config title",
+			args:        []string{"--config", "other/config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"$config"}}`,
+			layers:      []string{"./$config"},
+			wantErr:     `layer "$config" has the same name as the "$config" title`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2439,6 +2455,7 @@ func Test_runPush_configTitle(t *testing.T) {
 			for name, data := range map[string]string{
 				"hi.txt":            "hello world",
 				"config.json":       `{"foo":"bar"}`,
+				"$config":           `{"foo":"bar"}`,
 				"other/config.json": `{"other":true}`,
 				"annotations.json":  tt.annotations,
 			} {
@@ -2729,6 +2746,24 @@ func Test_runPush_stdin_aliasedConfigTitle(t *testing.T) {
 		"--oci-layout", "--annotation-file", annotationFile, "--stdin-name", "config.json",
 		filepath.Join(dir, "layout")+":v1", "-")
 	if err == nil || !strings.Contains(err.Error(), `layer "config.json" has the same name as the "$config" title`) {
+		t.Fatalf("got error %v, want a duplicate config title error", err)
+	}
+}
+
+func Test_runPush_stdin_literalDollarConfigTitle(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configFile, []byte(`{"foo":"bar"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	annotationFile := filepath.Join(dir, "annotations.json")
+	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"$config"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("hello"),
+		"--oci-layout", "--config", configFile, "--annotation-file", annotationFile, "--stdin-name", "$config",
+		filepath.Join(dir, "layout")+":v1", "-")
+	if err == nil || !strings.Contains(err.Error(), `layer "$config" has the same name as the "$config" title`) {
 		t.Fatalf("got error %v, want a duplicate config title error", err)
 	}
 }

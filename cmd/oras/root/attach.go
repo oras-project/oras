@@ -225,8 +225,9 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 		// Add the config under its title, if one is set, so that the file
 		// store can find it by the name in the config descriptor.
 		configAnnotations := opts.Annotations[option.AnnotationConfig]
+		title := configAnnotations[ocispec.AnnotationTitle]
 		name := option.AnnotationConfig
-		if title := configAnnotations[ocispec.AnnotationTitle]; title != "" {
+		if title != "" {
 			name = title
 		}
 		desc, err := addFile(ctx, store, name, cfgMediaType, path)
@@ -235,8 +236,8 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 		}
 		desc.Annotations = configAnnotations
 		configDesc = &desc
-		if name != option.AnnotationConfig {
-			config = &titledConfig{title: name, path: path, desc: desc}
+		if title != "" {
+			config = &titledConfig{title: title, path: path, desc: desc}
 		}
 	}
 
@@ -249,7 +250,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 		// has the same content.
 		for _, desc := range descs {
 			name := desc.Annotations[ocispec.AnnotationTitle]
-			if cleanFileName(name) == cleanFileName(title) && desc.Digest != ocispec.DescriptorEmptyJSON.Digest {
+			if sameTitlePath(name, title) && desc.Digest != ocispec.DescriptorEmptyJSON.Digest {
 				return ocispec.Descriptor{}, fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
 			}
 		}

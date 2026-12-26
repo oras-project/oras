@@ -382,8 +382,9 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		// Add the config under its title, if one is set, so that the file
 		// store can find it by the name in the config descriptor.
+		title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]
 		name := option.AnnotationConfig
-		if title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]; title != "" {
+		if title != "" {
 			name = title
 		}
 		desc, err := addFile(ctx, store, name, cfgMediaType, path)
@@ -392,8 +393,8 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 		}
 		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
-		if name != option.AnnotationConfig {
-			opts.titledConfig = &titledConfig{title: name, path: path, desc: desc}
+		if title != "" {
+			opts.titledConfig = &titledConfig{title: title, path: path, desc: desc}
 		}
 	} else if opts.Platform.Platform != nil {
 		blob, err := json.Marshal(opts.Platform.Platform)
