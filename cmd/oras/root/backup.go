@@ -351,7 +351,10 @@ func doBackup(
 
 	for i, set := range sets {
 		if err := metadataHandler.OnRepositoryStarted(i+1, len(opts.sources), set.repository); err != nil {
-			return stop(i, nil, err, false)
+			if opts.dryRun {
+				return stop(i, nil, err, false)
+			}
+			keepPrintErr(err)
 		}
 		before, err := snapshotBackupTags(ctx, dstOCI)
 		if err != nil {
@@ -396,16 +399,13 @@ func doBackup(
 			tagsBackedUp += len(set.tags)
 		}
 		if err := metadataHandler.OnRepositoryCompleted(set.repository, len(set.tags), repoStats.count, repoStats.size); err != nil {
-			if i == len(opts.sources)-1 {
-				if opts.dryRun {
+			if opts.dryRun {
+				if i == len(opts.sources)-1 {
 					return err
 				}
-				if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
-					return fmt.Errorf("%w; failed to keep the backup: %w", err, finalizeErr)
-				}
-				return err
+				return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, set.repository, err)
 			}
-			return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, set.repository, err)
+			keepPrintErr(err)
 		}
 	}
 

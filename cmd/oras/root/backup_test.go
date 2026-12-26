@@ -401,11 +401,17 @@ func Test_doBackup_printErrorKeepsTarArchive(t *testing.T) {
 		name    string
 		handler func(err error) *displaytest.RecordingBackupMetadataHandler
 	}{
+		{"repository started", func(err error) *displaytest.RecordingBackupMetadataHandler {
+			return &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, RepositoryStartedErr: err}
+		}},
 		{"tags found", func(err error) *displaytest.RecordingBackupMetadataHandler {
 			return &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, TagsFoundErr: err}
 		}},
 		{"artifact pulled", func(err error) *displaytest.RecordingBackupMetadataHandler {
 			return &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, ArtifactPulledErr: err}
+		}},
+		{"repository completed", func(err error) *displaytest.RecordingBackupMetadataHandler {
+			return &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, RepositoryCompletedErr: err}
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -415,7 +421,10 @@ func Test_doBackup_printErrorKeepsTarArchive(t *testing.T) {
 				t.Fatal(err)
 			}
 			output := filepath.Join(t.TempDir(), "backup.tar")
-			opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}}
+			opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			}}
 			wantErr := errors.New("print failed")
 			metadataHandler := tt.handler(wantErr)
 			err = doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
@@ -425,6 +434,15 @@ func Test_doBackup_printErrorKeepsTarArchive(t *testing.T) {
 			}
 			if fi, err := os.Stat(output); err != nil || fi.Size() == 0 {
 				t.Fatalf("tar archive %s was not kept: %v", output, err)
+			}
+			backup, err := oci.NewFromTar(context.Background(), output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ref := range []string{"localhost:5000/a:v1", "localhost:5000/b:v1"} {
+				if _, err := backup.Resolve(context.Background(), ref); err != nil {
+					t.Errorf("%s is missing from the backup: %v", ref, err)
+				}
 			}
 		})
 	}
