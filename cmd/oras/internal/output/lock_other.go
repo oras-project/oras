@@ -1,4 +1,4 @@
-//go:build !(darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || windows)
+//go:build aix || solaris || !(unix || windows)
 
 /*
 Copyright The ORAS Authors.
