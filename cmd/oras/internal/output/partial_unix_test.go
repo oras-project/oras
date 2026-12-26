@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -151,5 +152,44 @@ func TestOpenPartial_danglingSymlinkRejected(t *testing.T) {
 				t.Error("OpenPartial() error = nil, want an error")
 			}
 		})
+	}
+}
+
+func TestOpenPartial_hardLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out")
+	dgst := digest.FromString("new")
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, partialPath(path, dgst)); err != nil {
+		t.Skipf("cannot create hard links: %v", err)
+	}
+	if p, err := OpenPartial(path, dgst); err == nil {
+		_ = p.Close()
+		t.Fatal("OpenPartial() used a hard link to another file")
+	} else if !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("OpenPartial() error = %v, want it to mention the hard link", err)
+	}
+	if got, err := os.ReadFile(other); err != nil || string(got) != "other" {
+		t.Fatalf("other file = %q, %v, want it unchanged", got, err)
+	}
+}
+
+func Test_checkOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOwner(info, os.Geteuid()); err != nil {
+		t.Errorf("checkOwner() error = %v for the owner", err)
+	}
+	if err := checkOwner(info, os.Geteuid()+1); err == nil {
+		t.Error("checkOwner() accepted the file of another user")
 	}
 }

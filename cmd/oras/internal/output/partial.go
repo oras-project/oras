@@ -64,7 +64,7 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 	}
 
 	name := partialPath(target, dgst)
-	file, err := openPartialFile(name)
+	file, err := openPartialFile(name, path)
 	if err != nil {
 		return nil, err
 	}
@@ -88,11 +88,16 @@ func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
 
 // openPartialFile opens and locks the regular file at name for reading and
 // writing, creating it if it does not exist. The name is predictable, so a
-// symbolic link planted at it is not followed.
-func openPartialFile(name string) (*os.File, error) {
+// symbolic link planted at it is not followed, and an existing file is only used
+// if it can be the one of a previous run of the same user.
+//
+// If the file cannot be created, the error mentions outputPath, since the user
+// never asked for the partial file.
+func openPartialFile(name, outputPath string) (*os.File, error) {
 	var err error
 	for range 3 {
 		var file *os.File
+		created := false
 		file, err = os.OpenFile(name, os.O_RDWR|openNoFollowFlag, 0)
 		if errors.Is(err, fs.ErrNotExist) {
 			// O_EXCL never follows a symbolic link, not even a dangling one
@@ -100,11 +105,20 @@ func openPartialFile(name string) (*os.File, error) {
 			if errors.Is(err, fs.ErrExist) {
 				continue // created by another run in the meantime
 			}
+			var pathErr *fs.PathError
+			if errors.As(err, &pathErr) {
+				return nil, &fs.PathError{Op: pathErr.Op, Path: outputPath, Err: pathErr.Err}
+			}
+			created = true
 		}
 		if err != nil {
 			return nil, err
 		}
-		if err = lockPartialFile(file, name); err == nil {
+		err = lockPartialFile(file, name)
+		if err == nil && !created {
+			err = checkOwnFile(file, name)
+		}
+		if err == nil {
 			return file, nil
 		}
 		_ = file.Close()
@@ -127,6 +141,19 @@ func lockPartialFile(file *os.File, name string) error {
 		return fmt.Errorf("failed to lock partial file %s: %w", name, err)
 	}
 	return checkSameFile(file, name)
+}
+
+// checkOwnFile ensures that writing to the existing file, opened from name, does
+// not change another file, and that no other user owns the output afterwards.
+func checkOwnFile(file *os.File, name string) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if err := checkOwner(info, os.Geteuid()); err != nil {
+		return fmt.Errorf("cannot use existing partial file %s: %w. Remove it or use a different output path", name, err)
+	}
+	return nil
 }
 
 // checkSameFile ensures that name still refers to file, which must be a regular

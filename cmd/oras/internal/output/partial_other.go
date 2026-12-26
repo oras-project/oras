@@ -17,6 +17,13 @@ limitations under the License.
 
 package output
 
+import "io/fs"
+
 // openNoFollowFlag is not available on this platform. openPartialFile checks the
 // identity of the opened file instead.
 const openNoFollowFlag = 0
+
+// checkOwner is not available on this platform.
+func checkOwner(fs.FileInfo, int) error {
+	return nil
+}

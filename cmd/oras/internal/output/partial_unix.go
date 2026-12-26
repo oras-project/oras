@@ -17,7 +17,27 @@ limitations under the License.
 
 package output
 
-import "syscall"
+import (
+	"errors"
+	"io/fs"
+	"syscall"
+)
 
 // openNoFollowFlag makes opening a symbolic link fail.
 const openNoFollowFlag = syscall.O_NOFOLLOW
+
+// checkOwner ensures that the file described by info belongs to the user uid and
+// has no other hard links.
+func checkOwner(info fs.FileInfo, uid int) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("its owner is unknown")
+	}
+	if int(stat.Uid) != uid {
+		return errors.New("it belongs to another user")
+	}
+	if stat.Nlink > 1 {
+		return errors.New("it is a hard link to another file")
+	}
+	return nil
+}

@@ -121,7 +121,7 @@ func Test_openPartialFile_link(t *testing.T) {
 			if err := os.Symlink(target, link); err != nil {
 				t.Skipf("cannot create symbolic links: %v", err)
 			}
-			if file, err := openPartialFile(link); err == nil {
+			if file, err := openPartialFile(link, link); err == nil {
 				_ = file.Close()
 				t.Error("openPartialFile() followed a symbolic link")
 			}
@@ -276,5 +276,17 @@ func Test_lockPartialFile_moved(t *testing.T) {
 	defer func() { _ = third.Close() }()
 	if err := lockPartialFile(late, first.Name()); !errors.Is(err, errPartialMoved) {
 		t.Fatalf("lockPartialFile() error = %v with a new partial file, want %v", err, errPartialMoved)
+	}
+}
+
+func TestOpenPartial_errorReportsOutputPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "out")
+	_, err := OpenPartial(path, digest.FromString("new"))
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("OpenPartial() error = %v, want a path error for a missing directory", err)
+	}
+	if pathErr.Path != path {
+		t.Errorf("OpenPartial() error path = %s, want %s", pathErr.Path, path)
 	}
 }
