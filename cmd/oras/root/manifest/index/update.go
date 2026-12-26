@@ -123,8 +123,10 @@ When using --merge, only the manifests of the merged index are added. Its annota
 }
 
 func updateIndex(cmd *cobra.Command, opts updateOptions) error {
-	// if no update flag is used, do nothing
-	if !updateFlagsUsed(cmd.Flags()) {
+	// if no update flag is used and the index is neither tagged nor output, do
+	// nothing
+	changed := updateFlagsUsed(cmd.Flags())
+	if !changed && len(opts.tags) == 0 && opts.outputPath == "" {
 		_ = opts.Printer.Println("Nothing to update as no change is requested")
 		return nil
 	}
@@ -142,7 +144,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexUpdateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	index, err := fetchIndex(ctx, displayStatus, target, opts.Reference)
+	index, indexBytes, err := fetchIndex(ctx, displayStatus, target, opts.Reference)
 	if err != nil {
 		return err
 	}
@@ -167,9 +169,11 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		return err
 	}
 	index.Manifests = manifests
-	indexBytes, err := json.Marshal(index)
-	if err != nil {
-		return err
+	if changed {
+		// an unchanged index is not repacked, which could change its digest
+		if indexBytes, err = json.Marshal(index); err != nil {
+			return err
+		}
 	}
 	desc := content.NewDescriptorFromBytes(index.MediaType, indexBytes)
 	if err := displayStatus.OnIndexPacked(desc); err != nil {
@@ -188,23 +192,24 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	return displayMetadata.Render()
 }
 
-func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, target oras.ReadOnlyTarget, reference string) (ocispec.Index, error) {
+// fetchIndex returns the index with the given reference and its raw content.
+func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, target oras.ReadOnlyTarget, reference string) (ocispec.Index, []byte, error) {
 	if err := handler.OnFetching(reference); err != nil {
-		return ocispec.Index{}, err
+		return ocispec.Index{}, nil, err
 	}
 	desc, content, err := oras.FetchBytes(ctx, target, reference, oras.DefaultFetchBytesOptions)
 	if err != nil {
-		return ocispec.Index{}, fmt.Errorf("could not find the index %s: %w", reference, err)
+		return ocispec.Index{}, nil, fmt.Errorf("could not find the index %s: %w", reference, err)
 	}
 	if !descriptor.IsIndex(desc) {
-		return ocispec.Index{}, fmt.Errorf("%s is not an index", reference)
+		return ocispec.Index{}, nil, fmt.Errorf("%s is not an index", reference)
 	}
 	if err := handler.OnFetched(reference, desc); err != nil {
-		return ocispec.Index{}, err
+		return ocispec.Index{}, nil, err
 	}
 	var index ocispec.Index
 	if err := json.Unmarshal(content, &index); err != nil {
-		return ocispec.Index{}, err
+		return ocispec.Index{}, nil, err
 	}
 	if index.MediaType == "" {
 		// mediaType is optional in older indexes. Fall back to the resolved
@@ -212,7 +217,7 @@ func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, 
 		// is not repacked as application/octet-stream.
 		index.MediaType = desc.MediaType
 	}
-	return index, nil
+	return index, content, nil
 }
 
 // setArtifactType sets or clears the artifactType field on an OCI image index.

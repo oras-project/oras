@@ -299,7 +299,7 @@ func Test_fetchIndex(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := fetchIndex(tt.ctx, tt.handler, tt.target, tt.reference)
+			got, _, err := fetchIndex(tt.ctx, tt.handler, tt.target, tt.reference)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("fetchIndex() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -432,7 +432,7 @@ func Test_fetchIndex_mediaType(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			target := &testIndexTarget{content: []byte(tt.body), mediaType: tt.descMediaType}
-			got, err := fetchIndex(context.Background(), &testUpdateDisplayStatus{}, target, "test")
+			got, _, err := fetchIndex(context.Background(), &testUpdateDisplayStatus{}, target, "test")
 			if err != nil {
 				t.Fatalf("fetchIndex() error = %v", err)
 			}

@@ -439,6 +439,15 @@ var _ = Describe("1.1 registry users:", func() {
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", "-").MatchContent(multi_arch.OutputIndex).Exec()
 		})
 
+		It("should tag the index by --tag flag without any other change", func() {
+			testRepo := indexTestRepo("update", "tag-only")
+			CopyZOTRepo(ImageRepo, testRepo)
+			indexDigest := ORAS("resolve", RegistryRef(ZOTHost, testRepo, "multi")).Exec().Out.Contents()
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "multi"), "--tag", "tag-only").
+				MatchKeyWords("Tagged tag-only").Exec()
+			ORAS("resolve", RegistryRef(ZOTHost, testRepo, "tag-only")).MatchContent(string(indexDigest)).Exec()
+		})
+
 		It("should tell user nothing to update if no update flags are used", func() {
 			testRepo := indexTestRepo("update", "no-flags")
 			CopyZOTRepo(ImageRepo, testRepo)
@@ -829,6 +838,14 @@ var _ = Describe("OCI image layout users:", func() {
 			// add a manifest to the index
 			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "index01"),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", "-").MatchContent(multi_arch.OutputIndex).Exec()
+		})
+
+		It("should tag the index by --tag flag without any other change", func() {
+			root := PrepareTempOCI(ImageRepo)
+			indexDigest := ORAS("resolve", Flags.Layout, LayoutRef(root, "multi")).Exec().Out.Contents()
+			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "multi"), "--tag", "tag-only").
+				MatchKeyWords("Tagged tag-only").Exec()
+			ORAS("resolve", Flags.Layout, LayoutRef(root, "tag-only")).MatchContent(string(indexDigest)).Exec()
 		})
 
 		It("should tell user nothing to update if no update flags are used", func() {
