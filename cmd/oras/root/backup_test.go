@@ -1168,6 +1168,62 @@ func Test_backupCmd_failedBackupToTar(t *testing.T) {
 	})
 }
 
+func Test_doBackup_printErrorMessage(t *testing.T) {
+	printErr := errors.New("print failed")
+	for _, tt := range []struct {
+		name    string
+		handler *displaytest.RecordingBackupMetadataHandler
+	}{
+		{"tar exporting", &displaytest.RecordingBackupMetadataHandler{ArtifactPulledErr: printErr, TarExportingErr: printErr}},
+		{"tar exported", &displaytest.RecordingBackupMetadataHandler{ArtifactPulledErr: printErr, TarExportedErr: printErr}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dstRoot := t.TempDir()
+			dst, err := oci.New(dstRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(t.TempDir(), "backup.tar")
+			opts := &backupOptions{output: output, outputFormat: outputFormatTar, sources: []backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+			}}
+			tt.handler.Recorder = &displaytest.CallRecorder{}
+			err = doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+				&displaytest.RecordingBackupStatusHandler{Recorder: tt.handler.Recorder}, tt.handler)
+			if err == nil || err.Error() != printErr.Error() {
+				t.Errorf("doBackup() error = %v, want only %v", err, printErr)
+			}
+			if fi, err := os.Stat(output); err != nil || fi.Size() == 0 {
+				t.Errorf("tar archive %s was not kept: %v", output, err)
+			}
+		})
+	}
+}
+
+func Test_reportPartialBackup_printError(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "backup.tar")
+	opts := &backupOptions{output: output, outputFormat: outputFormatTar}
+	handler := &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}, TarExportingErr: errors.New("print failed")}
+	copyErr := errors.New("copy failed")
+	results := []metadata.BackupRepositoryResult{
+		{Repository: "localhost:5000/a", TagCount: 1},
+		{Repository: "localhost:5000/b", Failed: true},
+	}
+	err := reportPartialBackup(t.TempDir(), opts, logrus.New(), handler, results, "localhost:5000/b", copyErr)
+	if !errors.Is(err, copyErr) {
+		t.Errorf("reportPartialBackup() error = %v, want %v", err, copyErr)
+	}
+	if err != nil && strings.Contains(err.Error(), "failed to keep") {
+		t.Errorf("archive was kept but error says %q", err)
+	}
+	if calls := handler.Recorder.Snapshot(); !slices.Contains(calls, "OnBackupPartial") {
+		t.Errorf("handler calls = %v, want OnBackupPartial", calls)
+	}
+	if fi, err := os.Stat(output); err != nil || fi.Size() == 0 {
+		t.Errorf("tar archive %s was not kept: %v", output, err)
+	}
+}
+
 func TestFinalizeBackupOutput(t *testing.T) {
 	mockLogger := &mockLogger{}
 
@@ -1186,7 +1242,10 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			output:       filepath.Join(tempDir, "output-dir"),
 		}
 
-		err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		if printErr != nil {
+			t.Errorf("Expected no print error, got: %v", printErr)
+		}
 		if err != nil {
 			t.Errorf("Expected no error for directory output, got: %v", err)
 		}
@@ -1221,7 +1280,10 @@ func TestFinalizeBackupOutput(t *testing.T) {
 		}
 
 		mockHandler := &mockBackupHandler{}
-		err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		if printErr != nil {
+			t.Errorf("Expected no print error, got: %v", printErr)
+		}
 		if err != nil {
 			t.Fatalf("Expected no error for tar output, got: %v", err)
 		}
@@ -1263,9 +1325,12 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			tarExportingResult: expectedErr,
 		}
 
-		err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
-		if !errors.Is(err, expectedErr) {
-			t.Errorf("Expected error %v, got: %v", expectedErr, err)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		if err != nil {
+			t.Errorf("Expected no output error, got: %v", err)
+		}
+		if !errors.Is(printErr, expectedErr) {
+			t.Errorf("Expected print error %v, got: %v", expectedErr, printErr)
 		}
 		if _, err := os.Stat(opts.output); err != nil {
 			t.Errorf("Expected the tar file to be kept, got: %v", err)
@@ -1290,9 +1355,12 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			tarExportedResult: expectedErr,
 		}
 
-		err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
-		if !errors.Is(err, expectedErr) {
-			t.Errorf("Expected error %v, got: %v", expectedErr, err)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		if err != nil {
+			t.Errorf("Expected no output error, got: %v", err)
+		}
+		if !errors.Is(printErr, expectedErr) {
+			t.Errorf("Expected print error %v, got: %v", expectedErr, printErr)
 		}
 	})
 
@@ -1313,7 +1381,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 		}
 
 		mockHandler := &mockBackupHandler{}
-		if err := finalizeBackupOutput(tempDir, opts, mockLogger, mockHandler); err == nil {
+		if _, err := finalizeBackupOutput(tempDir, opts, mockLogger, mockHandler); err == nil {
 			t.Errorf("Expected error for non-existent output directory, got nil")
 		}
 	})
