@@ -861,3 +861,66 @@ func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
 		}
 	})
 }
+
+func TestRemote_insecureFallbackRefusesAuthorizationHeader(t *testing.T) {
+	useClientBuilder(t)
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+	}))
+	t.Cleanup(server.Close)
+	host := serverHost(t, server)
+	opts := Remote{
+		Insecure:  true,
+		headers:   http.Header{"Authorization": []string{"Bearer manual-token"}},
+		plainHTTP: plainHTTPNotSpecified,
+		warnOut:   io.Discard,
+	}
+	_, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+	if err == nil || !strings.Contains(err.Error(), "--plain-http") {
+		t.Fatalf("NewRepository() error = %v, want a refusal that suggests --plain-http", err)
+	}
+	if gotAuth != "" {
+		t.Errorf("registry received Authorization %q over a downgraded connection", gotAuth)
+	}
+}
+
+// Localhost already defaults to plain HTTP, so --insecure there is not a
+// downgrade: no warning, and credentials are still sent.
+func TestRemote_insecureLocalhostSendsCredentials(t *testing.T) {
+	useClientBuilder(t)
+	const user, pass = "local-user", "local-pass"
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			gotAuth = auth
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	host := localhostAddress(t, server)
+	var warnings bytes.Buffer
+	opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
+	repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want localhost to use plain HTTP")
+	}
+	if err := repo.Tags(context.Background(), "", func([]string) error { return nil }); err != nil {
+		t.Fatalf("listing tags: %v", err)
+	}
+	if gotAuth == "" {
+		t.Error("registry received no Authorization for localhost with --insecure")
+	}
+	if warnings.Len() != 0 {
+		t.Errorf("warning = %q, want none for localhost", warnings.String())
+	}
+}

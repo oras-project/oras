@@ -40,6 +40,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
+	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
@@ -1524,5 +1525,46 @@ func TestDowngradedCredentialGuard_covers(t *testing.T) {
 		if got := g.covers(addr); got != want {
 			t.Errorf("covers(%q) = %v, want %v", addr, got, want)
 		}
+	}
+}
+
+// The guard sees the key oras-go looks up, not the reference as typed: a
+// default port is dropped for the request scheme, and Docker Hub resolves to
+// its legacy key. Both must still be refused.
+func TestDowngradedCredentialGuard_matchesLookupKeys(t *testing.T) {
+	ctx := context.Background()
+	refusal := errors.New("refused")
+	cred := credentials.Credential{Username: "user", Password: "pass"}
+	tests := []struct {
+		name       string
+		registry   string
+		storeKey   string
+		resource   properties.Resource
+		wantRefuse bool
+	}{
+		{"default HTTP port", "registry.example:80", "registry.example", properties.Resource{Registry: "registry.example", Path: "repo"}, true},
+		{"mixed case", "Registry.Example:5000", "registry.example:5000", properties.Resource{Registry: "registry.example:5000", Path: "repo"}, true},
+		{"docker.io", "docker.io", "https://index.docker.io/v1/", properties.Resource{Registry: "docker.io", Path: "library/app"}, true},
+		{"registry-1.docker.io", "registry-1.docker.io", "https://index.docker.io/v1/", properties.Resource{Registry: "registry-1.docker.io", Path: "library/app"}, true},
+		{"another host", "registry.example:80", "mirror.example", properties.Resource{Registry: "mirror.example", Path: "repo"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := credentials.NewMemoryStore()
+			if err := store.Put(ctx, tt.storeKey, cred); err != nil {
+				t.Fatal(err)
+			}
+			guard := newDowngradedCredentialGuard(store, tt.registry, refusal)
+			got, err := remote.NewCredentialFunc(guard)(ctx, tt.resource)
+			if tt.wantRefuse {
+				if !errors.Is(err, refusal) || got != credentials.EmptyCredential {
+					t.Fatalf("credential = %+v, error = %v; want the refusal", got, err)
+				}
+				return
+			}
+			if err != nil || got != cred {
+				t.Fatalf("credential = %+v, error = %v; want the stored credential", got, err)
+			}
+		})
 	}
 }

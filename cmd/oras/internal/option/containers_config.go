@@ -268,6 +268,15 @@ type downgradedCredentialGuard struct {
 	refusal  error
 }
 
+// newDowngradedCredentialGuard wraps store so that registry's credentials are
+// refused with refusal. The registry is matched under the key oras-go looks
+// up: lowercase, without the default HTTP port, and with Docker Hub mapped to
+// its legacy key.
+func newDowngradedCredentialGuard(store credentials.Getter, registry string, refusal error) downgradedCredentialGuard {
+	key := remote.ServerAddressFromRegistry(strings.TrimSuffix(strings.ToLower(registry), ":80"))
+	return downgradedCredentialGuard{Getter: store, registry: key, refusal: refusal}
+}
+
 func (g downgradedCredentialGuard) Get(ctx context.Context, serverAddress string) (credentials.Credential, error) {
 	cred, err := g.Getter.Get(ctx, serverAddress)
 	if err != nil || cred == credentials.EmptyCredential || !g.covers(serverAddress) {
@@ -574,7 +583,7 @@ func splitRegistryHostPort(registry string) (host, port string) {
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	downgraded := remo.insecureDowngraded(props.Reference.Registry)
-	if downgraded && !cred.IsEmpty() {
+	if downgraded && (!cred.IsEmpty() || remo.headers.Get("Authorization") != "") {
 		return nil, remo.downgradedCredentialError(props.Reference.Registry)
 	}
 	if !cred.IsEmpty() {
@@ -637,11 +646,8 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 		builder.CredentialStore = store
 	}
 	if downgraded && builder.CredentialStore != nil {
-		builder.CredentialStore = downgradedCredentialGuard{
-			Getter:   builder.CredentialStore,
-			registry: props.Reference.Registry,
-			refusal:  remo.downgradedCredentialError(props.Reference.Registry),
-		}
+		builder.CredentialStore = newDowngradedCredentialGuard(builder.CredentialStore,
+			props.Reference.Registry, remo.downgradedCredentialError(props.Reference.Registry))
 	}
 	return builder, nil
 }
