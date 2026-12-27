@@ -45,7 +45,7 @@ func newFile(name string, outputDir string, desc ocispec.Descriptor, descPath st
 	} else {
 		path = filepath.Clean(path)
 	}
-	if isUnpacked(desc.Annotations) {
+	if IsUnpacked(desc.Annotations) {
 		path += string(filepath.Separator)
 	}
 	return File{
@@ -54,10 +54,10 @@ func newFile(name string, outputDir string, desc ocispec.Descriptor, descPath st
 	}, nil
 }
 
-// isUnpacked reports whether the file store unpacks a layer into a directory,
+// IsUnpacked reports whether the file store unpacks a layer into a directory,
 // falling back to the pre-v3 annotation as the file store does. It doesn't check
 // for the two disagreeing: the file store refuses such a layer before this runs.
-func isUnpacked(annotations map[string]string) bool {
+func IsUnpacked(annotations map[string]string) bool {
 	unpack := annotations[file.AnnotationUnpack]
 	if unpack == "" {
 		unpack = annotations[file.AnnotationUnpackLegacy] //nolint:staticcheck // artifacts pushed before oras-go v3 carry only this key

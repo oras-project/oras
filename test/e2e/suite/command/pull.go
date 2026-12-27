@@ -347,6 +347,40 @@ var _ = Describe("OCI spec 1.1 registry users:", func() {
 			Expect(filepath.Join(pullRoot, "tool")).ShouldNot(BeAnExistingFile())
 		})
 
+		It("should write a single file to stdout", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			blobRef := RegistryRef(ZOTHost, ImageRepo, foobar.BarBlobDigest)
+			want := ORAS("blob", "fetch", "-o", "-", blobRef).Exec().Out.Contents()
+			out := ORAS("pull", "-o", "-", "--name", foobar.ImageLayerNames[2], ref).Exec().Out.Contents()
+			Expect(out).To(Equal(want))
+		})
+
+		It("should write the file of a platform to stdout", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, multi_arch.Tag)
+			blobRef := RegistryRef(ZOTHost, ImageRepo, multi_arch.LayerDigest)
+			want := ORAS("blob", "fetch", "-o", "-", blobRef).Exec().Out.Contents()
+			out := ORAS("pull", "-o", "-", "--platform", "linux/amd64", ref).Exec().Out.Contents()
+			Expect(out).To(Equal(want))
+		})
+
+		It("should fail and write nothing to stdout if several files match", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			out := ORAS("pull", "-o", "-", ref).
+				ExpectFailure().
+				MatchErrKeyWords(append([]string{foobar.BarBlobDigest, "--name", "--media-type"}, foobar.ImageLayerNames...)...).
+				Exec().Out.Contents()
+			Expect(out).To(BeEmpty())
+		})
+
+		It("should fail and write nothing to stdout if no file matches", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			out := ORAS("pull", "-o", "-", "--media-type", "application/unknown", ref).
+				ExpectFailure().
+				MatchErrKeyWords("no file").
+				Exec().Out.Contents()
+			Expect(out).To(BeEmpty())
+		})
+
 		It("should pull an artifact with blob", func() {
 			pullRoot := GinkgoT().TempDir()
 			ORAS("pull", RegistryRef(ZOTHost, ArtifactRepo, blob.Tag), "-o", pullRoot).Exec()
@@ -475,6 +509,13 @@ var _ = Describe("OCI image layout users:", func() {
 			root := PrepareTempOCI(ImageRepo)
 			ORAS("pull", Flags.Layout, LayoutRef(root, multi_arch.Tag), "--platform", "linux/amd64", "-o", root).
 				MatchStatus(multi_arch.LinuxAMD64StateKeys, true, len(multi_arch.LinuxAMD64StateKeys)).Exec()
+		})
+
+		It("should write a single file to stdout", func() {
+			root := PrepareTempOCI(ImageRepo)
+			want := ORAS("blob", "fetch", "-o", "-", Flags.Layout, LayoutRef(root, foobar.BarBlobDigest)).Exec().Out.Contents()
+			out := ORAS("pull", "-o", "-", "--name", foobar.ImageLayerNames[2], Flags.Layout, LayoutRef(root, foobar.Tag)).Exec().Out.Contents()
+			Expect(out).To(Equal(want))
 		})
 	})
 })
