@@ -16,8 +16,15 @@ limitations under the License.
 package option
 
 import (
+	"context"
+	"fmt"
+	"io"
+
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/cache"
+	"github.com/oras-project/oras-go/v3/content/oci"
+	"github.com/oras-project/oras-go/v3/errdef"
 )
 
 type Cache struct {
@@ -37,4 +44,19 @@ func (opts *Cache) CachedTarget(src oras.ReadOnlyTarget) (oras.ReadOnlyTarget, e
 	}
 	opts.Root = c.Root
 	return c.ReadOnlyTarget(src)
+}
+
+// FetchCached fetches the content of desc from the cache only, unlike the
+// target returned by CachedTarget, which goes on to the source on a cache miss.
+// It returns errdef.ErrNotFound if there is no cache or the content is not in
+// it. CachedTarget must be called first.
+func (opts *Cache) FetchCached(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
+	if opts.Root == "" {
+		return nil, fmt.Errorf("%s: no cache: %w", desc.Digest, errdef.ErrNotFound)
+	}
+	storage, err := oci.NewStorage(opts.Root)
+	if err != nil {
+		return nil, err
+	}
+	return storage.Fetch(ctx, desc)
 }
