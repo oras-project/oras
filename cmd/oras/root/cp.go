@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -499,13 +500,14 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 }
 
 // recursiveCopy copies an artifact and its referrers from one target to another.
-// If the artifact is a manifest list or index, referrers of its manifests are copied as well.
+// If the artifact or a referrer is a manifest list or index, referrers of the
+// manifests it lists, directly or through nested indexes, are copied as well.
 func recursiveCopy(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Target, dstRef string, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) error {
-	opts, copyRoot, err := prepareCopyOption(ctx, src, dst, root, opts)
+	opts, nodes, err := prepareCopyOption(ctx, src, dst, root, opts)
 	if err != nil {
 		return err
 	}
-	if err := oras.ExtendedCopyGraph(ctx, src, dst, copyRoot, opts); err != nil {
+	if err := oras.ExtendedCopyGraphNodes(ctx, src, dst, nodes, opts); err != nil {
 		return err
 	}
 	if dstRef != "" && dstRef != root.Digest.String() {
@@ -524,53 +526,38 @@ func recursiveCopy(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.T
 }
 
 // copyReferrers copies the referrers of root and their referrers, recursively,
-// without root itself. If root is a manifest list or index, referrers of its
-// manifests are copied as well, but the manifests are not.
+// without root itself. If root is a manifest list or index, referrers of the
+// manifests it lists, directly or through nested indexes, are copied as well,
+// but the manifests are not, unless they are referrers themselves or an index
+// among the referrers lists them.
 func copyReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Target, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) error {
-	subjects := []ocispec.Descriptor{root}
-	if descriptor.IsIndex(root) {
-		fetched, err := content.FetchAll(ctx, src, root)
-		if err != nil {
-			return err
-		}
-		var index ocispec.Index
-		if err := json.Unmarshal(fetched, &index); err != nil {
-			return err
-		}
-		subjects = append(subjects, index.Manifests...)
+	found, err := findReferrers(ctx, src, root, opts)
+	if err != nil {
+		return err
 	}
-	isSubject := func(desc ocispec.Descriptor) bool {
-		return slices.ContainsFunc(subjects, func(subject ocispec.Descriptor) bool {
-			return content.Equal(subject, desc)
+	// root can itself be a referrer of a manifest found from it.
+	withoutRoot := func(descs []ocispec.Descriptor) []ocispec.Descriptor {
+		return withoutDigests(descs, []ocispec.Descriptor{root})
+	}
+	opts.FindPredecessors = func(_ context.Context, _ content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		return withoutRoot(found.direct[desc.Digest]), nil
+	}
+	referrers := withoutRoot(found.referrers)
+	if len(referrers) == 0 {
+		return nil
+	}
+	// A referrer that the artifact also lists is copied as a referrer.
+	omitted := withoutDigests(found.subjects, referrers)
+
+	contains := func(descs []ocispec.Descriptor, target ocispec.Descriptor) bool {
+		return slices.ContainsFunc(descs, func(desc ocispec.Descriptor) bool {
+			return content.Equal(desc, target)
 		})
 	}
-
-	findPredecessors := opts.FindPredecessors
-	if findPredecessors == nil {
-		findPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-			return registry.Referrers(ctx, src, desc, "")
-		}
-	}
-	var referrers []ocispec.Descriptor
-	for _, subject := range subjects {
-		descs, err := findPredecessors(ctx, src, subject)
-		if err != nil {
-			return err
-		}
-		for _, desc := range descs {
-			// A registry without Referrers API support may report the children
-			// of an index as its referrers. See prepareCopyOption.
-			if isSubject(desc) || slices.ContainsFunc(referrers, func(referrer ocispec.Descriptor) bool {
-				return content.Equal(referrer, desc)
-			}) {
-				continue
-			}
-			referrers = append(referrers, desc)
-		}
-	}
-
-	// A referrer lists its subject among its successors. Leave the subjects
+	// A referrer lists its subject among its successors. Leave the subject
 	// out so that copying a referrer does not copy the artifact it refers to.
+	// A manifest that a referrer index lists is content of that index, and a
+	// registry may reject the index without it.
 	findSuccessors := opts.FindSuccessors
 	if findSuccessors == nil {
 		findSuccessors = content.Successors
@@ -580,133 +567,129 @@ func copyReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.T
 		if err != nil {
 			return nil, err
 		}
-		return slices.DeleteFunc(slices.Clone(descs), isSubject), nil
-	}
-	for _, referrer := range referrers {
-		if err := oras.ExtendedCopyGraph(ctx, src, dst, referrer, opts); err != nil {
-			return err
+		listed, subject, _, err := graph.Successors(ctx, fetcher, desc)
+		if err != nil {
+			return nil, err
 		}
+		if subject == nil || !contains(omitted, *subject) || contains(listed, *subject) {
+			return descs, nil
+		}
+		return slices.DeleteFunc(slices.Clone(descs), func(desc ocispec.Descriptor) bool {
+			return content.Equal(desc, *subject)
+		}), nil
 	}
-	return nil
+	return oras.ExtendedCopyGraphNodes(ctx, src, dst, referrers, opts)
 }
 
-func prepareCopyOption(ctx context.Context, src oras.ReadOnlyGraphTarget, _ oras.Target, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) (oras.ExtendedCopyGraphOptions, ocispec.Descriptor, error) {
-	if root.MediaType != ocispec.MediaTypeImageIndex && root.MediaType != docker.MediaTypeManifestList {
-		return opts, root, nil
-	}
-
-	fetched, err := content.FetchAll(ctx, src, root)
+// prepareCopyOption finds the referrers to copy along with root, and returns
+// the nodes to start an extended copy from and the options to use for it.
+func prepareCopyOption(ctx context.Context, src oras.ReadOnlyGraphTarget, _ oras.Target, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) (oras.ExtendedCopyGraphOptions, []ocispec.Descriptor, error) {
+	found, err := findReferrers(ctx, src, root, opts)
 	if err != nil {
-		return oras.ExtendedCopyGraphOptions{}, ocispec.Descriptor{}, err
+		return oras.ExtendedCopyGraphOptions{}, nil, err
 	}
-	var index ocispec.Index
-	if err = json.Unmarshal(fetched, &index); err != nil {
-		return oras.ExtendedCopyGraphOptions{}, ocispec.Descriptor{}, err
-	}
+	opts.FindPredecessors = found.findPredecessors
+	// Extended copy cannot reach the referrers of the manifests in an index
+	// from the index, so start from every referrer as well.
+	// Reference: https://github.com/oras-project/oras/issues/1728
+	return opts, append([]ocispec.Descriptor{root}, found.referrers...), nil
+}
 
-	if len(index.Manifests) == 0 {
-		// no child manifests, thus no child referrers
-		return opts, root, nil
-	}
+// referrerGraph holds the referrers found from an artifact.
+type referrerGraph struct {
+	// subjects are the artifact and the manifests it lists at any depth.
+	subjects []ocispec.Descriptor
+	// referrers are all the referrers found, each once.
+	referrers []ocispec.Descriptor
+	// direct holds the direct referrers of every manifest visited.
+	direct map[digest.Digest][]ocispec.Descriptor
+}
 
-	referrers, err := graph.FindPredecessors(ctx, src, index.Manifests, opts)
-	if err != nil {
-		return oras.ExtendedCopyGraphOptions{}, ocispec.Descriptor{}, err
-	}
+// findPredecessors is a FindPredecessors callback answering from g.
+func (g *referrerGraph) findPredecessors(_ context.Context, _ content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return g.direct[desc.Digest], nil
+}
 
-	referrers = slices.DeleteFunc(referrers, func(desc ocispec.Descriptor) bool {
-		return content.Equal(desc, root)
-	})
-
-	// A registry without Referrers API support may resolve the referrers tag
-	// sha256-<hex> as the digest sha256:<hex> and answer with the index itself,
-	// reporting the index's own children as its referrers. A child can never be
-	// a genuine referrer of its own parent: it would have to carry digest(root)
-	// in its subject, while digest(root) is taken over JSON that already
-	// contains the child's digest, so the pair is unconstructible. Left in
-	// place these phantom referrers make extended copy walk up into the
-	// children, take those for the graph roots and never copy the index, so the
-	// root tagging in recursiveCopy has nothing to tag.
-	// Reference: https://github.com/oras-project/oras/issues/2148
-	type findPredecessorsFunc = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error)
-	dropOwnChildren := func(findPredecessors findPredecessorsFunc) findPredecessorsFunc {
-		return func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-			descs, err := findPredecessors(ctx, src, desc)
-			if err != nil || !content.Equal(desc, root) {
-				return descs, err
-			}
-			// Collect into a new slice: descs belongs to the wrapped
-			// implementation and must not be modified in place.
-			kept := make([]ocispec.Descriptor, 0, len(descs))
-			for _, predecessor := range descs {
-				if slices.ContainsFunc(index.Manifests, func(child ocispec.Descriptor) bool {
-					return content.Equal(child, predecessor)
-				}) {
-					continue
-				}
-				kept = append(kept, predecessor)
-			}
-			return kept, nil
-		}
-	}
-
-	if len(referrers) == 0 {
-		// No child referrers, but root still needs the guard above. The CLI
-		// always sets FindPredecessors in doCopy; this nil case is for library
-		// callers. Default to src.Predecessors rather than registry.Referrers
-		// so that predecessor discovery on this path is otherwise unchanged.
-		findPredecessors := opts.FindPredecessors
-		if findPredecessors == nil {
-			findPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-				return src.Predecessors(ctx, desc)
-			}
-		}
-		opts.FindPredecessors = dropOwnChildren(findPredecessors)
-		return opts, root, nil
-	}
-
-	if opts.FindPredecessors == nil {
-		opts.FindPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+// findReferrers finds the referrers of root and their referrers, recursively.
+// Every index on the way is expanded, whether it is root, nested in another
+// index, or a referrer, so referrers of the manifests it lists are found too.
+func findReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) (*referrerGraph, error) {
+	findPredecessors := opts.FindPredecessors
+	if findPredecessors == nil {
+		findPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 			return registry.Referrers(ctx, src, desc, "")
 		}
 	}
-	opts.FindPredecessors = dropOwnChildren(opts.FindPredecessors)
-
-	rootReferrers, err := opts.FindPredecessors(ctx, src, root)
-	if err != nil {
-		return oras.ExtendedCopyGraphOptions{}, ocispec.Descriptor{}, err
+	found := &referrerGraph{
+		subjects: []ocispec.Descriptor{root},
+		direct:   make(map[digest.Digest][]ocispec.Descriptor),
 	}
-
-	// If root has no referrers, we set copyRoot, which is the entry point of
-	// extended copy, to the first manifest in the index. We also put the root
-	// and the referrers of the manifests as the predecessors of copyRoot. This
-	// is to ensure that all these nodes can be copied by calling extended copy.
-	// Reference: https://github.com/oras-project/oras/issues/1728
-	if len(rootReferrers) == 0 {
-		copyRoot := index.Manifests[0]
-		copyRootReferrers := append([]ocispec.Descriptor{root}, referrers...)
-		findPredecessor := opts.FindPredecessors
-		opts.FindPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-			switch {
-			case content.Equal(desc, root):
-				return nil, nil
-			case content.Equal(desc, copyRoot):
-				return copyRootReferrers, nil
-			}
-			return findPredecessor(ctx, src, desc)
-		}
-		return opts, copyRoot, nil
-	}
-
-	rootReferrers = append(rootReferrers, referrers...)
-	findPredecessor := opts.FindPredecessors
+	children := make(map[digest.Digest][]ocispec.Descriptor)
+	var lock sync.Mutex
 	opts.FindPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-		if content.Equal(desc, root) {
-			return rootReferrers, nil
+		lock.Lock()
+		referrers, ok := found.direct[desc.Digest]
+		lock.Unlock()
+		if ok {
+			return referrers, nil
 		}
-		return findPredecessor(ctx, src, desc)
+		manifests, err := listedManifests(ctx, src, desc, root)
+		if err == nil {
+			referrers, err = findPredecessors(ctx, src, desc)
+		}
+		if err != nil {
+			return nil, &oras.CopyError{Op: "FindPredecessors", Origin: oras.CopyErrorOriginSource, Descriptor: desc, Err: err}
+		}
+		// A registry without Referrers API support may resolve the referrers tag
+		// sha256-<hex> as the digest sha256:<hex> and answer with the index itself,
+		// reporting the index's own children as its referrers. A child can never be
+		// a genuine referrer of its own parent: it would have to carry the digest
+		// of the index in its subject, while that digest is taken over JSON that
+		// already contains the child's digest, so the pair is unconstructible. Left
+		// in place these phantom referrers make extended copy take the children for
+		// the graph roots and never copy the index.
+		// Reference: https://github.com/oras-project/oras/issues/2148
+		referrers = withoutDigests(referrers, manifests)
+
+		lock.Lock()
+		defer lock.Unlock()
+		children[desc.Digest] = manifests
+		found.direct[desc.Digest] = referrers
+		return referrers, nil
 	}
-	return opts, root, nil
+
+	visited := map[digest.Digest]bool{root.Digest: true}
+	expand := func(descs []ocispec.Descriptor) (next []ocispec.Descriptor) {
+		for _, desc := range descs {
+			for _, child := range children[desc.Digest] {
+				if isReferrerSubject(child) && !visited[child.Digest] {
+					visited[child.Digest] = true
+					next = append(next, child)
+				}
+			}
+		}
+		return next
+	}
+	reported := make(map[digest.Digest]bool)
+	// Manifests listed by a referrer belong to the referrer, not to the
+	// artifact, so they are kept apart from the subjects.
+	subjects, others := found.subjects, []ocispec.Descriptor(nil)
+	for len(subjects)+len(others) > 0 {
+		referrers, err := graph.RecursiveFindReferrers(ctx, src, slices.Concat(subjects, others), opts)
+		if err != nil {
+			return nil, err
+		}
+		for _, referrer := range referrers {
+			visited[referrer.Digest] = true
+			if !reported[referrer.Digest] {
+				reported[referrer.Digest] = true
+				found.referrers = append(found.referrers, referrer)
+			}
+		}
+		subjects, others = expand(subjects), expand(slices.Concat(others, referrers))
+		found.subjects = append(found.subjects, subjects...)
+	}
+	return found, nil
 }
 
 // getMountPoint checks if mounting can be performed between two targets and returns
