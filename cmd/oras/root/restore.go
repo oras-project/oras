@@ -441,6 +441,12 @@ func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, exclude
 	if err != nil {
 		return 0, false, fmt.Errorf("failed to count referrers for %q: %w", srcRef, err)
 	}
+	if _, hasList := lists.direct(repository, root.Digest); unnamed && hasList {
+		// This repository has a list, so the unnamed referrers were added after
+		// the backup rather than missing from an old one.
+		logger.Warnf("skipping referrers of %s: %s", srcRef, unnamedReferrersWarning)
+		unnamed = false
+	}
 	if unnamed {
 		logger.Warnf("skipping referrers of %s: %s", srcRef, skippedReferrersWarning)
 	}

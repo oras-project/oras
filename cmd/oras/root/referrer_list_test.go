@@ -1419,22 +1419,28 @@ func Test_backup_discoverAndCopyWarnsOnPostBackupAttachedReferrers(t *testing.T)
 
 	// restore warns for the affected references and skips the unlisted post-backup referrer.
 	_, restoreHook := restoreTestLayout(t, backupDir, false)
-	var warnedA, warnedB, warnedC bool
+	// source/a has a referrer list, so its warning names the unlisted referrers;
+	// source/b has no list, so it keeps the recreate-the-backup warning.
+	var warnedA, warnedB, warnedC, wrongWarning bool
 	for _, entry := range restoreHook.AllEntries() {
-		if !strings.Contains(entry.Message, skippedReferrersWarning) {
+		unlisted := strings.Contains(entry.Message, unnamedReferrersWarning)
+		noList := strings.Contains(entry.Message, skippedReferrersWarning)
+		if !unlisted && !noList {
 			continue
 		}
 		switch {
 		case strings.Contains(entry.Message, refA):
-			warnedA = true
+			warnedA = warnedA || unlisted
+			wrongWarning = wrongWarning || noList
 		case strings.Contains(entry.Message, refB):
-			warnedB = true
+			warnedB = warnedB || noList
+			wrongWarning = wrongWarning || unlisted
 		case strings.Contains(entry.Message, refC):
 			warnedC = true
 		}
 	}
-	if !warnedA || !warnedB || warnedC {
-		t.Fatalf("restore warnings = %v, want warnings for a and b only", restoreHook.AllEntries())
+	if !warnedA || !warnedB || warnedC || wrongWarning {
+		t.Fatalf("restore warnings = %v, want the unlisted-referrers warning for a and the no-list warning for b only", restoreHook.AllEntries())
 	}
 
 	// Missing reference still fails normally without emitting an unnamed-referrers warning.
