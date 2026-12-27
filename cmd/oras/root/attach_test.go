@@ -723,6 +723,20 @@ func Test_attachCmd_configOnly(t *testing.T) {
 	}
 }
 
+func Test_buildAttachPackOpts_plainSubject(t *testing.T) {
+	want := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("{}"))
+	// a subject resolved from an index entry
+	subject := want
+	subject.Annotations = map[string]string{ocispec.AnnotationRefName: "v1"}
+	subject.ArtifactType = "application/example"
+	subject.Platform = &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+
+	packOpts := buildAttachPackOpts(&attachOptions{}, subject, nil)
+	if !reflect.DeepEqual(*packOpts.Subject, want) {
+		t.Errorf("subject = %+v, want %+v", *packOpts.Subject, want)
+	}
+}
+
 func Test_attachCmd_configMediaType(t *testing.T) {
 	tests := []struct {
 		name   string
