@@ -1457,3 +1457,29 @@ func TestRemote_UseContainersRegistryConfigFlags(t *testing.T) {
 		t.Fatalf("Parse() error = %v, want a removed-flag error", err)
 	}
 }
+
+func TestRemote_explicitHTTPSNeverFallsBackToPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	for _, insecureFlag := range []bool{false, true} {
+		opts := Remote{Insecure: insecureFlag, plainHTTP: plainHTTPNotSpecified}
+		opts.ForceTLS()
+		repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+		if err != nil {
+			t.Fatalf("NewRepository() error = %v", err)
+		}
+		if repo.Registry.PlainHTTP {
+			t.Errorf("--insecure=%v: PlainHTTP = true, want an https:// reference to stay on HTTPS", insecureFlag)
+		}
+	}
+}

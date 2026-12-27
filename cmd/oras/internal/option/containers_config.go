@@ -199,7 +199,8 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 // registries.conf tries unverified HTTPS first and falls back to HTTP when the
 // peer replies with plaintext, or when the reference has no port, HTTPS on 443
 // cannot be dialed, and HTTP on port 80 answers /v2/. That fallback is the
-// HTTPS-to-HTTP behavior deferred to v2.0 in #914. The decision is cached per
+// HTTPS-to-HTTP behavior deferred to v2.0 in #914. An explicit https://
+// reference skips the probe and stays on HTTPS. The decision is cached per
 // host for this command.
 func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool {
 	if remo.isPlainHTTP(registry) {
@@ -208,7 +209,7 @@ func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool
 	if _, enforced := remo.PlainHTTPFlag(); enforced {
 		return false
 	}
-	if !confInsecure {
+	if remo.forceTLS || !confInsecure {
 		return false
 	}
 	return remo.insecureRegistryUsesPlainHTTP(registry)
