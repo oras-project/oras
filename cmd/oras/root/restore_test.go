@@ -1101,3 +1101,65 @@ func Test_restoreCmd_invalidInclude(t *testing.T) {
 		t.Fatalf("Execute() error = %v, want invalid --include pattern", err)
 	}
 }
+
+func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
+	refs := []string{"v1", "localhost:5000/a:v1", "localhost:5000/b:v1"}
+	tarPath := newRestoreTestTarWithRefs(t, refs...)
+
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+	}{
+		{name: "restore", dryRun: false},
+		{name: "dryRun", dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := logrus.New()
+			logger.SetOutput(&logs)
+			logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+			opts := &restoreOptions{input: tarPath, target: "registry.example.com", dryRun: tc.dryRun}
+			recorder := &displaytest.CallRecorder{}
+			statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
+			metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
+			newTarget, stores := newRestoreTestTargets()
+
+			if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+				t.Fatalf("doRestore() error = %v, want nil", err)
+			}
+			if got := logs.String(); !strings.Contains(got, "level=warning") || !strings.Contains(got, `skipping tag-only entry \"v1\"`) {
+				t.Errorf("logs = %q, want warning skipping tag-only entry v1", got)
+			}
+			if !tc.dryRun {
+				if len(stores) != 2 {
+					t.Errorf("restored to %d repositories, want 2: %v", len(stores), stores)
+				}
+				for _, repo := range []string{"registry.example.com/a", "registry.example.com/b"} {
+					store, ok := stores[repo]
+					if !ok {
+						t.Errorf("missing restored repository %q", repo)
+						continue
+					}
+					if _, err := store.Resolve(context.Background(), "v1"); err != nil {
+						t.Errorf("tag v1 not restored to %q: %v", repo, err)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("pure tag-only backup still requires repository target", func(t *testing.T) {
+		opts := &restoreOptions{input: newRestoreTestTar(t), target: "registry.example.com"}
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(),
+			&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+			&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+		if err == nil || !strings.Contains(err.Error(), `tag "v1" in the backup has no repository`) {
+			t.Fatalf("doRestore() error = %v, want missing repository error", err)
+		}
+		if len(stores) != 0 {
+			t.Errorf("restored to %v, want nothing pushed", stores)
+		}
+	})
+}

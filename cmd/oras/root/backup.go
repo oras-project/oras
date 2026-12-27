@@ -1010,17 +1010,15 @@ func untagLegacyRef(ctx context.Context, logger logrus.FieldLogger, dst oras.Gra
 		return err
 	}
 	if legacy.Digest != root.Digest {
-		if multiple {
-			if logger != nil {
-				logger.Warnf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository)
+		keep := multiple
+		if !keep {
+			hasOther, err := hasOtherBackupRepository(ctx, dst, repository)
+			if err != nil {
+				return err
 			}
-			return nil
+			keep = hasOther
 		}
-		hasOther, err := hasOtherBackupRepository(ctx, dst, repository)
-		if err != nil {
-			return err
-		}
-		if hasOther {
+		if keep {
 			if logger != nil {
 				logger.Warnf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository)
 			}
