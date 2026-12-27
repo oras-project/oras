@@ -1458,6 +1458,32 @@ func TestRemote_UseContainersRegistryConfigFlags(t *testing.T) {
 	}
 }
 
+func TestRemote_insecureFlagFallsBackToPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+`, u.Host))
+	var warnings bytes.Buffer
+	opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want --insecure to fall back to HTTP for a host registries.conf does not mark insecure")
+	}
+	if !strings.Contains(warnings.String(), u.Host) {
+		t.Errorf("warnings = %q, want a downgrade warning naming %s", warnings.String(), u.Host)
+	}
+}
+
 func TestRemote_explicitHTTPSNeverFallsBackToPlainHTTP(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer ts.Close()
@@ -1480,6 +1506,23 @@ insecure = true
 		}
 		if repo.Registry.PlainHTTP {
 			t.Errorf("--insecure=%v: PlainHTTP = true, want an https:// reference to stay on HTTPS", insecureFlag)
+		}
+	}
+}
+
+func TestDowngradedCredentialGuard_covers(t *testing.T) {
+	g := downgradedCredentialGuard{registry: "127.0.0.1:5000"}
+	for addr, want := range map[string]bool{
+		"127.0.0.1:5000":          true,
+		"127.0.0.1:5000/team":     true,
+		"127.0.0.1:5000/team/app": true,
+		"127.0.0.1:50001":         false,
+		"127.0.0.1:500":           false,
+		"mirror.example":          false,
+		"mirror.example/team/app": false,
+	} {
+		if got := g.covers(addr); got != want {
+			t.Errorf("covers(%q) = %v, want %v", addr, got, want)
 		}
 	}
 }

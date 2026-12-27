@@ -698,3 +698,166 @@ func TestRemote_blobUploadUsesHTTP11(t *testing.T) {
 		})
 	}
 }
+
+func TestRemote_clientBuilderInsecureFallsBackToPlainHTTP(t *testing.T) {
+	useClientBuilder(t)
+
+	tests := []struct {
+		name       string
+		useTLS     bool
+		opts       func() Remote
+		wantPlain  bool
+		wantWarned bool
+	}{
+		{
+			name:       "--insecure falls back for a registry that serves plain HTTP",
+			opts:       func() Remote { return Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified} },
+			wantPlain:  true,
+			wantWarned: true,
+		},
+		{
+			name:   "--insecure keeps HTTPS for a registry that serves TLS",
+			useTLS: true,
+			opts:   func() Remote { return Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified} },
+		},
+		{
+			name: "explicit --plain-http=false keeps HTTPS",
+			opts: func() Remote { return Remote{Insecure: true, plainHTTP: HTTPSEnabled} },
+		},
+		{
+			name: "without --insecure there is no fallback",
+			opts: func() Remote { return Remote{plainHTTP: plainHTTPNotSpecified} },
+		},
+		{
+			name: "an explicit https:// scheme never falls back",
+			opts: func() Remote {
+				opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified}
+				opts.ForceTLS()
+				return opts
+			},
+		},
+		{
+			name:      "--plain-http still selects HTTP without a warning",
+			opts:      func() Remote { return Remote{Insecure: true, plainHTTP: plainHTTPEnabled} },
+			wantPlain: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var log requestLog
+			server := newBlobServer(t, tt.useTLS, "", &log)
+			u, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host := u.Host // 127.0.0.1:<port>, not localhost
+			var warnings bytes.Buffer
+			opts := tt.opts()
+			opts.warnOut = &warnings
+
+			repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+			if err != nil {
+				t.Fatalf("NewRepository() error = %v", err)
+			}
+			if repo.Registry.PlainHTTP != tt.wantPlain {
+				t.Errorf("repository PlainHTTP = %v, want %v", repo.Registry.PlainHTTP, tt.wantPlain)
+			}
+			reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+			if err != nil {
+				t.Fatalf("NewRegistry() error = %v", err)
+			}
+			if reg.PlainHTTP != tt.wantPlain {
+				t.Errorf("registry PlainHTTP = %v, want %v", reg.PlainHTTP, tt.wantPlain)
+			}
+			if tt.wantPlain && !tt.useTLS {
+				fetchCharacterizationBlob(t, &opts, host+"/repo")
+			}
+
+			got := strings.Count(warnings.String(), "WARNING!")
+			if tt.wantWarned && got != 1 {
+				t.Errorf("warnings = %q, want exactly one downgrade warning for %s", warnings.String(), host)
+			}
+			if tt.wantWarned && !strings.Contains(warnings.String(), host) {
+				t.Errorf("warning %q does not name %s", warnings.String(), host)
+			}
+			if !tt.wantWarned && got != 0 {
+				t.Errorf("warnings = %q, want none", warnings.String())
+			}
+		})
+	}
+}
+
+func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
+	useClientBuilder(t)
+	const user, pass = "fallback-user", "fallback-pass"
+	newAuthServer := func(t *testing.T, gotAuth *string) string {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if auth := r.Header.Get("Authorization"); auth != "" {
+				*gotAuth = auth
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+				return
+			}
+			w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(server.Close)
+		return serverHost(t, server) // 127.0.0.1:<port>, not localhost
+	}
+	listTagsErr := func(opts *Remote, reference string) error {
+		repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+		if err != nil {
+			return err
+		}
+		return repo.Tags(context.Background(), "", func([]string) error { return nil })
+	}
+
+	t.Run("credential flags are refused after an --insecure fallback", func(t *testing.T) {
+		var gotAuth string
+		host := newAuthServer(t, &gotAuth)
+		opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPNotSpecified, warnOut: io.Discard}
+		err := listTagsErr(&opts, host+"/repo")
+		if err == nil || !strings.Contains(err.Error(), "--plain-http") {
+			t.Fatalf("error = %v, want a refusal that suggests --plain-http", err)
+		}
+		if _, err := opts.NewRegistry(host, Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "--plain-http") {
+			t.Fatalf("NewRegistry() error = %v, want a refusal that suggests --plain-http", err)
+		}
+		if gotAuth != "" {
+			t.Errorf("registry received Authorization %q over a downgraded connection", gotAuth)
+		}
+	})
+
+	t.Run("stored credentials are refused after an --insecure fallback", func(t *testing.T) {
+		var gotAuth string
+		host := newAuthServer(t, &gotAuth)
+		opts := Remote{
+			Insecure: true,
+			Configs: []string{writeTestAuthConfig(t, map[string]credentials.Credential{
+				host: {Username: user, Password: pass},
+			})},
+			plainHTTP: plainHTTPNotSpecified,
+			warnOut:   io.Discard,
+		}
+		err := listTagsErr(&opts, host+"/repo")
+		if err == nil || !strings.Contains(err.Error(), "--plain-http") {
+			t.Fatalf("error = %v, want a refusal that suggests --plain-http", err)
+		}
+		if gotAuth != "" {
+			t.Errorf("registry received Authorization %q over a downgraded connection", gotAuth)
+		}
+	})
+
+	t.Run("explicit --plain-http still sends credentials", func(t *testing.T) {
+		var gotAuth string
+		host := newAuthServer(t, &gotAuth)
+		opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPEnabled}
+		if err := listTagsErr(&opts, host+"/repo"); err != nil {
+			t.Fatalf("listing tags with --plain-http: %v", err)
+		}
+		if gotAuth == "" {
+			t.Error("registry received no Authorization with an explicit --plain-http")
+		}
+	})
+}
