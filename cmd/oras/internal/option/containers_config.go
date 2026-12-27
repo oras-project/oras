@@ -180,10 +180,10 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 	// Remember registries.conf insecure before CLI flags overwrite it. A host
 	// marked insecure there, or --insecure, enables the HTTP fallback for the
 	// primary registry, matching podman.
-	insecure := props.Transport.Insecure || remo.Insecure
+	confInsecure := props.Transport.Insecure
 	remo.applyPrimaryTransportFlags(&props.Transport)
 	// PlainHTTP is set before Build. Origin scoping reads the scheme from it.
-	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, insecure)
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, confInsecure)
 	for i := range props.Mirrors {
 		mirror := &props.Mirrors[i]
 		// --plain-http applies only to the primary registry. A mirror uses
@@ -200,20 +200,23 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 // HTTP when the peer replies with plaintext, or when the reference has no
 // port, HTTPS on 443 cannot be dialed, and HTTP on port 80 answers /v2/. An
 // explicit --plain-http in either direction, or an https:// reference, skips
-// the probe. The decision is cached per host for this command, and a fallback
-// chosen while --insecure is set prints one warning per host.
-func (remo *Remote) configuredPlainHTTP(registry string, insecure bool) bool {
+// the probe. confInsecure reports whether registries.conf marks the host
+// insecure. The decision is cached per host for this command. A fallback that
+// only --insecure allowed is a downgrade: it prints one warning per host and
+// its credentials are refused. A host registries.conf already marks insecure
+// falls back the same way with or without --insecure, so it is not one.
+func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool {
 	if remo.isPlainHTTP(registry) {
 		return true
 	}
 	if _, enforced := remo.PlainHTTPFlag(); enforced {
 		return false
 	}
-	if remo.forceTLS || !insecure {
+	if remo.forceTLS || (!confInsecure && !remo.Insecure) {
 		return false
 	}
 	plain := remo.insecureRegistryUsesPlainHTTP(registry)
-	if plain && remo.Insecure {
+	if plain && remo.Insecure && !confInsecure {
 		remo.recordInsecureDowngrade(registry)
 	}
 	return plain

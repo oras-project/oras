@@ -542,7 +542,7 @@ func (remo *Remote) newClientBuilderRegistry(registry string, common Common, log
 	// PlainHTTP is set before Build. Origin scoping reads the scheme from it,
 	// and an explicit --plain-http=false still overrides the localhost default.
 	// --insecure falls back to plain HTTP when the registry does not speak TLS.
-	props.Transport.PlainHTTP = remo.configuredPlainHTTP(parsed.Reference.Registry, remo.Insecure)
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(parsed.Reference.Registry, false)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
 	builder, err := remo.newClientBuilder(props, common, logger, nil)
@@ -572,7 +572,7 @@ func (remo *Remote) newClientBuilderRepository(reference string, common Common, 
 	// ClientBuilder defaults to OAuth2. Registries that only implement the
 	// distribution-spec token flow need this set explicitly.
 	props.Attributes.TokenFlow = properties.TokenFlowDistribution
-	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, remo.Insecure)
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, false)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
 	builder, err := remo.newClientBuilder(props, common, logger, nil)

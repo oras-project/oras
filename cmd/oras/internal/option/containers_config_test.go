@@ -1485,6 +1485,51 @@ location = %q
 	}
 }
 
+// A host that registries.conf already marks insecure falls back to plain HTTP
+// and sends its credentials without --insecure. Adding --insecure changes
+// nothing for it, so it is not a downgrade: no warning, and credentials are
+// still sent.
+func TestRemote_insecureFlagOnConfiguredInsecureHostSendsCredentials(t *testing.T) {
+	const user, pass = "conf-user", "conf-pass"
+	var gotAuth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			gotAuth = auth
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+	host := serverHost(t, ts) // 127.0.0.1:<port>, not localhost
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, host))
+	var warnings bytes.Buffer
+	opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
+	repo, err := opts.NewRepository(host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v, want credentials allowed for a host registries.conf marks insecure", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want registries.conf insecure to fall back to HTTP")
+	}
+	if err := repo.Tags(context.Background(), "", func([]string) error { return nil }); err != nil {
+		t.Fatalf("listing tags: %v", err)
+	}
+	if gotAuth == "" {
+		t.Error("registry received no Authorization for a host registries.conf marks insecure")
+	}
+	if warnings.Len() != 0 {
+		t.Errorf("warning = %q, want none for a host registries.conf marks insecure", warnings.String())
+	}
+}
+
 func TestRemote_explicitHTTPSNeverFallsBackToPlainHTTP(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer ts.Close()
