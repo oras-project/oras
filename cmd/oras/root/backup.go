@@ -309,6 +309,14 @@ func doBackup(
 	}
 	stats := newBackupStats()
 	var tagsBackedUp int
+	// A failed print must not discard a backup that is still being written,
+	// so the first one is kept and returned after the output is finalized.
+	var printErr error
+	keepPrintErr := func(err error) {
+		if printErr == nil {
+			printErr = err
+		}
+	}
 	fetcher := content.Fetcher(dstOCI)
 	if opts.dryRun {
 		fetcher = nil
@@ -343,14 +351,20 @@ func doBackup(
 
 	for i, set := range sets {
 		if err := metadataHandler.OnRepositoryStarted(i+1, len(opts.sources), set.repository); err != nil {
-			return stop(i, nil, err, false)
+			if opts.dryRun {
+				return stop(i, nil, err, false)
+			}
+			keepPrintErr(err)
 		}
 		before, err := snapshotBackupTags(ctx, dstOCI)
 		if err != nil {
 			return stop(i, nil, err, false)
 		}
 		if err := metadataHandler.OnTagsFound(set.tags); err != nil {
-			return fail(i, before, err)
+			if opts.dryRun {
+				return fail(i, before, err)
+			}
+			keepPrintErr(err)
 		}
 
 		repoStats := newDigestCounter()
@@ -375,7 +389,7 @@ func doBackup(
 					return fail(i, before, fmt.Errorf("failed to measure tag %q from %q: %w", tag, set.repository, err))
 				}
 				if err := metadataHandler.OnArtifactPulled(set.repository+":"+tag, referrerCount, tagCount, tagSize); err != nil {
-					return fail(i, before, err)
+					keepPrintErr(err)
 				}
 				tagsBackedUp++
 			}
@@ -385,16 +399,13 @@ func doBackup(
 			tagsBackedUp += len(set.tags)
 		}
 		if err := metadataHandler.OnRepositoryCompleted(set.repository, len(set.tags), repoStats.count, repoStats.size); err != nil {
-			if i == len(opts.sources)-1 {
-				if opts.dryRun {
+			if opts.dryRun {
+				if i == len(opts.sources)-1 {
 					return err
 				}
-				if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
-					return fmt.Errorf("%w; failed to keep the backup: %w", err, finalizeErr)
-				}
-				return err
+				return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, set.repository, err)
 			}
-			return reportPartialBackup(dstRoot, opts, logger, metadataHandler, results, set.repository, err)
+			keepPrintErr(err)
 		}
 	}
 
@@ -405,7 +416,13 @@ func doBackup(
 		return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
 	}
 	if err := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); err != nil {
+		if printErr != nil {
+			return fmt.Errorf("%w; failed to keep the backup: %w", printErr, err)
+		}
 		return err
+	}
+	if printErr != nil {
+		return printErr
 	}
 	return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
 }
@@ -988,9 +1005,9 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 	}
 
 	// exporting the backup to a tar archive
-	if err := metadataHandler.OnTarExporting(opts.output); err != nil {
-		return err
-	}
+	// A failed print must not discard the backup, so report it after the
+	// archive is written.
+	printErr := metadataHandler.OnTarExporting(opts.output)
 	tarFile, err := os.Create(opts.output)
 	if err != nil {
 		return fmt.Errorf("failed to create output file %s: %w", opts.output, err)
@@ -1012,7 +1029,10 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 	if err != nil {
 		return fmt.Errorf("failed to stat output file %s: %w", opts.output, err)
 	}
-	return metadataHandler.OnTarExported(opts.output, fi.Size())
+	if err := metadataHandler.OnTarExported(opts.output, fi.Size()); err != nil {
+		return err
+	}
+	return printErr
 }
 
 // removeEmptyFile removes the file at path if it exists and is empty.
