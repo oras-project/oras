@@ -113,6 +113,18 @@ var (
 	}
 )
 
+// newEntries returns new index entries with the given descriptors.
+func newEntries(descs []ocispec.Descriptor) []indexEntry {
+	if descs == nil {
+		return nil
+	}
+	entries := make([]indexEntry, 0, len(descs))
+	for _, desc := range descs {
+		entries = append(entries, indexEntry{Descriptor: desc})
+	}
+	return entries
+}
+
 func Test_doRemoveManifests(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -189,12 +201,12 @@ func Test_doRemoveManifests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := doRemoveManifests(tt.manifests, tt.digests, tt.displayStatus, tt.indexRef)
+			got, err := doRemoveManifests(newEntries(tt.manifests), tt.digests, tt.displayStatus, tt.indexRef)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("removeManifestsFromIndex() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if !reflect.DeepEqual(got, newEntries(tt.want)) {
 				t.Errorf("removeManifestsFromIndex() = %v, want %v", got, tt.want)
 			}
 		})
@@ -240,7 +252,7 @@ func Test_removeManifests_reportedRemovals(t *testing.T) {
 				opts.removeArguments = append(opts.removeArguments, d.String())
 			}
 			handler := &testUpdateDisplayStatus{}
-			got, err := removeManifests(handler, tt.manifests, nil, opts)
+			got, err := removeManifests(handler, newEntries(tt.manifests), nil, opts)
 			if tt.wantErr != "" {
 				if err == nil || err.Error() != tt.wantErr {
 					t.Fatalf("removeManifests() error = %v, want %q", err, tt.wantErr)
@@ -248,7 +260,7 @@ func Test_removeManifests_reportedRemovals(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("removeManifests() error = %v", err)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if !reflect.DeepEqual(got, newEntries(tt.want)) {
 				t.Errorf("removeManifests() = %v, want %v", got, tt.want)
 			}
 			if !reflect.DeepEqual(handler.removed, tt.wantRemoved) {
@@ -356,12 +368,12 @@ func Test_mergeIndexes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := mergeIndexes(tt.ctx, tt.displayStatus, tt.manifests, tt.target, tt.mergeArguments)
+			got, err := mergeIndexes(tt.ctx, tt.displayStatus, newEntries(tt.manifests), tt.target, tt.mergeArguments)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("mergeIndexes() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if !reflect.DeepEqual(got, newEntries(tt.want)) {
 				t.Errorf("mergeIndexes() = %v, want %v", got, tt.want)
 			}
 		})

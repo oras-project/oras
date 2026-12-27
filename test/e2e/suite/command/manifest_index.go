@@ -389,6 +389,22 @@ var _ = Describe("1.1 registry users:", func() {
 			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2"}))
 		})
 
+		It("should preserve fields that are not defined by the OCI image spec", func() {
+			testRepo := indexTestRepo("update", "unknown-fields")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// source index
+			entry := fmt.Sprintf(`{"mediaType":"%s","digest":"%s","size":%d,"x-entry":"keep"}`,
+				multi_arch.LinuxAMD64.MediaType, multi_arch.LinuxAMD64.Digest, multi_arch.LinuxAMD64.Size)
+			source := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","x-custom":"keep","manifests":[` + entry + `]`
+			ORAS("manifest", "push", RegistryRef(ZOTHost, testRepo, "index"), "-").
+				WithInput(strings.NewReader(source + `}`)).Exec()
+			// update index with annotations
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "index"), "--annotation", "key=val").Exec()
+			// verify
+			ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "index")).
+				MatchContent(source + `,"annotations":{"key":"val"}}`).Exec()
+		})
+
 		It("should fail if given annotation input of wrong format", func() {
 			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, ImageRepo, "multi"), "--annotation", "foo:bar").
 				ExpectFailure().MatchErrKeyWords("Error", "annotation value doesn't match the required format").Exec()
