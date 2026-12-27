@@ -179,14 +179,25 @@ func canFetchWhole(ctx context.Context, err error) bool {
 		return false
 	}
 	// what is left are responses that do not honor the requested range, which
-	// oras-go reports without a dedicated error
-	return !errors.Is(err, errdef.ErrNotFound) && !errors.Is(err, content.ErrMismatchedDigest)
+	// oras-go reports without a dedicated error. This includes a wrong digest
+	// header on the range response: the whole blob is still verified on fetch,
+	// and retrying the range request would fail the same way.
+	return !errors.Is(err, errdef.ErrNotFound)
 }
+
+// errFetch marks an error from requesting the content, as opposed to
+// verifying it, so the partial file is kept.
+type errFetch struct{ err error }
+
+func (e *errFetch) Error() string { return e.err.Error() }
+func (e *errFetch) Unwrap() error { return e.err }
 
 // keepOrDiscard handles the partial file of a fetch that failed with fetchErr.
 // Content known to be wrong is removed, anything else is kept for the next run.
 func keepOrDiscard(partial *output.PartialFile, fetchErr error) error {
-	if errors.Is(fetchErr, content.ErrMismatchedDigest) || errors.Is(fetchErr, content.ErrTrailingData) {
+	var fe *errFetch
+	if !errors.As(fetchErr, &fe) &&
+		(errors.Is(fetchErr, content.ErrMismatchedDigest) || errors.Is(fetchErr, content.ErrTrailingData)) {
 		return errors.Join(fetchErr, partial.Discard())
 	}
 	info, err := partial.Stat()
@@ -212,6 +223,9 @@ type lazyReader struct {
 func (r *lazyReader) Read(p []byte) (int, error) {
 	if r.rc == nil && r.err == nil {
 		r.rc, r.err = r.open()
+		if r.err != nil {
+			r.err = &errFetch{r.err}
+		}
 	}
 	if r.err != nil {
 		return 0, r.err
