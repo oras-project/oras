@@ -32,6 +32,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/root/manifest/common"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 )
@@ -184,7 +185,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err := displayStatus.OnIndexPacked(desc); err != nil {
 		return err
 	}
-	path := getPushPath(opts.RawReference, opts.Type, opts.Reference, opts.Path)
+	path := common.UpdatedPath(&opts.Target)
 	if err := displayContent.OnContentCreated(indexBytes); err != nil {
 		return err
 	}
@@ -398,11 +399,4 @@ func doRemoveManifests(originalManifests []indexEntry, digestsToRemove []digest.
 
 func updateFlagsUsed(flags *pflag.FlagSet) bool {
 	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type") || flags.Changed("annotation") || flags.Changed("remove-annotation")
-}
-
-func getPushPath(rawReference string, targetType string, reference string, path string) string {
-	if contentutil.IsDigest(reference) {
-		return fmt.Sprintf("[%s] %s", targetType, path)
-	}
-	return fmt.Sprintf("[%s] %s", targetType, rawReference)
 }

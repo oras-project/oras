@@ -16,10 +16,8 @@ limitations under the License.
 package index
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -43,7 +41,6 @@ import (
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
-	"oras.land/oras/internal/listener"
 )
 
 // mediaTypeRegexp is the regular expression pattern required for a valid
@@ -245,30 +242,13 @@ func getPlatform(ctx context.Context, target oras.ReadOnlyTarget, manifest *ocis
 
 func pushIndex(ctx context.Context, displayStatus status.ManifestIndexCreateHandler, taggedHandler metadata.TaggedHandler,
 	target oras.Target, desc ocispec.Descriptor, content []byte, opts *option.Target, extraRefs []string, path string) error {
-	// push the index
-	var err error
-	if ref := opts.Reference; ref == "" || contentutil.IsDigest(ref) {
-		err = target.Push(ctx, desc, bytes.NewReader(content))
-		if errors.Is(err, errdef.ErrAlreadyExists) {
-			// an OCI layout, unlike a registry, reports an index it already has
-			err = nil
-		}
-	} else {
-		_, err = oras.TagBytes(ctx, target, desc.MediaType, content, ref)
-	}
-	if err != nil {
+	if err := common.PushManifest(ctx, target, desc, content, opts); err != nil {
 		return err
 	}
 	if err := displayStatus.OnIndexPushed(path); err != nil {
 		return err
 	}
-	if len(extraRefs) != 0 {
-		tagListener := listener.NewTaggedListener(opts.ExtraTagTarget(target), opts.OnExtraTagged(taggedHandler.OnTagged))
-		if _, err = oras.TagBytesN(ctx, tagListener, desc.MediaType, content, extraRefs, oras.DefaultTagBytesNOptions); err != nil {
-			return err
-		}
-	}
-	return nil
+	return common.TagManifest(ctx, taggedHandler, target, desc, content, opts, extraRefs)
 }
 
 func enrichDescriptor(ctx context.Context, target oras.ReadOnlyTarget, desc ocispec.Descriptor, manifestBytes []byte) (ocispec.Descriptor, error) {
