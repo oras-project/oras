@@ -156,7 +156,11 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err := setAnnotations(&index, opts.Annotations[option.AnnotationManifest]); err != nil {
 		return err
 	}
-	manifests, err := removeManifests(displayStatus, index.Manifests, target, opts)
+	manifests, err := parseEntries(indexBytes)
+	if err != nil {
+		return err
+	}
+	manifests, err = removeManifests(displayStatus, manifests, target, opts)
 	if err != nil {
 		return err
 	}
@@ -168,10 +172,9 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err != nil {
 		return err
 	}
-	index.Manifests = manifests
 	if changed {
 		// an unchanged index is not repacked, which could change its digest
-		if indexBytes, err = json.Marshal(index); err != nil {
+		if indexBytes, err = repackIndex(indexBytes, index, manifests, cmd.Flags()); err != nil {
 			return err
 		}
 	}
@@ -220,6 +223,42 @@ func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, 
 	return index, content, nil
 }
 
+// repackIndex returns indexBytes with the fields that the update flags change
+// taken from index and manifests. The other fields are kept as they are,
+// including those that ocispec.Index does not define.
+func repackIndex(indexBytes []byte, index ocispec.Index, manifests []indexEntry, flags *pflag.FlagSet) ([]byte, error) {
+	raw, err := parseRawIndex(indexBytes)
+	if err != nil {
+		return nil, err
+	}
+	if flags.Changed("artifact-type") {
+		if index.ArtifactType == "" {
+			raw.remove("artifactType")
+		} else {
+			value, err := json.Marshal(index.ArtifactType)
+			if err != nil {
+				return nil, err
+			}
+			raw.set("artifactType", value)
+		}
+	}
+	if flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") {
+		value, err := marshalEntries(manifests)
+		if err != nil {
+			return nil, err
+		}
+		raw.set("manifests", value)
+	}
+	if flags.Changed("annotation") {
+		value, err := json.Marshal(index.Annotations)
+		if err != nil {
+			return nil, err
+		}
+		raw.set("annotations", value)
+	}
+	return raw.marshal()
+}
+
 // setArtifactType sets or clears the artifactType field on an OCI image index.
 func setArtifactType(index *ocispec.Index, artifactType string) error {
 	if index.MediaType != ocispec.MediaTypeImageIndex {
@@ -245,7 +284,7 @@ func setAnnotations(index *ocispec.Index, annotations map[string]string) error {
 	return nil
 }
 
-func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, target oras.ReadOnlyTarget, addArguments []string) ([]ocispec.Descriptor, error) {
+func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []indexEntry, target oras.ReadOnlyTarget, addArguments []string) ([]indexEntry, error) {
 	for _, manifestRef := range addArguments {
 		if err := displayStatus.OnFetching(manifestRef); err != nil {
 			return nil, err
@@ -260,14 +299,14 @@ func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := displayStatus.OnFetched(manifestRef, desc); err != nil {
 			return nil, err
 		}
-		if containsManifest(manifests, desc.Digest) {
+		if containsEntry(manifests, desc.Digest) {
 			// the manifest is already in the index
 			continue
 		}
 		if desc, err = enrichDescriptor(ctx, target, desc, content); err != nil {
 			return nil, err
 		}
-		manifests = append(manifests, desc)
+		manifests = append(manifests, indexEntry{Descriptor: desc})
 		if err := displayStatus.OnManifestAdded(manifestRef, desc); err != nil {
 			return nil, err
 		}
@@ -275,7 +314,7 @@ func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 	return manifests, nil
 }
 
-func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, target oras.ReadOnlyTarget, mergeArguments []string) ([]ocispec.Descriptor, error) {
+func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []indexEntry, target oras.ReadOnlyTarget, mergeArguments []string) ([]indexEntry, error) {
 	for _, indexRef := range mergeArguments {
 		if err := displayStatus.OnFetching(indexRef); err != nil {
 			return nil, err
@@ -290,13 +329,13 @@ func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := displayStatus.OnFetched(indexRef, desc); err != nil {
 			return nil, err
 		}
-		var index ocispec.Index
-		if err := json.Unmarshal(content, &index); err != nil {
+		merged, err := parseEntries(content)
+		if err != nil {
 			return nil, err
 		}
-		for _, m := range index.Manifests {
+		for _, m := range merged {
 			// a manifest that is already in the index is listed once
-			if !containsManifest(manifests, m.Digest) {
+			if !containsEntry(manifests, m.Digest) {
 				manifests = append(manifests, m)
 			}
 		}
@@ -307,7 +346,7 @@ func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 	return manifests, nil
 }
 
-func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, _ oras.ReadOnlyTarget, opts updateOptions) ([]ocispec.Descriptor, error) {
+func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []indexEntry, _ oras.ReadOnlyTarget, opts updateOptions) ([]indexEntry, error) {
 	digestsToRemove := make([]digest.Digest, 0, len(opts.removeArguments))
 	for _, manifestRef := range opts.removeArguments {
 		digestsToRemove = append(digestsToRemove, digest.Digest(manifestRef))
@@ -318,13 +357,13 @@ func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []ocis
 // doRemoveManifests removes the manifests with the given digests. It fails
 // before reporting any removal if a digest is not in the index, and reports
 // each removed digest once, in the order given.
-func doRemoveManifests(originalManifests []ocispec.Descriptor, digestsToRemove []digest.Digest, handler status.ManifestIndexUpdateHandler, indexRef string) ([]ocispec.Descriptor, error) {
+func doRemoveManifests(originalManifests []indexEntry, digestsToRemove []digest.Digest, handler status.ManifestIndexUpdateHandler, indexRef string) ([]indexEntry, error) {
 	// create a set of digests to speed up the remove
 	found := make(map[digest.Digest]bool, len(digestsToRemove))
 	for _, d := range digestsToRemove {
 		found[d] = false
 	}
-	manifests := []ocispec.Descriptor{}
+	manifests := []indexEntry{}
 	for _, m := range originalManifests {
 		if _, exists := found[m.Digest]; exists {
 			found[m.Digest] = true
