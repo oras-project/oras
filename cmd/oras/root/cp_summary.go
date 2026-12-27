@@ -57,18 +57,12 @@ type copyCounter struct {
 
 // newCopyCounter returns a started copyCounter forwarding events to handler.
 func newCopyCounter(handler status.CopyHandler) *copyCounter {
-	c := &copyCounter{CopyHandler: handler}
-	c.reset()
-	return c
-}
-
-// reset drops everything recorded and restarts the timer.
-func (c *copyCounter) reset() {
-	c.lock.Lock()
-	defer c.lock.Unlock()
-	c.start = time.Now()
-	c.records = make(map[digest.Digest]copyRecord)
-	c.successors = make(map[digest.Digest][]digest.Digest)
+	return &copyCounter{
+		CopyHandler: handler,
+		start:       time.Now(),
+		records:     make(map[digest.Digest]copyRecord),
+		successors:  make(map[digest.Digest][]digest.Digest),
+	}
 }
 
 func (c *copyCounter) record(desc ocispec.Descriptor, outcome copyOutcome) {
@@ -126,8 +120,7 @@ func (c *copyCounter) summarize(root ocispec.Descriptor, opts *copyOptions) mode
 	}
 	// oras-go does not report an existing root that only has to be tagged in a
 	// remote repository. Count it only if it was tagged, which proves that it
-	// exists: root is not reported either when an existing referrer is skipped,
-	// and it may be missing then. A recursive copy does not tag a digest.
+	// exists. A recursive copy does not tag a digest.
 	tagged := !opts.referrersOnly && opts.To.Reference != "" &&
 		(!opts.recursive || opts.To.Reference != root.Digest.String())
 	if _, ok := c.records[root.Digest]; !ok && tagged {

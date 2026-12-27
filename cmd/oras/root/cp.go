@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -32,7 +31,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
-	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -439,21 +437,20 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		rOpts.TargetPlatform = opts.Platforms.Platforms[0]
 	}
 
-	// Define the execution logic as a closure so we can retry it
-	executeCopy := func(copyOpts oras.ExtendedCopyGraphOptions) (ocispec.Descriptor, error) {
+	executeCopy := func() (ocispec.Descriptor, error) {
 		if opts.referrersOnly {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
 				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
 			}
-			return root, copyReferrers(ctx, src, dst, root, copyOpts)
+			return root, copyReferrers(ctx, src, dst, root, extendedCopyGraphOptions)
 		}
 		if opts.recursive {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
 				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
 			}
-			return root, recursiveCopy(ctx, src, dst, opts.To.Reference, root, copyOpts)
+			return root, recursiveCopy(ctx, src, dst, opts.To.Reference, root, extendedCopyGraphOptions)
 		}
 
 		if opts.To.Reference == "" {
@@ -461,12 +458,12 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 			if resolveErr != nil {
 				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
 			}
-			return root, oras.CopyGraph(ctx, src, dst, root, copyOpts.CopyGraphOptions)
+			return root, oras.CopyGraph(ctx, src, dst, root, extendedCopyGraphOptions.CopyGraphOptions)
 		}
 
 		// Standard copy
 		stdCopyOpts := oras.CopyOptions{
-			CopyGraphOptions: copyOpts.CopyGraphOptions,
+			CopyGraphOptions: extendedCopyGraphOptions.CopyGraphOptions,
 		}
 		if len(opts.Platforms.Platforms) == 1 {
 			stdCopyOpts.WithTargetPlatform(opts.Platforms.Platforms[0])
@@ -474,24 +471,7 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		return oras.Copy(ctx, src, opts.From.Reference, dst, opts.To.Reference, stdCopyOpts)
 	}
 
-	desc, err = executeCopy(extendedCopyGraphOptions)
-
-	// Mount failed due to permissions, retry without mounting
-	if err != nil && extendedCopyGraphOptions.MountFrom != nil {
-		var copyErr *oras.CopyError
-		if errors.As(err, &copyErr) && copyErr.Op == "Mount" {
-			var errResp *errcode.ErrorResponse
-			if errors.As(copyErr.Err, &errResp) {
-				if errResp.StatusCode == http.StatusUnauthorized ||
-					errResp.StatusCode == http.StatusForbidden {
-					// Disable mounting and retry
-					extendedCopyGraphOptions.MountFrom = nil
-					counter.reset()
-					desc, err = executeCopy(extendedCopyGraphOptions)
-				}
-			}
-		}
-	}
+	desc, err = executeCopy()
 	if err != nil {
 		// leave the CopyError to oerrors.Modifier for prefix processing
 		return desc, summary, err
