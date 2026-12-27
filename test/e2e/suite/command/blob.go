@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -40,18 +39,15 @@ const (
 	pushDescFmt   = `{"mediaType":"%s","digest":"sha256:e1ca41574914ba00e8ed5c8fc78ec8efdfd48941c7e48ad74dad8ada7f2066d8","size":9}`
 )
 
-// partialBlobPath creates an empty user cache directory for --resume. It
-// returns the environment variable that selects it, and where the partial
-// content of a blob is kept in it.
+// partialBlobPath creates an empty directory for --resume. It returns the
+// environment variable that selects it, and where the partial content of a
+// blob is kept in it.
 func partialBlobPath(dgst string) (env string, path string) {
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		Skip("the user cache directory is not set by XDG_CACHE_HOME on " + runtime.GOOS)
-	}
-	cacheDir := GinkgoT().TempDir()
+	dir := filepath.Join(GinkgoT().TempDir(), "partial")
+	gomega.Expect(os.MkdirAll(dir, 0o700)).To(gomega.Succeed())
 	d := digest.Digest(dgst)
-	path = filepath.Join(cacheDir, "oras", "partial", d.Algorithm().String()+"-"+d.Encoded())
-	gomega.Expect(os.MkdirAll(filepath.Dir(path), 0o700)).To(gomega.Succeed())
-	return "XDG_CACHE_HOME=" + cacheDir, path
+	path = filepath.Join(dir, d.Algorithm().String()+"-"+d.Encoded())
+	return "ORAS_PARTIAL_DIR=" + dir, path
 }
 
 var _ = Describe("ORAS beginners:", func() {

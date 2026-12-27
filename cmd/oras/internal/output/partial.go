@@ -34,12 +34,21 @@ var ErrPartialInUse = errors.New("partial file is in use by another process")
 // refers to it.
 var errPartialMoved = errors.New("partial file was removed or replaced")
 
+// PartialDirEnv is the environment variable that selects the directory for
+// partial downloads, e.g. when the user cache directory is missing, too small
+// or not kept across container restarts.
+const PartialDirEnv = "ORAS_PARTIAL_DIR"
+
 // PartialDir returns the directory that keeps the content of unfinished
-// downloads: oras/partial in the user cache directory.
+// downloads: the directory named by [PartialDirEnv] if it is set, otherwise
+// oras/partial in the user cache directory.
 func PartialDir() (string, error) {
+	if dir := os.Getenv(PartialDirEnv); dir != "" {
+		return filepath.Abs(dir)
+	}
 	dir, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot find a directory for partial downloads: %w", err)
+		return "", fmt.Errorf("cannot find a directory for partial downloads: %w. Set %s to choose one", err, PartialDirEnv)
 	}
 	return filepath.Join(dir, "oras", "partial"), nil
 }
@@ -68,7 +77,7 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot create the directory for partial downloads: %w. Set %s to choose another one", err, PartialDirEnv)
 	}
 	// Open the directory once and check the opened directory, so that it
 	// cannot be replaced between the check and opening the file in it.
@@ -82,7 +91,7 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 	if err := checkPrivateDir(info, os.Geteuid()); err != nil {
-		return nil, fmt.Errorf("cannot keep partial downloads in %s: %w", dir, err)
+		return nil, fmt.Errorf("cannot keep partial downloads in %s: %w, or set %s to another directory", dir, err, PartialDirEnv)
 	}
 	base := dgst.Algorithm().String() + "-" + dgst.Encoded()
 	name := filepath.Join(dir, base)

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -46,6 +47,46 @@ func TestOpenPartial_location(t *testing.T) {
 		if perm := info.Mode().Perm(); perm != 0700 {
 			t.Errorf("partial directory mode = %v, want %v", perm, fs.FileMode(0700))
 		}
+	}
+}
+
+func TestOpenPartial_envDir(t *testing.T) {
+	testutils.SetUserCacheDir(t)
+	dir := filepath.Join(t.TempDir(), "volume", "partial")
+	t.Setenv(PartialDirEnv, dir)
+	dgst := digest.FromString("new")
+	p, err := OpenPartial(dgst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+	if want := filepath.Join(dir, "sha256-"+dgst.Encoded()); p.Name() != want {
+		t.Errorf("partial file = %s, want %s", p.Name(), want)
+	}
+}
+
+func TestPartialDir_relativeEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv(PartialDirEnv, "partial")
+	dir, err := PartialDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(dir) || filepath.Base(dir) != "partial" {
+		t.Errorf("PartialDir() = %s, want an absolute path ending in partial", dir)
+	}
+}
+
+func TestPartialDir_noCacheDir(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the user cache directory depends on other variables on " + runtime.GOOS)
+	}
+	t.Setenv(PartialDirEnv, "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+	_, err := PartialDir()
+	if err == nil || !strings.Contains(err.Error(), PartialDirEnv) {
+		t.Fatalf("PartialDir() error = %v, want it to suggest %s", err, PartialDirEnv)
 	}
 }
 

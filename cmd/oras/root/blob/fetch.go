@@ -62,6 +62,9 @@ func fetchCmd() *cobra.Command {
   # Fetch a blob and save it to a local file, continuing an interrupted download
   oras blob fetch --resume --output blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
+  # Same as above, but keep the interrupted download in a directory of your choice, e.g. on a persistent volume
+  ORAS_PARTIAL_DIR=/data/.oras-partial oras blob fetch --resume --output /data/blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
+
   # Fetch and print the descriptor of a blob
   oras blob fetch --descriptor localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
@@ -99,7 +102,7 @@ func fetchCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "output file `path`, use - for stdout")
-	cmd.Flags().BoolVar(&opts.resume, "resume", false, "[Experimental] keep the content of an interrupted download in the user cache directory and continue from it on the next run")
+	cmd.Flags().BoolVar(&opts.resume, "resume", false, "[Experimental] keep the content of an interrupted download in the user cache directory, or in the directory set by "+output.PartialDirEnv+", and continue from it on the next run")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
