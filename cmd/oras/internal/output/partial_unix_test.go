@@ -18,6 +18,7 @@ limitations under the License.
 package output
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,5 +113,36 @@ func Test_checkPrivateDir(t *testing.T) {
 	}
 	if err := checkPrivateDir(info, os.Geteuid()); err == nil {
 		t.Error("checkPrivateDir() accepted a file")
+	}
+}
+
+// Errors that a different directory would avoid are reported as
+// ErrPartialDirUnusable, so that the user is told to choose one.
+func TestOpenPartial_dirUnusable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permissions do not apply to root")
+	}
+	for name, mode := range map[string]os.FileMode{
+		"unreadable": 0000, // cannot be opened
+		"read-only":  0500, // the partial file cannot be created
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "partial")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+			t.Setenv(PartialDirEnv, dir)
+			p, err := OpenPartial(digest.FromString("new"))
+			if err == nil {
+				_ = p.Close()
+			}
+			if !errors.Is(err, ErrPartialDirUnusable) {
+				t.Fatalf("OpenPartial() error = %v, want %v", err, ErrPartialDirUnusable)
+			}
+		})
 	}
 }

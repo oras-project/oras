@@ -103,12 +103,12 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 	// cannot be replaced between the check and opening the file in it.
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 	}
 	defer func() { _ = root.Close() }()
 	info, err := root.Stat(".")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 	}
 	if err := checkPrivateDir(info, os.Geteuid()); err != nil {
 		return nil, fmt.Errorf("%w in %s: %w", ErrPartialDirUnusable, dir, err)
@@ -119,7 +119,8 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 	for range 3 {
 		file, err := root.OpenFile(base, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
-			return nil, err
+			// e.g. the directory is read-only
+			return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 		}
 		err = lockPartialFile(file, name)
 		if err == nil {
