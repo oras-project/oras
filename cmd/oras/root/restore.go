@@ -267,7 +267,7 @@ func doRestore(
 	if err != nil {
 		return err
 	}
-	if hasFullRestoreRef(srcRefs) {
+	if hasFullRestoreRef(srcRefs) && (opts.rules != nil || !strings.Contains(opts.target, "/")) {
 		srcRefs, tags, roots = skipTagOnlyRestoreRefs(logger, srcRefs, tags, roots)
 	}
 	if len(tags) == 0 {

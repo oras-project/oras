@@ -1148,6 +1148,38 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 		})
 	}
 
+	t.Run("repository target restores tag-only entry alongside full refs", func(t *testing.T) {
+		var logs bytes.Buffer
+		logger := logrus.New()
+		logger.SetOutput(&logs)
+		logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+		opts := &restoreOptions{input: tarPath, target: "registry.example.com/ns"}
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+
+		if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(),
+			&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+			&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatalf("doRestore() error = %v, want nil", err)
+		}
+		if got := logs.String(); strings.Contains(got, "skipping tag-only entry") {
+			t.Errorf("logs = %q, want no tag-only skip warning for repository target", got)
+		}
+		if len(stores) != 3 {
+			t.Errorf("restored to %d repositories, want 3: %v", len(stores), stores)
+		}
+		for _, repo := range []string{"registry.example.com/ns", "registry.example.com/ns/a", "registry.example.com/ns/b"} {
+			store, ok := stores[repo]
+			if !ok {
+				t.Errorf("missing restored repository %q", repo)
+				continue
+			}
+			if _, err := store.Resolve(context.Background(), "v1"); err != nil {
+				t.Errorf("tag v1 not restored to %q: %v", repo, err)
+			}
+		}
+	})
+
 	t.Run("pure tag-only backup still requires repository target", func(t *testing.T) {
 		opts := &restoreOptions{input: newRestoreTestTar(t), target: "registry.example.com"}
 		recorder := &displaytest.CallRecorder{}
