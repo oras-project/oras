@@ -34,6 +34,8 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -426,4 +428,17 @@ func Test_doResumableFetch_otherOutput(t *testing.T) {
 	}
 	f.checkFetched(t)
 	f.checkRanges(t, "", "bytes=40-99")
+}
+
+func Test_doResumableFetch_partialDirUnusable(t *testing.T) {
+	f := newResumeFixture(t)
+	t.Setenv(output.PartialDirEnv, "relative")
+	err := f.fetch(t)
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, output.PartialDirEnv) {
+		t.Fatalf("fetch() error = %v, want a recommendation to set %s", err, output.PartialDirEnv)
+	}
+	if !errors.Is(err, output.ErrPartialDirUnusable) {
+		t.Errorf("fetch() error = %v, want %v", err, output.ErrPartialDirUnusable)
+	}
 }

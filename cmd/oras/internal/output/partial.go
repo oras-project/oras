@@ -23,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 )
@@ -34,21 +36,37 @@ var ErrPartialInUse = errors.New("partial file is in use by another process")
 // refers to it.
 var errPartialMoved = errors.New("partial file was removed or replaced")
 
+// ErrPartialDirUnusable is returned when the directory for partial downloads
+// cannot be found, created or trusted.
+var ErrPartialDirUnusable = errors.New("cannot keep partial downloads")
+
 // PartialDirEnv is the environment variable that selects the directory for
 // partial downloads, e.g. when the user cache directory is missing, too small
-// or not kept across container restarts.
-const PartialDirEnv = "ORAS_PARTIAL_DIR"
+// or not kept across container restarts. It must be an absolute path, so that
+// the directory does not depend on the working directory.
+//
+// On Unix the directory must belong to the user and must not be writable by
+// other users. This is not checked on other platforms, so there it must not be
+// a directory shared with other users.
+const PartialDirEnv = "ORAS_EXPERIMENTAL_PARTIAL_DIR"
+
+// PartialMaxAge is how long a partial file is kept without being written to.
+// [OpenPartial] removes older ones.
+const PartialMaxAge = 7 * 24 * time.Hour
 
 // PartialDir returns the directory that keeps the content of unfinished
 // downloads: the directory named by [PartialDirEnv] if it is set, otherwise
 // oras/partial in the user cache directory.
 func PartialDir() (string, error) {
 	if dir := os.Getenv(PartialDirEnv); dir != "" {
-		return filepath.Abs(dir)
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("%w: %s must be an absolute path, got %q", ErrPartialDirUnusable, PartialDirEnv, dir)
+		}
+		return filepath.Clean(dir), nil
 	}
 	dir, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot find a directory for partial downloads: %w. Set %s to choose one", err, PartialDirEnv)
+		return "", fmt.Errorf("%w: no user cache directory: %w", ErrPartialDirUnusable, err)
 	}
 	return filepath.Join(dir, "oras", "partial"), nil
 }
@@ -67,7 +85,9 @@ type PartialFile struct {
 // so content of a different blob is never picked up, and a download can be
 // continued whatever the output path is.
 //
-// It fails with [ErrPartialInUse] if another run has the partial file open.
+// It fails with [ErrPartialInUse] if another run has the partial file open, and
+// with [ErrPartialDirUnusable] if there is no directory to keep it in. Partial
+// files of other blobs older than [PartialMaxAge] are removed.
 func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 	if err := dgst.Validate(); err != nil {
 		return nil, err
@@ -77,7 +97,7 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("cannot create the directory for partial downloads: %w. Set %s to choose another one", err, PartialDirEnv)
+		return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 	}
 	// Open the directory once and check the opened directory, so that it
 	// cannot be replaced between the check and opening the file in it.
@@ -91,9 +111,10 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 		return nil, err
 	}
 	if err := checkPrivateDir(info, os.Geteuid()); err != nil {
-		return nil, fmt.Errorf("cannot keep partial downloads in %s: %w, or set %s to another directory", dir, err, PartialDirEnv)
+		return nil, fmt.Errorf("%w in %s: %w", ErrPartialDirUnusable, dir, err)
 	}
 	base := dgst.Algorithm().String() + "-" + dgst.Encoded()
+	prunePartials(root, dir, base, time.Now().Add(-PartialMaxAge))
 	name := filepath.Join(dir, base)
 	for range 3 {
 		file, err := root.OpenFile(base, os.O_RDWR|os.O_CREATE, 0600)
@@ -114,6 +135,51 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 		// another run finished and removed the file in the meantime
 	}
 	return nil, fmt.Errorf("failed to open partial file %s: %w", name, errPartialMoved)
+}
+
+// prunePartials removes the partial files in root, which was opened from dir,
+// that were last written to before cutoff and that no run is using, except the
+// one named keep. Other files are left alone, since a directory chosen with
+// [PartialDirEnv] may hold other content. Errors are ignored, since pruning
+// only frees space.
+func prunePartials(root *os.Root, dir, keep string, cutoff time.Time) {
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, _ := d.ReadDir(-1)
+	_ = d.Close()
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == keep || !entry.Type().IsRegular() || !isPartialName(name) {
+			continue
+		}
+		if info, err := entry.Info(); err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		file, err := root.OpenFile(name, os.O_RDWR, 0)
+		if err != nil {
+			continue
+		}
+		// check the time again, since another run may have resumed the
+		// download before the file was locked
+		if lockPartialFile(file, filepath.Join(dir, name)) != nil {
+			_ = file.Close()
+			continue
+		}
+		if info, err := file.Stat(); err != nil || !info.ModTime().Before(cutoff) {
+			_ = file.Close()
+			continue
+		}
+		_ = (&PartialFile{File: file}).Discard()
+	}
+}
+
+// isPartialName reports whether name is the name of a partial file, i.e.
+// <algorithm>-<encoded digest>.
+func isPartialName(name string) bool {
+	alg, encoded, ok := strings.Cut(name, "-")
+	return ok && digest.NewDigestFromEncoded(digest.Algorithm(alg), encoded).Validate() == nil
 }
 
 // lockPartialFile locks file, which was opened from name.

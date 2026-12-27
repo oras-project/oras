@@ -50,6 +50,12 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 			Recommendation: "Wait for it to finish, or run the command without `--resume`.",
 		}
 	}
+	if errors.Is(err, output.ErrPartialDirUnusable) {
+		return ocispec.Descriptor{}, &oerrors.Error{
+			Err:            err,
+			Recommendation: fmt.Sprintf("Set %s to the absolute path of a directory that belongs to you and that other users cannot write to, or run the command without `--resume`.", output.PartialDirEnv),
+		}
+	}
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}

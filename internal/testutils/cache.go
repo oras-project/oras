@@ -25,10 +25,10 @@ import (
 func SetUserCacheDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", dir)  // most Unix systems
-	t.Setenv("HOME", dir)            // macOS, if XDG_CACHE_HOME is not used
-	t.Setenv("LocalAppData", dir)    // Windows
-	t.Setenv("ORAS_PARTIAL_DIR", "") // would take precedence
+	t.Setenv("XDG_CACHE_HOME", dir)               // most Unix systems
+	t.Setenv("HOME", dir)                         // macOS, if XDG_CACHE_HOME is not used
+	t.Setenv("LocalAppData", dir)                 // Windows
+	t.Setenv("ORAS_EXPERIMENTAL_PARTIAL_DIR", "") // would take precedence
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatal(err)

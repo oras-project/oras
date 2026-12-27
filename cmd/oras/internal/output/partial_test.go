@@ -20,8 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"oras.land/oras/internal/testutils"
@@ -66,14 +66,9 @@ func TestOpenPartial_envDir(t *testing.T) {
 }
 
 func TestPartialDir_relativeEnv(t *testing.T) {
-	t.Chdir(t.TempDir())
 	t.Setenv(PartialDirEnv, "partial")
-	dir, err := PartialDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(dir) || filepath.Base(dir) != "partial" {
-		t.Errorf("PartialDir() = %s, want an absolute path ending in partial", dir)
+	if dir, err := PartialDir(); !errors.Is(err, ErrPartialDirUnusable) {
+		t.Fatalf("PartialDir() = %s, %v, want %v", dir, err, ErrPartialDirUnusable)
 	}
 }
 
@@ -84,9 +79,61 @@ func TestPartialDir_noCacheDir(t *testing.T) {
 	t.Setenv(PartialDirEnv, "")
 	t.Setenv("XDG_CACHE_HOME", "")
 	t.Setenv("HOME", "")
-	_, err := PartialDir()
-	if err == nil || !strings.Contains(err.Error(), PartialDirEnv) {
-		t.Fatalf("PartialDir() error = %v, want it to suggest %s", err, PartialDirEnv)
+	if _, err := PartialDir(); !errors.Is(err, ErrPartialDirUnusable) {
+		t.Fatalf("PartialDir() error = %v, want %v", err, ErrPartialDirUnusable)
+	}
+}
+
+func TestOpenPartial_prunesOld(t *testing.T) {
+	cacheDir := testutils.SetUserCacheDir(t)
+	dir := filepath.Join(cacheDir, "oras", "partial")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-PartialMaxAge - time.Hour)
+	create := func(name string, mtime time.Time) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	name := func(content string) string {
+		d := digest.FromString(content)
+		return d.Algorithm().String() + "-" + d.Encoded()
+	}
+	// a run is still using an old partial file
+	inUse, err := OpenPartial(digest.FromString("in use"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inUse.Close() }()
+	if err := os.Chtimes(inUse.Name(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	stale := create(name("stale"), old)
+	fresh := create(name("fresh"), time.Now())
+	other := create("notes.txt", old)
+	resumed := create(name("resumed"), old)
+
+	p, err := OpenPartial(digest.FromString("resumed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+	if p.Size() != 1 {
+		t.Errorf("Size() = %d, want the old partial file of the blob to be resumed", p.Size())
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale partial file was kept: %v", err)
+	}
+	for _, path := range []string{fresh, other, resumed, inUse.Name()} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s was removed: %v", filepath.Base(path), err)
+		}
 	}
 }
 
