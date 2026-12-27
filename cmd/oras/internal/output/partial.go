@@ -45,8 +45,9 @@ func PartialDir() (string, error) {
 }
 
 // PartialFile holds the content of an unfinished download, so that a later run
-// can continue it. It is kept in [PartialDir], which belongs to the user, and is
-// locked until it is closed, so that no other run writes to it.
+// can continue it. It is kept in [PartialDir], which must belong to the user and
+// not be writable by others, and is locked until it is closed, so that no other
+// run writes to it.
 type PartialFile struct {
 	*os.File
 	size int64
@@ -69,9 +70,24 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	name := filepath.Join(dir, dgst.Algorithm().String()+"-"+dgst.Encoded())
+	// Open the directory once and check the opened directory, so that it
+	// cannot be replaced between the check and opening the file in it.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPrivateDir(info, os.Geteuid()); err != nil {
+		return nil, fmt.Errorf("cannot keep partial downloads in %s: %w", dir, err)
+	}
+	base := dgst.Algorithm().String() + "-" + dgst.Encoded()
+	name := filepath.Join(dir, base)
 	for range 3 {
-		file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
+		file, err := root.OpenFile(base, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
 			return nil, err
 		}
