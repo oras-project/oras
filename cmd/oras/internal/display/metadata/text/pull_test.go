@@ -111,20 +111,39 @@ func TestPullHandler_OnPulled(t *testing.T) {
 func TestPullHandler_Render(t *testing.T) {
 	tests := []struct {
 		name       string
+		target     option.Target
 		skipLayer  bool
 		wantOutput string
 	}{
 		{
-			name: "pulled",
+			name:   "pulled",
+			target: option.Target{RawReference: "example.com/repo:v1"},
 			wantOutput: "Pulled [] example.com/repo:v1\n" +
 				"Digest: sha256:abc\n",
 		},
 		{
 			name:      "layer skipped",
+			target:    option.Target{RawReference: "example.com/repo:v1"},
 			skipLayer: true,
 			wantOutput: "Skipped pulling layers without file name in " +
 				"\"" + ocispec.AnnotationTitle + "\"\n" +
 				"Use 'oras copy example.com/repo:v1 --to-oci-layout <layout-dir>' to pull all layers.\n",
+		},
+		{
+			name:      "layer skipped from --oci-layout",
+			target:    option.Target{RawReference: "layout-dir:v1", Type: option.TargetTypeOCILayout, Path: "layout-dir", IsOCILayout: true},
+			skipLayer: true,
+			wantOutput: "Skipped pulling layers without file name in " +
+				"\"" + ocispec.AnnotationTitle + "\"\n" +
+				"Use 'oras copy --from-oci-layout layout-dir:v1 --to-oci-layout <layout-dir>' to pull all layers.\n",
+		},
+		{
+			name:      "layer skipped from --oci-layout-path",
+			target:    option.Target{RawReference: "example.com/repo:v1", Type: option.TargetTypeOCILayout, Path: "layout-dir"},
+			skipLayer: true,
+			wantOutput: "Skipped pulling layers without file name in " +
+				"\"" + ocispec.AnnotationTitle + "\"\n" +
+				"Use 'oras copy --from-oci-layout-path layout-dir example.com/repo:v1 --to-oci-layout <layout-dir>' to pull all layers.\n",
 		},
 	}
 
@@ -134,10 +153,9 @@ func TestPullHandler_Render(t *testing.T) {
 			printer := output.NewPrinter(&out, os.Stderr)
 			handler := NewPullHandler(printer)
 
-			target := &option.Target{RawReference: "example.com/repo:v1"}
 			desc := ocispec.Descriptor{Digest: "sha256:abc"}
 
-			handler.OnPulled(target, desc)
+			handler.OnPulled(&tt.target, desc)
 			if tt.skipLayer {
 				if err := handler.OnLayerSkipped(ocispec.Descriptor{}); err != nil {
 					t.Fatalf("OnLayerSkipped() error = %v", err)
