@@ -1,5 +1,3 @@
-//go:build !unix
-
 /*
 Copyright The ORAS Authors.
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -15,15 +13,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package output
+package testutils
 
-import "io/fs"
+import (
+	"os"
+	"testing"
+)
 
-// openNoFollowFlag is not available on this platform. openPartialFile checks the
-// identity of the opened file instead.
-const openNoFollowFlag = 0
-
-// checkOwner is not available on this platform.
-func checkOwner(fs.FileInfo, int) error {
-	return nil
+// SetUserCacheDir points [os.UserCacheDir] to a new temporary directory for the
+// rest of the test and returns it.
+func SetUserCacheDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", dir) // most Unix systems
+	t.Setenv("HOME", dir)           // macOS, if XDG_CACHE_HOME is not used
+	t.Setenv("LocalAppData", dir)   // Windows
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cacheDir
 }

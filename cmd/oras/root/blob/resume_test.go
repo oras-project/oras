@@ -117,6 +117,7 @@ type resumeFixture struct {
 func newResumeFixture(t *testing.T) *resumeFixture {
 	t.Helper()
 	t.Setenv("ORAS_CACHE", "")
+	cacheDir := testutils.SetUserCacheDir(t)
 	server := &blobServer{blob: bytes.Repeat([]byte("0123456789"), 10)}
 	ts := httptest.NewServer(server)
 	t.Cleanup(ts.Close)
@@ -128,7 +129,7 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 	dgst := digest.FromBytes(server.blob)
 	f := &resumeFixture{server: server, origin: repo, output: filepath.Join(t.TempDir(), "blob")}
 	f.logger, f.logs = logrustest.NewNullLogger()
-	f.partial = filepath.Join(filepath.Dir(f.output), ".oras-partial-"+digest.FromString("blob\n"+dgst.String()).Encoded())
+	f.partial = filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded())
 	f.opts.Reference = dgst.String()
 	f.opts.outputPath = f.output
 	f.opts.resume = true
@@ -148,6 +149,9 @@ func (f *resumeFixture) fetch(t *testing.T) error {
 
 func (f *resumeFixture) writePartial(t *testing.T, data []byte) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(f.partial), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(f.partial, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -404,4 +408,22 @@ func Test_fetchCmd_resumeRequiresFile(t *testing.T) {
 			t.Errorf("%v error = %v, want a --resume usage error", args, err)
 		}
 	}
+}
+
+func Test_doResumableFetch_otherOutput(t *testing.T) {
+	f := newResumeFixture(t)
+	f.server.cutAt = 40
+	if err := f.fetch(t); err == nil {
+		t.Fatal("interrupted fetch succeeded")
+	}
+
+	// the partial file belongs to the blob, not to the output path
+	f.server.cutAt = 0
+	f.output = filepath.Join(t.TempDir(), "other")
+	f.opts.outputPath = f.output
+	if err := f.fetch(t); err != nil {
+		t.Fatal(err)
+	}
+	f.checkFetched(t)
+	f.checkRanges(t, "", "bytes=40-99")
 }

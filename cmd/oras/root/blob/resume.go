@@ -43,11 +43,11 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-	partial, err := output.OpenPartial(opts.outputPath, desc.Digest)
+	partial, err := output.OpenPartial(desc.Digest)
 	if errors.Is(err, output.ErrPartialInUse) {
 		return ocispec.Descriptor{}, &oerrors.Error{
-			Err:            fmt.Errorf("another run is already downloading %s to %s", desc.Digest, opts.outputPath),
-			Recommendation: "Wait for it to finish, or use a different output path.",
+			Err:            fmt.Errorf("another run is already downloading %s", desc.Digest),
+			Recommendation: "Wait for it to finish, or run the command without `--resume`.",
 		}
 	}
 	if err != nil {
@@ -99,7 +99,7 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 	if err != nil {
 		return ocispec.Descriptor{}, keepOrDiscard(partial, err)
 	}
-	if err := partial.Commit(); err != nil {
+	if err := partial.Commit(opts.outputPath); err != nil {
 		return ocispec.Descriptor{}, err
 	}
 	return desc, nil

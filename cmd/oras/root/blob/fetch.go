@@ -99,7 +99,7 @@ func fetchCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "output file `path`, use - for stdout")
-	cmd.Flags().BoolVar(&opts.resume, "resume", false, "[Experimental] keep the content of an interrupted download next to the output file and continue from it on the next run")
+	cmd.Flags().BoolVar(&opts.resume, "resume", false, "[Experimental] keep the content of an interrupted download in the user cache directory and continue from it on the next run")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
