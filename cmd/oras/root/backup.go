@@ -415,7 +415,9 @@ func doBackup(
 		}
 		return metadataHandler.OnBackupCompleted(tagsBackedUp, stats.total.size, opts.output, time.Since(startTime))
 	}
-	if err := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); err != nil {
+	finalizePrintErr, err := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler)
+	keepPrintErr(finalizePrintErr)
+	if err != nil {
 		if printErr != nil {
 			return fmt.Errorf("%w; failed to keep the backup: %w", printErr, err)
 		}
@@ -587,8 +589,13 @@ func reportPartialBackup(
 			// directory that is removed when the command returns.
 			logger.Debugf("keeping the existing tar archive %s after a partial backup", opts.output)
 		} else {
-			if finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler); finalizeErr != nil {
+			printErr, finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler)
+			if finalizeErr != nil {
 				return fmt.Errorf("%w; failed to keep the partial backup: %w", err, finalizeErr)
+			}
+			if printErr != nil {
+				// the archive is written, so err remains what to report
+				logger.Debugf("failed to report the tar export: %v", printErr)
 			}
 			written = true
 		}
@@ -993,7 +1000,9 @@ func backupTag(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Graph
 }
 
 // finalizeBackupOutput finalizes the backup output by removing temporary directories and exporting to a tar archive if needed.
-func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.FieldLogger, metadataHandler metadata.BackupHandler) (returnErr error) {
+// A failed print does not affect the output, so it is returned as printErr,
+// separately from the error of writing the output.
+func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.FieldLogger, metadataHandler metadata.BackupHandler) (printErr, returnErr error) {
 	// Remove ingest dir for a cleaner output
 	ingestDir := filepath.Join(dstRoot, "ingest")
 	if err := os.RemoveAll(ingestDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1001,16 +1010,16 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 	}
 	if opts.outputFormat != outputFormatTar {
 		// If output format is not a tar, we are done
-		return nil
+		return nil, nil
 	}
 
 	// exporting the backup to a tar archive
 	// A failed print must not discard the backup, so report it after the
 	// archive is written.
-	printErr := metadataHandler.OnTarExporting(opts.output)
+	printErr = metadataHandler.OnTarExporting(opts.output)
 	tarFile, err := os.Create(opts.output)
 	if err != nil {
-		return fmt.Errorf("failed to create output file %s: %w", opts.output, err)
+		return printErr, fmt.Errorf("failed to create output file %s: %w", opts.output, err)
 	}
 	defer func() {
 		err := tarFile.Close()
@@ -1023,16 +1032,16 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 		if err := os.Remove(opts.output); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			logger.Debugf("failed to remove output file %s: %v", opts.output, err)
 		}
-		return fmt.Errorf("failed to create tar archive at %s: %w", opts.output, err)
+		return printErr, fmt.Errorf("failed to create tar archive at %s: %w", opts.output, err)
 	}
 	fi, err := os.Stat(opts.output)
 	if err != nil {
-		return fmt.Errorf("failed to stat output file %s: %w", opts.output, err)
+		return printErr, fmt.Errorf("failed to stat output file %s: %w", opts.output, err)
 	}
-	if err := metadataHandler.OnTarExported(opts.output, fi.Size()); err != nil {
-		return err
+	if err := metadataHandler.OnTarExported(opts.output, fi.Size()); err != nil && printErr == nil {
+		printErr = err
 	}
-	return printErr
+	return printErr, nil
 }
 
 // removeEmptyFile removes the file at path if it exists and is empty.
