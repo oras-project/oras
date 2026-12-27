@@ -88,6 +88,16 @@ func Test_updateCmd_preservesUnknownFields(t *testing.T) {
 			want:  head + `,"manifests":[` + amd + `,` + arm + `],"annotations":{"key":"val","version":"v2"}` + subject + `}`,
 		},
 		{
+			name:  "set and remove annotations",
+			flags: []string{"--annotation", "key=val", "--remove-annotation", "version"},
+			want:  head + `,"manifests":[` + amd + `,` + arm + `],"annotations":{"key":"val"}` + subject + `}`,
+		},
+		{
+			name:  "remove the last annotation",
+			flags: []string{"--remove-annotation", "version"},
+			want:  head + `,"manifests":[` + amd + `,` + arm + `]` + subject + `}`,
+		},
+		{
 			name:  "artifact type",
 			flags: []string{"--artifact-type", "application/vnd.example"},
 			want:  head + `,"artifactType":"application/vnd.example","manifests":[` + amd + `,` + arm + `],"annotations":{"version":"v1"}` + subject + `}`,

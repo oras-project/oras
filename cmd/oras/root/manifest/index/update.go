@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -41,7 +40,7 @@ type updateOptions struct {
 	option.Common
 	option.Target
 	option.Pretty
-	option.Annotation
+	option.AnnotationUpdate
 
 	artifactType    string
 	addArguments    []string
@@ -58,7 +57,7 @@ func updateCmd() *cobra.Command {
 		Short: "[Experimental] Update and push an image index",
 		Long: `[Experimental] Update and push an image index. All manifests should be in the same repository
 
-Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Annotations are only supported on OCI image indexes
+Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Use --remove-annotation to remove annotations by key. Annotations are only supported on OCI image indexes
 
 When using --merge, only the manifests of the merged index are added. Its annotations are not merged
 `,
@@ -90,7 +89,10 @@ When using --merge, only the manifests of the merged index are added. Its annota
   oras manifest index update localhost:5000/hello:v1 --artifact-type=""
 
   # Update an index to set or overwrite an annotation
-  oras manifest index update localhost:5000/hello:v1 --annotation "key=val"`,
+  oras manifest index update localhost:5000/hello:v1 --annotation "key=val"
+
+  # Update an index to remove an annotation
+  oras manifest index update localhost:5000/hello:v1 --remove-annotation "key"`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target index to update"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "tag", "output"); err != nil {
@@ -153,7 +155,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 			return err
 		}
 	}
-	if err := setAnnotations(&index, opts.Annotations[option.AnnotationManifest]); err != nil {
+	if err := updateAnnotations(&index, &opts.AnnotationUpdate); err != nil {
 		return err
 	}
 	manifests, err := parseEntries(indexBytes)
@@ -249,12 +251,16 @@ func repackIndex(indexBytes []byte, index ocispec.Index, manifests []indexEntry,
 		}
 		raw.set("manifests", value)
 	}
-	if flags.Changed("annotation") {
-		value, err := json.Marshal(index.Annotations)
-		if err != nil {
-			return nil, err
+	if flags.Changed("annotation") || flags.Changed("remove-annotation") {
+		if len(index.Annotations) == 0 {
+			raw.remove("annotations")
+		} else {
+			value, err := json.Marshal(index.Annotations)
+			if err != nil {
+				return nil, err
+			}
+			raw.set("annotations", value)
 		}
-		raw.set("annotations", value)
 	}
 	return raw.marshal()
 }
@@ -268,19 +274,20 @@ func setArtifactType(index *ocispec.Index, artifactType string) error {
 	return nil
 }
 
-// setAnnotations sets the given annotations on the index, overwriting existing
-// values and preserving annotations that are not mentioned.
-func setAnnotations(index *ocispec.Index, annotations map[string]string) error {
-	if len(annotations) == 0 {
+// updateAnnotations sets and removes the requested annotations of the index,
+// preserving annotations that are not mentioned.
+func updateAnnotations(index *ocispec.Index, opts *option.AnnotationUpdate) error {
+	if len(opts.Annotations[option.AnnotationManifest]) == 0 && len(opts.RemovedAnnotations) == 0 {
 		return nil
 	}
 	if index.MediaType != ocispec.MediaTypeImageIndex {
-		return fmt.Errorf("cannot set annotations: media type %s does not support annotations", index.MediaType)
+		return fmt.Errorf("cannot update annotations: media type %s does not support annotations", index.MediaType)
 	}
-	if index.Annotations == nil {
-		index.Annotations = make(map[string]string, len(annotations))
+	annotations, err := opts.UpdateAnnotations(index.Annotations)
+	if err != nil {
+		return err
 	}
-	maps.Copy(index.Annotations, annotations)
+	index.Annotations = annotations
 	return nil
 }
 
@@ -390,7 +397,7 @@ func doRemoveManifests(originalManifests []indexEntry, digestsToRemove []digest.
 }
 
 func updateFlagsUsed(flags *pflag.FlagSet) bool {
-	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type") || flags.Changed("annotation")
+	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type") || flags.Changed("annotation") || flags.Changed("remove-annotation")
 }
 
 func getPushPath(rawReference string, targetType string, reference string, path string) string {
