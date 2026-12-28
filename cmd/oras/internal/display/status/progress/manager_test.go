@@ -335,3 +335,56 @@ func Test_manager_Close_concurrent(t *testing.T) {
 		}
 	}
 }
+
+// restoreBlockingConsole blocks in Restore until the test releases it, so the
+// test can tell whether Close waited for the cursor to be restored.
+type restoreBlockingConsole struct {
+	*mockConsole
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *restoreBlockingConsole) Restore() {
+	close(c.entered)
+	<-c.release
+}
+
+func Test_manager_Close_waitsForRestore(t *testing.T) {
+	// On a busy machine cp, push and pull occasionally exited with the cursor
+	// still hidden: Close returned as soon as renderClosed was closed, but the
+	// deferred Restore ran after that. Close must not return until Restore has
+	// finished, so the show-cursor escape sequence is written before the process
+	// can exit.
+	c := &restoreBlockingConsole{
+		mockConsole: newMockConsole(80, 24),
+		entered:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	m := newManager(c, nil)
+
+	closed := make(chan struct{})
+	go func() {
+		_ = m.Close()
+		close(closed)
+	}()
+
+	select {
+	case <-c.entered:
+	case <-time.After(time.Second):
+		t.Fatal("Restore was not called")
+	}
+
+	// Close must still be waiting while Restore is blocked.
+	select {
+	case <-closed:
+		t.Fatal("Close returned before Restore finished")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(c.release)
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not return after Restore finished")
+	}
+}
