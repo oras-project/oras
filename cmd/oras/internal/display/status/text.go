@@ -114,12 +114,9 @@ func NewTextAttachHandler(printer *output.Printer, fetcher content.Fetcher) Atta
 
 // TextPullHandler handles text status output for pull events.
 type TextPullHandler struct {
-	printer *output.Printer
-}
+	noopTargetTracker
 
-// TrackTarget implements PullHandler.
-func (ph *TextPullHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
-	return gt, discardStopTrack, nil
+	printer *output.Printer
 }
 
 // OnNodeDownloading implements PullHandler.
@@ -424,6 +421,8 @@ func (miuh *TextManifestIndexUpdateHandler) OnIndexPushed(indexRef string) error
 
 // TextBlobPushHandler handles text status output for blob push events.
 type TextBlobPushHandler struct {
+	noopTargetTracker
+
 	desc    ocispec.Descriptor
 	printer *output.Printer
 }
@@ -449,11 +448,6 @@ func (bph *TextBlobPushHandler) OnBlobUploading() error {
 // OnBlobUploaded implements BlobPushHandler.
 func (bph *TextBlobPushHandler) OnBlobUploaded() error {
 	return bph.printer.PrintStatus(bph.desc, PushPromptUploaded)
-}
-
-// TrackTarget returns the original target.
-func (bph *TextBlobPushHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
-	return gt, discardStopTrack, nil
 }
 
 // TextCheckHandler handles text status output for check events.

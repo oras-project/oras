@@ -130,6 +130,8 @@ func NewTTYAttachHandler(tty console.Terminal, fetcher content.Fetcher) AttachHa
 
 // TTYPullHandler handles TTY status output for pull events.
 type TTYPullHandler struct {
+	noopNodeHandler
+
 	tty     console.Terminal
 	tracked track.GraphTarget
 }
@@ -139,21 +141,6 @@ func NewTTYPullHandler(tty console.Terminal) PullHandler {
 	return &TTYPullHandler{
 		tty: tty,
 	}
-}
-
-// OnNodeDownloading implements PullHandler.
-func (ph *TTYPullHandler) OnNodeDownloading(_ ocispec.Descriptor) error {
-	return nil
-}
-
-// OnNodeDownloaded implements PullHandler.
-func (ph *TTYPullHandler) OnNodeDownloaded(_ ocispec.Descriptor) error {
-	return nil
-}
-
-// OnNodeProcessing implements PullHandler.
-func (ph *TTYPullHandler) OnNodeProcessing(_ ocispec.Descriptor) error {
-	return nil
 }
 
 // OnNodeRestored implements PullHandler.
@@ -343,6 +330,8 @@ func (rh *TTYRestoreHandler) PostCopy(ctx context.Context, desc ocispec.Descript
 
 // TTYBlobPushHandler handles tty status output for blob push events.
 type TTYBlobPushHandler struct {
+	noopBlobUploadHandler
+
 	desc    ocispec.Descriptor
 	tty     console.Terminal
 	tracked track.GraphTarget
@@ -375,16 +364,6 @@ func (bph *TTYBlobPushHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarge
 // OnBlobExists implements BlobPushHandler.
 func (bph *TTYBlobPushHandler) OnBlobExists() error {
 	return reportTracked(bph.tracked, bph.desc, progress.StateExists)
-}
-
-// OnBlobUploading implements BlobPushHandler.
-func (bph *TTYBlobPushHandler) OnBlobUploading() error {
-	return nil
-}
-
-// OnBlobUploaded implements BlobPushHandler.
-func (bph *TTYBlobPushHandler) OnBlobUploaded() error {
-	return nil
 }
 
 // TTYCheckHandler handles TTY status output for check events.
