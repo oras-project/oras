@@ -45,6 +45,7 @@ import (
 	oraserrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -257,6 +258,59 @@ func Test_pushCmd_invalidOCILayoutPathReference(t *testing.T) {
 			t.Fatalf("index.json modified on invalid tag:\nbefore: %s\nafter:  %s", before, after)
 		}
 	})
+}
+
+func Test_runPush_overlappingPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"data/README.md":  "hello",
+		"data/index.json": `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`,
+		"database.txt":    "world",
+		"nested.json":     `{"database.txt":{"org.opencontainers.image.title":"./data/sub/file.txt"}}`,
+		"nested-dir.json": `{"data":{"org.opencontainers.image.title":"database.txt/sub"}}`,
+		"renamed.json":    `{"data/README.md":{"org.opencontainers.image.title":"README.md"}}`,
+	} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tt := range []struct {
+		name        string
+		args        []string
+		wantOverlap bool
+	}{
+		{"directory first", []string{"data", "data/README.md"}, true},
+		{"file first", []string{"data/README.md", "data"}, true},
+		{"annotated file inside directory", []string{"--annotation-file", "nested.json", "data", "database.txt"}, true},
+		{"directory under file title", []string{"--annotation-file", "nested-dir.json", "database.txt", "data"}, true},
+		{"stdin inside directory", []string{"data", "-", "--stdin-name", "data/extra.txt"}, true},
+		{"shared prefix and nested directories", []string{"data", "database.txt", "data/sub"}, false},
+		{"file renamed outside directory", []string{"--annotation-file", "renamed.json", "data", "data/README.md"}, false},
+		{"index is not extracted", []string{"data", "data/index.json:" + ocispec.MediaTypeImageIndex}, false},
+		{"foreign layer is skipped", []string{"data", "data/README.md:" + docker.MediaTypeForeignLayer}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			layout := filepath.Join(t.TempDir(), "layout")
+			args := append([]string{"--oci-layout", layout + ":v1"}, tt.args...)
+			err := runPushCmdWithStdin(t, strings.NewReader("stdin"), args...)
+			if !tt.wantOverlap {
+				if err != nil {
+					t.Fatalf("push: %v", err)
+				}
+				return
+			}
+			if !stderrors.Is(err, file.ErrDuplicateName) {
+				t.Fatalf("push error = %v, want %v", err, file.ErrDuplicateName)
+			}
+			if _, err := os.Stat(layout); !stderrors.Is(err, os.ErrNotExist) {
+				t.Errorf("os.Stat(%q) error = %v, want the layout not to be created", layout, err)
+			}
+		})
+	}
 }
 
 func Test_doPushCommand_fileLoadingError(t *testing.T) {
@@ -1462,6 +1516,12 @@ func Test_runPushRecursive_configTitleCollision(t *testing.T) {
 			wantErr:     `layer "./config.json" has the same name as the "$config" title`,
 		},
 		{
+			name:        "file nested under config title",
+			file:        "sub/input.txt",
+			annotations: `{"$config":{"org.opencontainers.image.title":"sub"}}`,
+			wantErr:     "sub/input.txt: overlaps sub: duplicate name",
+		},
+		{
 			name:        "distinct titles",
 			file:        "sub/input.txt",
 			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
@@ -2383,6 +2443,12 @@ func Test_runPush_configTitle(t *testing.T) {
 			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
 			wantTitle:   "config.json",
 			wantConfig:  `{}`,
+		},
+		{
+			name:        "generated config title inside a directory",
+			annotations: `{"$config":{"org.opencontainers.image.title":"other/settings.json"}}`,
+			layers:      []string{"other"},
+			wantErr:     "other/settings.json: overlaps other: duplicate name",
 		},
 		{
 			name:        "generated config title same as a layer name",

@@ -451,9 +451,27 @@ func splitStdinFileRef(fileRefs []string) (regularRefs []string, stdinIdx int) {
 	return regularRefs, stdinIdx
 }
 
+func (opts *pushOptions) stdinDescriptor() ocispec.Descriptor {
+	mediaType := opts.stdinMediaType
+	if mediaType == "" {
+		mediaType = ocispec.MediaTypeImageLayer
+	}
+	annotations := maps.Clone(opts.Annotations["-"])
+	if annotations == nil {
+		annotations = make(map[string]string, 1)
+	}
+	annotations[ocispec.AnnotationTitle] = opts.stdinName
+	return ocispec.Descriptor{
+		MediaType:   mediaType,
+		Size:        -1,
+		Annotations: annotations,
+	}
+}
+
 func pushStdin(
 	ctx context.Context,
-	opts *pushOptions,
+	stdin io.Reader,
+	expected ocispec.Descriptor,
 	dst oras.GraphTarget,
 	statusHandler status.PushHandler,
 ) (ocispec.Descriptor, bool, error) {
@@ -465,29 +483,12 @@ func pushStdin(
 		}
 	}
 
-	stdinName := opts.stdinName
-	mediaType := opts.stdinMediaType
-	if mediaType == "" {
-		mediaType = ocispec.MediaTypeImageLayer
-	}
-	annotations := maps.Clone(opts.Annotations["-"])
-	if annotations == nil {
-		annotations = make(map[string]string, 1)
-	}
-	annotations[ocispec.AnnotationTitle] = stdinName
-
-	if err := statusHandler.OnFileLoading(stdinName); err != nil {
+	if err := statusHandler.OnFileLoading(expected.Annotations[ocispec.AnnotationTitle]); err != nil {
 		return ocispec.Descriptor{}, false, err
 	}
 
-	stdin := opts.stdin
 	if stdin == nil {
 		stdin = os.Stdin
-	}
-	expected := ocispec.Descriptor{
-		MediaType:   mediaType,
-		Size:        -1,
-		Annotations: annotations,
 	}
 	desc, err := unsafePusher.UnsafePush(ctx, expected, stdin)
 	if err != nil {
@@ -547,6 +548,13 @@ func doPushCommand(
 			return err
 		}
 	}
+	if hasStdin {
+		// Validate the stdin title before streaming anything to the destination.
+		descs = slices.Insert(descs, stdinIdx, opts.stdinDescriptor())
+	}
+	if err := validateTitlePaths(slices.Values(descs), packOpts.ConfigDescriptor, packOpts.ConfigAnnotations); err != nil {
+		return err
+	}
 
 	// prepare push
 	originalDst, err := newTarget()
@@ -571,12 +579,12 @@ func doPushCommand(
 	var stdinDesc ocispec.Descriptor
 	var stdinUploaded bool
 	if hasStdin {
-		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts, dst, statusHandler)
+		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts.stdin, descs[stdinIdx], dst, statusHandler)
 		if err != nil {
 			_ = stopTrack()
 			return err
 		}
-		descs = slices.Insert(descs, stdinIdx, stdinDesc)
+		descs[stdinIdx] = stdinDesc
 	}
 
 	packOpts.Layers = descs
@@ -752,6 +760,9 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		}
 
 		fileDescs[fileNode.Path] = desc
+	}
+	if err := validateTitlePaths(maps.Values(fileDescs), nil, opts.Annotations[option.AnnotationConfig]); err != nil {
+		return err
 	}
 
 	// Build the manifest hierarchy. ApplyReproducible pins the created
