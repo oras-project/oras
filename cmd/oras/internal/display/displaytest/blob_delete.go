@@ -15,7 +15,11 @@ limitations under the License.
 
 package displaytest
 
-import "oras.land/oras/cmd/oras/internal/display/metadata"
+import (
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"oras.land/oras/cmd/oras/internal/display/metadata"
+)
 
 // RecordingBlobDeleteHandler records blob-delete metadata handler calls.
 type RecordingBlobDeleteHandler struct {
@@ -29,7 +33,7 @@ func (h *RecordingBlobDeleteHandler) OnBlobMissing() error {
 	return h.MissingErr
 }
 
-func (h *RecordingBlobDeleteHandler) OnBlobDeleted() error {
+func (h *RecordingBlobDeleteHandler) OnBlobDeleted(ocispec.Descriptor) error {
 	h.Recorder.Record("OnBlobDeleted")
 	return nil
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
+	"oras.land/oras/cmd/oras/internal/display"
 	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -146,18 +147,7 @@ func fetchBlob(cmd *cobra.Command, opts *fetchBlobOptions) (fetchErr error) {
 		return err
 	}
 
-	// outputs blob's descriptor if `--descriptor` is used
-	if opts.OutputDescriptor {
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		if err := opts.Output(os.Stdout, descJSON); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return display.NewBlobFetchHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty).OnBlobFetched(desc)
 }
 
 func (opts *fetchBlobOptions) doFetch(ctx context.Context, src oras.ReadOnlyTarget) (ocispec.Descriptor, error) {

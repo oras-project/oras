@@ -21,6 +21,8 @@ import (
 	"os"
 	"testing"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 )
@@ -166,7 +168,7 @@ func TestManifestDeleteHandler_OnManifestDeleted(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
 			handler := NewManifestDeleteHandler(printer, tt.target)
 
-			err := handler.OnManifestDeleted()
+			err := handler.OnManifestDeleted(ocispec.Descriptor{})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("OnManifestDeleted() error = %v, wantErr %v", err, tt.wantErr)
 			}

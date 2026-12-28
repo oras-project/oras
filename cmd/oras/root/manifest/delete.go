@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -81,7 +80,7 @@ func deleteCmd() *cobra.Command {
 
 func deleteManifest(cmd *cobra.Command, opts *deleteOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	handler := display.NewManifestDeleteHandler(opts.Printer, &opts.Target)
+	handler := display.NewManifestDeleteHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, &opts.Target)
 	manifests, err := opts.NewManifestDeleter(opts.Common, logger)
 	if err != nil {
 		if opts.Type == option.TargetTypeOCILayout && errors.Is(err, fs.ErrNotExist) {
@@ -140,12 +139,5 @@ func doDeleteManifest(
 		return fmt.Errorf("failed to delete %s: %w", opts.RawReference, err)
 	}
 
-	if opts.OutputDescriptor {
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		return opts.Output(os.Stdout, descJSON)
-	}
-	return metadataHandler.OnManifestDeleted()
+	return metadataHandler.OnManifestDeleted(desc)
 }
