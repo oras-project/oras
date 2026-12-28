@@ -114,9 +114,7 @@ func copyCmd() *cobra.Command {
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the source and destination for copying"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.From.RawReference = args[0]
-			refs := strings.Split(args[1], ",")
-			opts.To.RawReference = refs[0]
-			opts.extraRefs = refs[1:]
+			opts.To.RawReference, opts.extraRefs = option.SplitTaggedReference(args[1])
 			err := option.Parse(cmd, &opts)
 			if err != nil {
 				return err
@@ -124,8 +122,7 @@ func copyCmd() *cobra.Command {
 			if err := opts.To.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
-			opts.extraRefs = opts.To.UniqueExtraTags(opts.extraRefs)
-			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
+			if opts.extraRefs, err = opts.To.ParseExtraTags(opts.extraRefs); err != nil {
 				return err
 			}
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "referrers-only", "include-referrers"); err != nil {

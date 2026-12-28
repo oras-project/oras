@@ -54,7 +54,6 @@ import (
 	"oras.land/oras/internal/docker"
 	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/manifestutil"
-	"oras.land/oras/internal/repository"
 )
 
 // outputFormat defines the format of the backup output.
@@ -949,7 +948,7 @@ func parseBackupSources(artifactRefs []string) ([]backupSource, error) {
 	var sources []backupSource
 	index := make(map[string]int) // repository -> index in sources
 	for _, artifactRef := range artifactRefs {
-		repo, tags, err := parseArtifactReferences(artifactRef)
+		repo, tags, err := option.ParseTaggedRepository(artifactRef)
 		if err != nil {
 			return nil, err
 		}
@@ -1404,53 +1403,4 @@ func resolveTagsWithValidator(ctx context.Context, target oras.ReadOnlyTarget, s
 		return nil, nil, fmt.Errorf("failed to find tags: %w", err)
 	}
 	return tags, descs, nil
-}
-
-// parseArtifactReferences parses the input string into a repository
-// and a slice of tags.
-func parseArtifactReferences(artifactRefs string) (string, []string, error) {
-	// validate input
-	if artifactRefs == "" {
-		return "", nil, errors.New("artifact reference cannot be empty")
-	}
-	// reject digest references early
-	if strings.ContainsRune(artifactRefs, '@') {
-		return "", nil, fmt.Errorf("digest references are not supported: %q", artifactRefs)
-	}
-	refParts := strings.Split(artifactRefs, ",")
-	// A trailing ':' denotes an empty tag. oras-go v3 rejects it as a missing
-	// tag, so strip it before parsing; an empty main tag combined with extra
-	// tags is still rejected below.
-	mainRef := strings.TrimSuffix(refParts[0], ":")
-	extraTags := refParts[1:]
-
-	// validate repository
-	parsedRepo, err := repository.ParseReference(mainRef)
-	if err != nil {
-		return "", nil, fmt.Errorf("invalid reference %q: %w", mainRef, err)
-	}
-	mainTag := parsedRepo.Tag
-	parsedRepo.Tag = "" // clear the tag
-	repository := parsedRepo.String()
-	if mainTag == "" && len(extraTags) == 0 {
-		// no tags
-		return repository, nil, nil
-	}
-
-	// validate each tag
-	var tags []string
-	for _, tag := range append([]string{mainTag}, extraTags...) {
-		if tag == "" {
-			return "", nil, fmt.Errorf("empty tag in reference %q", artifactRefs)
-		}
-		parsedRepo.Tag = tag
-		if err := parsedRepo.ValidateTag(); err != nil {
-			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, artifactRefs, err)
-		}
-		parsedRepo.Tag = ""
-		if !slices.Contains(tags, tag) {
-			tags = append(tags, tag)
-		}
-	}
-	return repository, tags, nil
 }
