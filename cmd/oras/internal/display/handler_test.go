@@ -295,12 +295,12 @@ func TestNewRepoTagsHandler(t *testing.T) {
 		{
 			name:     "json",
 			format:   option.Format{Type: option.FormatTypeJSON.Name},
-			wantType: reflect.TypeOf(json.NewRepoTagsHandler(out)),
+			wantType: reflect.TypeOf(json.NewRepoTagsHandler(out, "", "")),
 		},
 		{
 			name:     "template",
 			format:   option.Format{Type: option.FormatTypeGoTemplate.Name},
-			wantType: reflect.TypeOf(template.NewRepoTagsHandler(out, "")),
+			wantType: reflect.TypeOf(template.NewRepoTagsHandler(out, "", "", "")),
 		},
 		{
 			name:    "unsupported format",
@@ -312,7 +312,7 @@ func TestNewRepoTagsHandler(t *testing.T) {
 	// Test with stdout
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler, err := NewRepoTagsHandler(out, tt.format)
+			handler, err := NewRepoTagsHandler(out, tt.format, "", "")
 
 			if tt.wantErr {
 				if err == nil {

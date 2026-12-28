@@ -23,7 +23,7 @@ import (
 // The list is initialised to an empty slice, so an empty listing marshals as []
 // rather than null.
 func TestNewTags(t *testing.T) {
-	content, err := json.Marshal(NewTags())
+	content, err := json.Marshal(NewTags("localhost:5000", "team/alpha"))
 	if err != nil {
 		t.Fatalf("json.Marshal(NewTags()) error = %v", err)
 	}
@@ -35,10 +35,16 @@ func TestNewTags(t *testing.T) {
 	if string(got["tags"]) != "[]" {
 		t.Errorf("NewTags() tags = %s, want []", got["tags"])
 	}
+	if string(got["registry"]) != `"localhost:5000"` {
+		t.Errorf("NewTags() registry = %s, want localhost:5000", got["registry"])
+	}
+	if string(got["repository"]) != `"team/alpha"` {
+		t.Errorf("NewTags() repository = %s, want team/alpha", got["repository"])
+	}
 }
 
 func TestTags_AddTag(t *testing.T) {
-	tags := NewTags()
+	tags := NewTags("localhost:5000", "team/alpha")
 	for _, tag := range []string{"v1.0.0", "latest"} {
 		tags.AddTag(tag)
 	}

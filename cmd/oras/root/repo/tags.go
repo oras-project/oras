@@ -119,11 +119,19 @@ func showTags(cmd *cobra.Command, opts *showTagsOptions) error {
 	// if a repository path is given, filter the tags under the repository.
 	// For OCI layouts, the repository is encoded in the reference and must be
 	// resolved for repository, tag and digest forms alike.
-	var targetPrefix, targetDigest, targetReference string
+	var registry, repository, targetPrefix, targetDigest, targetReference string
+	if opts.Target.Type == option.TargetTypeRemote {
+		ref, err := properties.NewReference(opts.Path)
+		if err != nil {
+			return err
+		}
+		registry, repository = ref.Registry, ref.Repository
+	}
 	if opts.Target.Type == option.TargetTypeOCILayout {
 		ref, err := properties.NewReference(opts.Reference)
 		if err == nil && ref.Repository != "" {
-			targetPrefix = fmt.Sprintf("%s/%s:", ref.Registry, ref.Repository)
+			registry, repository = ref.Registry, ref.Repository
+			targetPrefix = fmt.Sprintf("%s/%s:", registry, repository)
 			switch {
 			case ref.Digest != "":
 				targetDigest = ref.Digest
@@ -157,7 +165,7 @@ func showTags(cmd *cobra.Command, opts *showTagsOptions) error {
 		logger.Warnf("[Experimental] querying tags associated to %s, it may take a while...\n", targetDigest)
 	}
 
-	handler, err := display.NewRepoTagsHandler(opts.Printer, opts.Format)
+	handler, err := display.NewRepoTagsHandler(opts.Printer, opts.Format, registry, repository)
 	if err != nil {
 		return err
 	}

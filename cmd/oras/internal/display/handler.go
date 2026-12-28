@@ -283,15 +283,15 @@ func NewBlobDeleteHandler(printer *output.Printer, outputDescriptor, pretty bool
 }
 
 // NewRepoTagsHandler returns a repo tags handler.
-func NewRepoTagsHandler(out io.Writer, format option.Format) (metadata.RepoTagsHandler, error) {
+func NewRepoTagsHandler(out io.Writer, format option.Format, registry, repository string) (metadata.RepoTagsHandler, error) {
 	var handler metadata.RepoTagsHandler
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		handler = text.NewRepoTagsHandler(out)
 	case option.FormatTypeJSON.Name:
-		handler = json.NewRepoTagsHandler(out)
+		handler = json.NewRepoTagsHandler(out, registry, repository)
 	case option.FormatTypeGoTemplate.Name:
-		handler = template.NewRepoTagsHandler(out, format.Template)
+		handler = template.NewRepoTagsHandler(out, format.Template, registry, repository)
 	default:
 		return nil, errors.UnsupportedFormatTypeError(format.Type)
 	}

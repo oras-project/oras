@@ -30,10 +30,10 @@ type repoTagsHandler struct {
 }
 
 // NewRepoTagsHandler creates a new handler for repo tags events.
-func NewRepoTagsHandler(out io.Writer) metadata.RepoTagsHandler {
+func NewRepoTagsHandler(out io.Writer, registry, repository string) metadata.RepoTagsHandler {
 	return &repoTagsHandler{
 		out:   out,
-		model: model.NewTags(),
+		model: model.NewTags(registry, repository),
 	}
 }
 
