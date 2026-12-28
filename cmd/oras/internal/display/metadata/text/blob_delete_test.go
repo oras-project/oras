@@ -21,6 +21,8 @@ import (
 	"os"
 	"testing"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 )
@@ -174,7 +176,7 @@ func TestBlobDeleteHandler_OnBlobDeleted(t *testing.T) {
 			printer := output.NewPrinter(tt.out, os.Stderr)
 			handler := NewBlobDeleteHandler(printer, tt.target)
 
-			err := handler.OnBlobDeleted()
+			err := handler.OnBlobDeleted(ocispec.Descriptor{})
 			if (err != nil) != tt.wantErr {
 				t.Errorf("OnBlobDeleted() error = %v, wantErr %v", err, tt.wantErr)
 			}

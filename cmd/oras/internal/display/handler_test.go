@@ -526,10 +526,18 @@ func TestNewTagHandler(t *testing.T) {
 	}
 }
 
+func TestNewManifestDeleteHandler_outputDescriptor(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	handler := NewManifestDeleteHandler(printer, true, false, &option.Target{})
+	if got, want := reflect.TypeOf(handler), reflect.TypeOf(descriptor.NewManifestDeleteHandler(printer, false)); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
+	}
+}
+
 func TestNewManifestDeleteHandler(t *testing.T) {
 	printer := output.NewPrinter(os.Stdout, os.Stderr)
 	target := &option.Target{Reference: "example:v1"}
-	handler := NewManifestDeleteHandler(printer, target)
+	handler := NewManifestDeleteHandler(printer, false, false, target)
 	if got, want := reflect.TypeOf(handler), reflect.TypeOf(text.NewManifestDeleteHandler(printer, target)); got != want {
 		t.Errorf("handler type = %v, want %v", got, want)
 	}
@@ -543,12 +551,30 @@ func TestNewResolveHandler(t *testing.T) {
 	}
 }
 
+func TestNewBlobDeleteHandler_outputDescriptor(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	handler := NewBlobDeleteHandler(printer, true, false, &option.Target{})
+	if got, want := reflect.TypeOf(handler), reflect.TypeOf(descriptor.NewBlobDeleteHandler(printer, false)); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
+	}
+}
+
 func TestNewBlobDeleteHandler(t *testing.T) {
 	printer := output.NewPrinter(os.Stdout, os.Stderr)
 	target := &option.Target{Reference: "example:v1"}
-	handler := NewBlobDeleteHandler(printer, target)
+	handler := NewBlobDeleteHandler(printer, false, false, target)
 	if got, want := reflect.TypeOf(handler), reflect.TypeOf(text.NewBlobDeleteHandler(printer, target)); got != want {
 		t.Errorf("handler type = %v, want %v", got, want)
+	}
+}
+
+func TestNewBlobFetchHandler(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	if got, want := reflect.TypeOf(NewBlobFetchHandler(printer, true, false)), reflect.TypeOf(descriptor.NewBlobFetchHandler(printer, false)); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
+	}
+	if got, want := reflect.TypeOf(NewBlobFetchHandler(printer, false, false)), reflect.TypeOf(metadata.NewDiscardHandler()); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
 	}
 }
 
@@ -558,7 +584,7 @@ func TestNewBlobPushHandler_outputDescriptor(t *testing.T) {
 	if got, want := reflect.TypeOf(statusHandler), reflect.TypeOf(status.NewDiscardHandler()); got != want {
 		t.Errorf("status handler type = %v, want %v", got, want)
 	}
-	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(metadata.NewDiscardHandler()); got != want {
+	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(descriptor.NewBlobPushHandler(printer, false, ocispec.Descriptor{})); got != want {
 		t.Errorf("metadata handler type = %v, want %v", got, want)
 	}
 }
@@ -594,7 +620,7 @@ func TestNewManifestPushHandler_outputDescriptor(t *testing.T) {
 	if got, want := reflect.TypeOf(statusHandler), reflect.TypeOf(status.NewDiscardHandler()); got != want {
 		t.Errorf("status handler type = %v, want %v", got, want)
 	}
-	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(metadata.NewDiscardHandler()); got != want {
+	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(descriptor.NewManifestPushHandler(printer, false)); got != want {
 		t.Errorf("metadata handler type = %v, want %v", got, want)
 	}
 }
