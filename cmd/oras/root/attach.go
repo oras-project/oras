@@ -49,11 +49,10 @@ type attachOptions struct {
 	option.Platform
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
 	artifactType      string
 	manifestConfigRef string
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func attachCmd() *cobra.Command {
@@ -129,17 +128,15 @@ func attachCmd() *cobra.Command {
 			return err
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runAttach(cmd, &opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "`path` of image config file")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	opts.FlagDescription = "attach to an arch-specific subject"
 	_ = cmd.MarkFlagRequired("artifact-type")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.Concurrency.Concurrency = 5
 	opts.EnableDistributionSpecFlag()
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)

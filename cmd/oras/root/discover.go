@@ -43,11 +43,10 @@ type discoverOptions struct {
 	option.Target
 	option.Format
 	option.Terminal
+	option.DeprecatedVerbose
 
 	artifactType string
 	depth        int
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func discoverCmd() *cobra.Command {
@@ -119,10 +118,9 @@ func discoverCmd() *cobra.Command {
 
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().StringVarP(&opts.FormatFlag, "output", "o", "tree", "[Deprecated] format in which to display referrers (table, json, or tree).")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "display full metadata of referrers")
+	opts.VerboseDescription = "display full metadata of referrers"
 	cmd.Flags().IntVarP(&opts.depth, "depth", "", 0, "level of referrers to display, if unused shows referrers of all levels")
 	option.MarkExperimental(cmd.Flags(), "depth")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.SetTypes(
 		option.FormatTypeTree,
 		option.FormatTypeTable,
@@ -158,7 +156,7 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 		desc = subject
 	}
 
-	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.verbose, opts.TTY != nil)
+	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.Verbose, opts.TTY != nil)
 	if err != nil {
 		return err
 	}

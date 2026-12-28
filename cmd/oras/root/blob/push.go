@@ -47,12 +47,11 @@ type pushBlobOptions struct {
 	option.Pretty
 	option.Target
 	option.Terminal
+	option.DeprecatedVerbose
 
 	fileRef   string
 	mediaType string
 	size      int64
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pushCmd() *cobra.Command {
@@ -114,15 +113,13 @@ func pushCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose && !opts.OutputDescriptor
+			opts.Printer.Verbose = opts.Verbose && !opts.OutputDescriptor
 			return pushBlob(cmd, &opts)
 		},
 	}
 
 	cmd.Flags().Int64VarP(&opts.size, "size", "", -1, "provide the blob size; optional for stdin, where it is computed while uploading")
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", ocispec.MediaTypeImageLayer, "specify the returned media type in the descriptor if --descriptor is used")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
 }
