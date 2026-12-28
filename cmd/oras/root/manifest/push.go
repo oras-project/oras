@@ -37,6 +37,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/manifest"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/file"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
@@ -130,15 +131,6 @@ func pushCmd() *cobra.Command {
 
 func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	var target oras.Target
-	var err error
-	target, err = opts.NewTarget(opts.Common, logger)
-	if err != nil {
-		return err
-	}
-	if repo, ok := target.(*remote.Repository); ok {
-		target = repo.Manifests()
-	}
 
 	// prepare manifest content
 	contentBytes, err := file.PrepareManifestContent(opts.fileRef)
@@ -174,6 +166,22 @@ func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 
 	// prepare manifest descriptor
 	desc := content.NewDescriptorFromBytes(mediaType, contentBytes)
+	if contentutil.IsDigest(opts.Reference) && opts.Reference != desc.Digest.String() {
+		return &oerrors.Error{
+			Err:            fmt.Errorf("the target digest %s does not match the digest %s of the manifest", opts.Reference, desc.Digest),
+			Recommendation: "Remove the digest from the target to push the manifest without tagging it, or specify a tag instead",
+		}
+	}
+
+	var target oras.Target
+	target, err = opts.NewTarget(opts.Common, logger)
+	if err != nil {
+		return err
+	}
+	if repo, ok := target.(*remote.Repository); ok {
+		target = repo.Manifests()
+	}
+
 	statusHandler, metadataHandler := display.NewManifestPushHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, desc, &opts.Target)
 	return doPushManifest(ctx, opts, target, mediaType, contentBytes, desc, statusHandler, metadataHandler)
 }
