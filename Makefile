@@ -58,6 +58,14 @@ default: lint test build-$(OS)-$(ARCH)
 test: tidy vendor check-encoding  ## tidy and run tests
 	$(GO_EXE) test -race -v -coverprofile=coverage.txt -covermode=atomic -coverpkg=$(PKG) $(PKG)
 
+.PHONY: teste2e
+teste2e:  ## run e2e tests against registries in Docker, e.g. make teste2e GINKGO_FLAGS='--focus "TLS registry"'
+	./test/e2e/scripts/run-local.sh $(GINKGO_FLAGS)
+
+.PHONY: teste2e-clean
+teste2e-clean:  ## remove the containers and files of make teste2e
+	./test/e2e/scripts/run-local.sh clean
+
 .PHONY: covhtml
 covhtml:  test ## generate and open the coverage report
 	$(GO_EXE) tool cover -html=coverage.txt -o coverage.html

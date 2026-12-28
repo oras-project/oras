@@ -1,6 +1,29 @@
 # ORAS E2E Testing Infrastructure
 
-This directory contains the infrastructure for running end-to-end (e2e) tests against OCI-compliant registries running in Kubernetes.
+This directory contains the infrastructure for running end-to-end (e2e) tests against OCI-compliant registries running in Docker or Kubernetes. CI uses Kubernetes. For local development, Docker is faster.
+
+## Running Locally with Docker
+
+This needs Docker, Go, `curl` and `openssl`, but no Kubernetes cluster. From the repository root:
+
+```bash
+# Run every suite
+make teste2e
+
+# Run some specs
+make teste2e GINKGO_FLAGS='--focus "TLS registry connection"'
+```
+
+`scripts/run-local.sh` builds `oras`, starts the five registries on free ports of
+`127.0.0.1`, and runs the suites in parallel. It uses its own Docker config, so
+your registry logins are not changed. The registries and their data are in
+containers labeled `oras-e2e-local` and in `test/e2e/.local`. They are
+removed after a successful run and kept after a failed one, so that you can read
+their logs, for example with `docker logs oras-e2e-local-zot`. The next run or
+`make teste2e-clean` removes them.
+
+Only one run at a time is supported. Unlike CI, it does not use the race detector
+or collect coverage.
 
 ## Overview
 
@@ -138,6 +161,7 @@ test/e2e/
 │   ├── status.sh          # Check status of registries
 │   ├── build-image.sh     # Build test container image
 │   ├── generate-cache-db.sh # Seed the registry content cache
+│   ├── run-local.sh       # Run e2e tests against registries in Docker
 │   ├── run-tests.sh       # Run e2e tests as Kubernetes job
 │   ├── collect-coverage.sh # Extract KinD coverage and generate coverage.txt
 │   └── run-interactive.sh # Start a pod for running tests interactively
@@ -145,8 +169,7 @@ test/e2e/
     ├── distribution/          # Images and indexes used by the specs
     ├── files/                 # Payloads pushed by the specs
     ├── zot/                   # Pre-seeded OCI layout and cache.db served by zot
-    ├── empty.registry.config  # Config with no credentials
-    └── legacy.registry.config # Config using the legacy auth layout
+    └── empty.registry.config  # Config with no credentials
 ```
 
 ## Registry Configurations
@@ -334,6 +357,11 @@ variables (see `k8s/e2e-test-job.yaml`):
 - `ORAS_E2E_PLAIN_HTTP` - Set to "true" for plain HTTP communication
 - `ORAS_E2E_TIMEOUT` - Test timeout (default: 10m)
 
+`scripts/run-local.sh` also sets:
+
+- `ORAS_E2E_ZOT_DATA` - Storage directory of zot (default: `/zot-data`)
+- `ORAS_E2E_CERT_DIR` - Directory of the test certificates (default: `/etc/oras-e2e/certs`)
+
 The host variables, `ORAS_PATH`, and `ORAS_E2E_PLAIN_HTTP` are the keys read by
 `internal/utils`; `ORAS_E2E_TIMEOUT` is consumed only by the Job's shell, which
 passes it to `ginkgo --timeout`. When a host variable is unset, the suites fall
@@ -403,6 +431,9 @@ references. Registry endpoints are reached through the package-level `Host`,
 each spec.
 
 ### Running a Single Suite or Spec
+
+Locally, use `make teste2e GINKGO_FLAGS='--focus "..."'`. The rest of this
+section is about Kubernetes.
 
 `CopyZOTRepo` copies straight into zot's **storage filesystem**, so the suites
 need the `/zot-data` volume mounted — network access to a port-forwarded
