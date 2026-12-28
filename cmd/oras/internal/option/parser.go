@@ -27,8 +27,21 @@ type FlagParser interface {
 	Parse(cmd *cobra.Command) error
 }
 
-// Parse parses applicable fields of the passed-in option pointer and returns
-// error during parsing.
+// Parse calls Parse on the applicable fields of the passed-in option pointer,
+// in the order they are declared in the struct, and stops at the first error.
+// Set the inputs that a parser reads, such as Target.RawReference, before
+// calling it.
+//
+// The order decides which error is reported when several inputs are invalid,
+// and which side effects have happened by then: cp reports an invalid
+// --platform before an invalid reference because it declares Platforms before
+// BinaryTarget, and Remote may read a secret from stdin.
+//
+// Options must not rely on another field having been parsed first. If one needs
+// the result of another, it should contain it and call its Parse, as
+// AnnotationUpdate does with Annotation. A step that combines separate options,
+// such as Terminal.DisableTTY with Common.Debug, belongs in the command's
+// PreRunE.
 func Parse(cmd *cobra.Command, optsPtr any) error {
 	for parser := range fields[FlagParser](optsPtr) {
 		if err := parser.Parse(cmd); err != nil {
@@ -39,7 +52,9 @@ func Parse(cmd *cobra.Command, optsPtr any) error {
 }
 
 // fields returns an iterator that yields all fields of the given struct that
-// implement the given interface.
+// implement the given interface, in declaration order. Unexported and nested
+// fields are not visited, so an option that contains several options has to
+// call them itself, as BinaryTarget does.
 func fields[T any](ptr any) iter.Seq[T] {
 	return func(yield func(T) bool) {
 		v := reflect.ValueOf(ptr).Elem()

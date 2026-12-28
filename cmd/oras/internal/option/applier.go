@@ -25,7 +25,7 @@ type FlagApplier interface {
 }
 
 // ApplyFlags applies applicable fields of the passed-in option pointer to the
-// target flag set.
+// target flag set, in the order the fields are declared in the struct.
 // NOTE: The option argument need to be a pointer to the options, so its value
 // becomes addressable.
 func ApplyFlags(optsPtr any, target *pflag.FlagSet) {
