@@ -18,7 +18,6 @@ package tree
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -50,14 +49,7 @@ func TestDiscoverHandler_OnDiscovered(t *testing.T) {
 	t.Run("WithTTY", func(t *testing.T) {
 		var buf bytes.Buffer
 
-		// create a temp file to mock TTY
-		tmp, err := os.CreateTemp(t.TempDir(), "test-tty")
-		if err != nil {
-			t.Fatalf("Failed to create temporary file: %v", err)
-		}
-		defer func() { _ = tmp.Close() }()
-
-		h := NewDiscoverHandler(&buf, path, subjectDesc, true, tmp)
+		h := NewDiscoverHandler(&buf, path, subjectDesc, true, true)
 		if err := h.OnDiscovered(referrerDesc, subjectDesc); err != nil {
 			t.Fatalf("OnDiscovered() error = %v", err)
 		}
@@ -92,7 +84,7 @@ func TestDiscoverHandler_OnDiscovered(t *testing.T) {
 	t.Run("WithoutTTY", func(t *testing.T) {
 		var buf bytes.Buffer
 
-		h := NewDiscoverHandler(&buf, path, subjectDesc, true, nil)
+		h := NewDiscoverHandler(&buf, path, subjectDesc, true, false)
 		if err := h.OnDiscovered(referrerDesc, subjectDesc); err != nil {
 			t.Fatalf("OnDiscovered() error = %v", err)
 		}
@@ -160,7 +152,7 @@ func TestDiscoverHandler_OnDiscovered_sortedAnnotations(t *testing.T) {
 	// order of the annotations does not change between runs.
 	for i := 0; i < 20; i++ {
 		var buf bytes.Buffer
-		h := NewDiscoverHandler(&buf, path, subjectDesc, true, nil)
+		h := NewDiscoverHandler(&buf, path, subjectDesc, true, false)
 		if err := h.OnDiscovered(referrerDesc, subjectDesc); err != nil {
 			t.Fatalf("OnDiscovered() error = %v", err)
 		}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -35,7 +36,7 @@ func TestTTYPushHandler_TrackTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Close() }()
-	ph := NewTTYPushHandler(child, mockFetcher.Fetcher)
+	ph := NewTTYPushHandler(console.NewFileTerminal(child), mockFetcher.Fetcher)
 	store := memory.New()
 	// test
 	_, fn, err := ph.TrackTarget(store)
@@ -60,7 +61,7 @@ func Test_TTYPullHandler_TrackTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = device.Close() }()
-		ph := NewTTYPullHandler(device)
+		ph := NewTTYPullHandler(console.NewFileTerminal(device))
 		got, fn, err := ph.TrackTarget(src)
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +91,7 @@ func TestTTYCopyHandler_OnMounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Close() }()
-	ch := NewTTYCopyHandler(child, nil)
+	ch := NewTTYCopyHandler(console.NewFileTerminal(child), nil)
 	_, stop, err := ch.TrackTarget(&testGraphTarget{memory.New()})
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +116,7 @@ func TestTTYCopyHandler_OnCopySkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Close() }()
-	ch := NewTTYCopyHandler(child, nil)
+	ch := NewTTYCopyHandler(console.NewFileTerminal(child), nil)
 	_, stop, err := ch.TrackTarget(&testGraphTarget{memory.New()})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +141,7 @@ func TestTTYCopyHandler_PostCopy(t *testing.T) {
 	}
 	defer func() { _ = child.Close() }()
 	store := &testGraphTarget{memory.New()}
-	ch := NewTTYCopyHandler(child, store)
+	ch := NewTTYCopyHandler(console.NewFileTerminal(child), store)
 	_, stop, err := ch.TrackTarget(store)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +165,7 @@ func TestTTYCopyHandler_PreCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Close() }()
-	ch := NewTTYCopyHandler(child, nil)
+	ch := NewTTYCopyHandler(console.NewFileTerminal(child), nil)
 	_, stop, err := ch.TrackTarget(&testGraphTarget{memory.New()})
 	if err != nil {
 		t.Fatal(err)
@@ -194,10 +195,10 @@ func TestTTYHandlers_TrackTarget(t *testing.T) {
 			TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
 		}
 	}{
-		{"TTYCopyHandler", NewTTYCopyHandler(child, nil)},
-		{"TTYBackupHandler", NewTTYBackupHandler(child, nil)},
-		{"TTYRestoreHandler", NewTTYRestoreHandler(child, nil)},
-		{"TTYBlobPushHandler", NewTTYBlobPushHandler(child, mockFetcher.OciImage)},
+		{"TTYCopyHandler", NewTTYCopyHandler(console.NewFileTerminal(child), nil)},
+		{"TTYBackupHandler", NewTTYBackupHandler(console.NewFileTerminal(child), nil)},
+		{"TTYRestoreHandler", NewTTYRestoreHandler(console.NewFileTerminal(child), nil)},
+		{"TTYBlobPushHandler", NewTTYBlobPushHandler(console.NewFileTerminal(child), mockFetcher.OciImage)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

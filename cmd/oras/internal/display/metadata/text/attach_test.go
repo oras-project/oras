@@ -123,7 +123,9 @@ func TestAttachHandler_OnAttached(t *testing.T) {
 				printer: printer,
 			}
 
-			handler.OnAttached(tt.target, tt.root, tt.subject)
+			if err := handler.OnAttached(tt.target, tt.root, tt.subject); err != nil {
+				t.Fatal(err)
+			}
 
 			if handler.root.Digest != tt.root.Digest {
 				t.Errorf("OnAttached() root digest = %v, want %v", handler.root.Digest, tt.root.Digest)

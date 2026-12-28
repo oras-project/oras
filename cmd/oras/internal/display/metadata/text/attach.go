@@ -40,7 +40,7 @@ func NewAttachHandler(printer *output.Printer) metadata.AttachHandler {
 }
 
 // OnAttached implements AttachHandler.
-func (ah *AttachHandler) OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor) {
+func (ah *AttachHandler) OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor) error {
 	ah.root = root
 	if strings.HasSuffix(target.RawReference, subject.Digest.String()) {
 		ah.subjectDisplayReference = target.GetDisplayReference()
@@ -50,6 +50,7 @@ func (ah *AttachHandler) OnAttached(target *option.Target, root ocispec.Descript
 		newTarget.RawReference = fmt.Sprintf("%s@%s", target.Path, subject.Digest)
 		ah.subjectDisplayReference = newTarget.GetDisplayReference()
 	}
+	return nil
 }
 
 // Render is called when the attach command is complete.

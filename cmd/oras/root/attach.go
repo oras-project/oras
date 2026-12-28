@@ -296,7 +296,9 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-	metadataHandler.OnAttached(&opts.Target, root, subject)
+	if err := metadataHandler.OnAttached(&opts.Target, root, subject); err != nil {
+		return ocispec.Descriptor{}, err
+	}
 	err = metadataHandler.Render()
 	if err != nil {
 		return ocispec.Descriptor{}, err

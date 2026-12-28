@@ -139,45 +139,57 @@ func Test_attachCmd_configAnnotationsWiredToPackOpts(t *testing.T) {
 }
 
 func Test_doAttach_handlerCalls(t *testing.T) {
-	ctx := context.Background()
-	dst, err := oci.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name      string
+		err       error
+		lastCalls []string
+	}{
+		{name: "success", lastCalls: []string{"StopTrackTarget", "OnAttached", "Render"}},
+		{name: "metadata callback error", err: errors.New("attach metadata failed"), lastCalls: []string{"StopTrackTarget", "OnAttached"}},
 	}
-	subject, err := oras.PackManifest(ctx, dst, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := file.New("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = store.Close() }()
-	fileRef := filepath.Join(t.TempDir(), "layer.txt")
-	if err := os.WriteFile(fileRef, []byte("layer"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	opts := &attachOptions{
-		Packer:       option.Packer{FileRefs: []string{fileRef}},
-		artifactType: "application/example.artifact",
-	}
-	recorder := &displaytest.CallRecorder{}
-	statusHandler := &displaytest.RecordingAttachStatusHandler{Recorder: recorder}
-	metadataHandler := &displaytest.RecordingAttachMetadataHandler{Recorder: recorder}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			dst, err := oci.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject, err := oras.PackManifest(ctx, dst, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := file.New("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			fileRef := filepath.Join(t.TempDir(), "layer.txt")
+			if err := os.WriteFile(fileRef, []byte("layer"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			opts := &attachOptions{
+				Packer:       option.Packer{FileRefs: []string{fileRef}},
+				artifactType: "application/example.artifact",
+			}
+			recorder := &displaytest.CallRecorder{}
+			statusHandler := &displaytest.RecordingAttachStatusHandler{Recorder: recorder}
+			metadataHandler := &displaytest.RecordingAttachMetadataHandler{Recorder: recorder, OnAttachedErr: tt.err}
 
-	if _, err := doAttach(ctx, opts, store, memory.New(), dst, subject, statusHandler, metadataHandler); err != nil {
-		t.Fatal(err)
-	}
+			if _, err := doAttach(ctx, opts, store, memory.New(), dst, subject, statusHandler, metadataHandler); !errors.Is(err, tt.err) {
+				t.Fatalf("doAttach() error = %v, want %v", err, tt.err)
+			}
 
-	calls := recorder.Snapshot()
-	if len(calls) < 5 {
-		t.Fatalf("handler calls = %v, want at least 5", calls)
-	}
-	if got, want := calls[:2], []string{"OnFileLoading", "TrackTarget"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("first handler calls = %v, want %v", got, want)
-	}
-	if got, want := calls[len(calls)-3:], []string{"StopTrackTarget", "OnAttached", "Render"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("last handler calls = %v, want %v", got, want)
+			calls := recorder.Snapshot()
+			if len(calls) < 5 {
+				t.Fatalf("handler calls = %v, want at least 5", calls)
+			}
+			if got, want := calls[:2], []string{"OnFileLoading", "TrackTarget"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("first handler calls = %v, want %v", got, want)
+			}
+			if !slices.Equal(calls[len(calls)-len(tt.lastCalls):], tt.lastCalls) {
+				t.Errorf("handler calls = %v, want ending %v", calls, tt.lastCalls)
+			}
+		})
 	}
 }
 

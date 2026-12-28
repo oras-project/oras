@@ -63,12 +63,14 @@ func (h *RecordingAttachStatusHandler) PostCopy(context.Context, ocispec.Descrip
 // RecordingAttachMetadataHandler records attach metadata handler calls.
 type RecordingAttachMetadataHandler struct {
 	metadata.Discard
-	Recorder  *CallRecorder
-	RenderErr error
+	Recorder      *CallRecorder
+	OnAttachedErr error
+	RenderErr     error
 }
 
-func (h *RecordingAttachMetadataHandler) OnAttached(*option.Target, ocispec.Descriptor, ocispec.Descriptor) {
+func (h *RecordingAttachMetadataHandler) OnAttached(*option.Target, ocispec.Descriptor, ocispec.Descriptor) error {
 	h.Recorder.Record("OnAttached")
+	return h.OnAttachedErr
 }
 
 func (h *RecordingAttachMetadataHandler) Render() error {

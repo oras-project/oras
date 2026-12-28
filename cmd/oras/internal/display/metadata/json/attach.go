@@ -40,9 +40,10 @@ func NewAttachHandler(out io.Writer) metadata.AttachHandler {
 }
 
 // OnAttached implements AttachHandler.
-func (ah *AttachHandler) OnAttached(target *option.Target, root ocispec.Descriptor, _ ocispec.Descriptor) {
+func (ah *AttachHandler) OnAttached(target *option.Target, root ocispec.Descriptor, _ ocispec.Descriptor) error {
 	ah.path = target.Path
 	ah.root = root
+	return nil
 }
 
 // Render is called when the attach command is completed.

@@ -35,6 +35,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/testutils"
@@ -385,7 +386,7 @@ func Test_doResumableFetch_tty(t *testing.T) {
 	}
 	defer func() { _ = device.Close() }()
 	f := newResumeFixture(t)
-	f.opts.TTY = device
+	f.opts.TTY = console.NewFileTerminal(device)
 	f.server.ignoreRange = true
 	f.writePartial(t, f.server.blob[:40])
 	if err := f.fetch(t); err != nil {

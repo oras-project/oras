@@ -40,7 +40,7 @@ type PushHandler interface {
 type AttachHandler interface {
 	Renderer
 
-	OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor)
+	OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor) error
 }
 
 // DiscoverHandler handles metadata output for discover events.

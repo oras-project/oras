@@ -37,6 +37,7 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/testutils"
@@ -58,7 +59,7 @@ func Test_pushBlobOptions_doPush(t *testing.T) {
 		Size:      int64(len(content)),
 	}
 	var opts pushBlobOptions
-	opts.TTY = device
+	opts.TTY = console.NewFileTerminal(device)
 	// test
 	err = doPush(context.Background(), status.NewTTYBlobPushHandler(opts.TTY, desc), src, desc, r)
 	if err != nil {

@@ -155,7 +155,7 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 		desc = subject
 	}
 
-	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.verbose, opts.TTY)
+	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.verbose, opts.TTY != nil)
 	if err != nil {
 		return err
 	}

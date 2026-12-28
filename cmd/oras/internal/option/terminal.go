@@ -21,13 +21,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
+
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 )
 
 const NoTTYFlag = "no-tty"
 
 // Terminal option struct.
 type Terminal struct {
-	TTY *os.File
+	TTY console.Terminal
 
 	noTTY       bool
 	ttyEnforced bool
@@ -45,7 +47,7 @@ func (opts *Terminal) Parse(cmd *cobra.Command) error {
 	if !opts.noTTY {
 		f := os.Stderr
 		if term.IsTerminal(int(f.Fd())) {
-			opts.TTY = f
+			opts.TTY = console.NewFileTerminal(f)
 		}
 	}
 	return nil
