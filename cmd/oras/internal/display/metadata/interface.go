@@ -40,7 +40,7 @@ type PushHandler interface {
 type AttachHandler interface {
 	Renderer
 
-	OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor)
+	OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor) error
 }
 
 // DiscoverHandler handles metadata output for discover events.
@@ -106,18 +106,33 @@ type CopyHandler interface {
 	TaggedHandler
 	Renderer
 
+	OnCopySummarized(target *option.BinaryTarget, summary model.CopySummary) error
 	OnCopied(target *option.BinaryTarget, desc ocispec.Descriptor) error
+}
+
+// BackupRepositoryResult is the outcome of backing up one repository.
+type BackupRepositoryResult struct {
+	Repository string
+	TagCount   int
+	Failed     bool
+	Skipped    bool
+	Reason     string
 }
 
 // BackupHandler handles metadata output for backup events.
 type BackupHandler interface {
 	Renderer
 
+	OnBackupStarted(repoCount int) error
+	OnRepositoryStarted(index, total int, repository string) error
 	OnTagsFound(tags []string) error
-	OnArtifactPulled(tag string, referrerCount int) error
+	OnArtifactPulled(tag string, referrerCount, artifactCount int, size int64) error
+	OnRepositoryCompleted(repository string, tagCount, artifactCount int, size int64) error
 	OnTarExporting(path string) error
 	OnTarExported(path string, size int64) error
-	OnBackupCompleted(tagsCount int, path string, duration time.Duration) error
+	OnBackupSizeEstimated(size int64) error
+	OnBackupCompleted(tagsCount int, size int64, path string, duration time.Duration) error
+	OnBackupPartial(results []BackupRepositoryResult, written bool) error
 }
 
 // RestoreHandler handles metadata output for restore events.
@@ -130,7 +145,28 @@ type RestoreHandler interface {
 	// selector, such as --include, does not select.
 	OnRepositoriesSkipped(repos []string, selector string) error
 	OnArtifactPushed(srcRef, dstRef string, referrerCount int) error
-	OnRestoreCompleted(tagsCount int, repo string, duration time.Duration) error
+	OnRestoreCompleted(tagsCount int, targets []string, duration time.Duration) error
+	// OnRestoreStopped reports, per target registry, the tags restored before
+	// restoring a tag failed.
+	OnRestoreStopped(restoredCount, totalCount int, results []RestoreRegistryResult) error
+}
+
+// RestoreRegistryResult is the outcome of a restore for one target registry.
+type RestoreRegistryResult struct {
+	// Registry is the target registry.
+	Registry string
+	// Restored is the number of tags restored to the registry.
+	Restored int
+	// Total is the number of tags to restore to the registry.
+	Total int
+	// Failed reports whether restoring a tag to the registry failed.
+	Failed bool
+}
+
+// BlobFetchHandler handles metadata output for blob fetch events.
+type BlobFetchHandler interface {
+	// OnBlobFetched is called after the blob is fetched.
+	OnBlobFetched(desc ocispec.Descriptor) error
 }
 
 // BlobPushHandler handles metadata output for blob push events.
@@ -148,13 +184,13 @@ type ResolveHandler interface {
 // ManifestDeleteHandler handles metadata output for manifest delete events.
 type ManifestDeleteHandler interface {
 	OnManifestMissing() error
-	OnManifestDeleted() error
+	OnManifestDeleted(desc ocispec.Descriptor) error
 }
 
 // BlobDeleteHandler handles metadata output for blob delete events.
 type BlobDeleteHandler interface {
 	OnBlobMissing() error
-	OnBlobDeleted() error
+	OnBlobDeleted(desc ocispec.Descriptor) error
 }
 
 // RepoTagsHandler handles metadata output for repo tags command.

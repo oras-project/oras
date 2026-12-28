@@ -16,13 +16,11 @@ limitations under the License.
 package index
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
@@ -42,7 +40,6 @@ import (
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
-	"oras.land/oras/internal/listener"
 )
 
 // mediaTypeRegexp is the regular expression pattern required for a valid
@@ -66,8 +63,8 @@ func createCmd() *cobra.Command {
 	var opts createOptions
 	cmd := &cobra.Command{
 		Use:   "create [flags] <target>[:<tag[,<tag>][...]] <sources>[{<tag>|<digest>}...]",
-		Short: "[Experimental] Create and push an index from provided manifests",
-		Long:  `[Experimental] Create and push an index from provided manifests. All manifests should be in the same repository`,
+		Short: "Create and push an index from provided manifests",
+		Long:  `Create and push an index from provided manifests. All manifests should be in the same repository`,
 		Example: `  # Create an index from source manifests tagged 'linux-amd64' and 'linux-arm64', and push without tagging
   oras manifest index create localhost:5000/hello linux-amd64 linux-arm64
 
@@ -96,9 +93,7 @@ func createCmd() *cobra.Command {
   oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination index to create."),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			refs := strings.Split(args[0], ",")
-			opts.RawReference = refs[0]
-			opts.extraRefs = refs[1:]
+			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
 			opts.sources = args[1:]
 
 			if err := option.Parse(cmd, &opts); err != nil {
@@ -110,13 +105,16 @@ func createCmd() *cobra.Command {
 				}
 			}
 
-			return option.ValidateExtraTags(opts.extraRefs)
+			var err error
+			opts.extraRefs, err = opts.ParseExtraTags(opts.extraRefs)
+			return err
 		},
 		Aliases: []string{"pack"},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return createIndex(cmd, opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type for overall index")
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "file `path` to write the created index to, use - for stdout")
 	option.ApplyFlags(&opts, cmd.Flags())
@@ -139,7 +137,7 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexCreateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	manifests, err := fetchSourceManifests(ctx, displayStatus, target, opts.sources)
+	manifests, err := fetchSourceManifests(ctx, displayStatus, opts.SourceTagTarget(target), opts.sources)
 	if err != nil {
 		return err
 	}
@@ -164,6 +162,14 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 		return err
 	}
 	if opts.outputPath == "" {
+		// pushIndex ignores a digest reference, because for "index update" it is
+		// the digest of the index before the update
+		if contentutil.IsDigest(opts.Reference) && opts.Reference != desc.Digest.String() {
+			return &oerrors.Error{
+				Err:            fmt.Errorf("the target digest %s does not match the digest %s of the created index", opts.Reference, desc.Digest),
+				Recommendation: "Remove the digest from the target to push the index without tagging it, or specify a tag instead",
+			}
+		}
 		if err := pushIndex(ctx, displayStatus, displayMetadata, target, desc, indexBytes, &opts.Target, opts.extraRefs, opts.GetDisplayReference()); err != nil {
 			return err
 		}
@@ -235,26 +241,13 @@ func getPlatform(ctx context.Context, target oras.ReadOnlyTarget, manifest *ocis
 
 func pushIndex(ctx context.Context, displayStatus status.ManifestIndexCreateHandler, taggedHandler metadata.TaggedHandler,
 	target oras.Target, desc ocispec.Descriptor, content []byte, opts *option.Target, extraRefs []string, path string) error {
-	// push the index
-	var err error
-	if ref := opts.Reference; ref == "" || contentutil.IsDigest(ref) {
-		err = target.Push(ctx, desc, bytes.NewReader(content))
-	} else {
-		_, err = oras.TagBytes(ctx, target, desc.MediaType, content, ref)
-	}
-	if err != nil {
+	if err := common.PushManifest(ctx, target, desc, content, opts); err != nil {
 		return err
 	}
 	if err := displayStatus.OnIndexPushed(path); err != nil {
 		return err
 	}
-	if len(extraRefs) != 0 {
-		tagListener := listener.NewTaggedListener(opts.ExtraTagTarget(target), opts.OnExtraTagged(taggedHandler.OnTagged))
-		if _, err = oras.TagBytesN(ctx, tagListener, desc.MediaType, content, extraRefs, oras.DefaultTagBytesNOptions); err != nil {
-			return err
-		}
-	}
-	return nil
+	return common.TagManifest(ctx, taggedHandler, target, desc, content, opts, extraRefs)
 }
 
 func enrichDescriptor(ctx context.Context, target oras.ReadOnlyTarget, desc ocispec.Descriptor, manifestBytes []byte) (ocispec.Descriptor, error) {

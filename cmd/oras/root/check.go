@@ -82,8 +82,8 @@ func checkCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "check [flags] [<name>[:<tag>[,<tag>...]|@<digest>]]",
-		Short: "[Experimental] Verify that an artifact or OCI image layout is complete and intact",
-		Long: fmt.Sprintf(`[Experimental] Verify that an artifact or OCI image layout is complete and intact
+		Short: "Verify that an artifact or OCI image layout is complete and intact",
+		Long: fmt.Sprintf(`Verify that an artifact or OCI image layout is complete and intact
 
 The check reads the manifest, config and every layer of the artifact, in a
 registry or an OCI image layout, and proves that each one is present and
@@ -175,6 +175,7 @@ because a layout can only show the referrers it holds.`, defaultMaxReferrerDepth
 			return runCheck(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 
 	cmd.Flags().IntVarP(&opts.concurrency, "concurrency", "", defaultCheckConcurrency, "number of blobs checked at the same time; 0 or less uses the default")
 	cmd.Flags().BoolVar(&opts.includeReferrers, "include-referrers", false, "check the artifact together with its referrers (e.g., attestations, SBOMs)")

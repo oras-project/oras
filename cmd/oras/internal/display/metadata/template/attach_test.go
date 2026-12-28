@@ -41,7 +41,9 @@ func TestAttachHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
 	handler := NewAttachHandler(buf, "{{.reference}} {{.size}}").(*AttachHandler)
 
-	handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, testDescriptor, ocispec.Descriptor{})
+	if err := handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, testDescriptor, ocispec.Descriptor{}); err != nil {
+		t.Fatal(err)
+	}
 	if handler.path != "localhost:5000/test" {
 		t.Errorf("OnAttached() path = %q, want %q", handler.path, "localhost:5000/test")
 	}
@@ -57,7 +59,9 @@ func TestAttachHandler_Render(t *testing.T) {
 
 func TestAttachHandler_Render_invalidTemplate(t *testing.T) {
 	handler := NewAttachHandler(&bytes.Buffer{}, "{{.reference")
-	handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, testDescriptor, ocispec.Descriptor{})
+	if err := handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, testDescriptor, ocispec.Descriptor{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := handler.Render(); err == nil {
 		t.Error("Render() error = nil, want an error for an unparsable template")
 	}

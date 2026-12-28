@@ -17,6 +17,7 @@ package command
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,6 +38,17 @@ const (
 	invalidDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	pushDescFmt   = `{"mediaType":"%s","digest":"sha256:e1ca41574914ba00e8ed5c8fc78ec8efdfd48941c7e48ad74dad8ada7f2066d8","size":9}`
 )
+
+// partialBlobPath creates an empty directory for --resume. It returns the
+// environment variable that selects it, and where the partial content of a
+// blob is kept in it.
+func partialBlobPath(dgst string) (env string, path string) {
+	dir := filepath.Join(GinkgoT().TempDir(), "partial")
+	gomega.Expect(os.MkdirAll(dir, 0o700)).To(gomega.Succeed())
+	d := digest.Digest(dgst)
+	path = filepath.Join(dir, d.Algorithm().String()+"-"+d.Encoded()+".partial")
+	return "ORAS_EXPERIMENTAL_PARTIAL_DIR=" + dir, path
+}
 
 var _ = Describe("ORAS beginners:", func() {
 	repoFmt := fmt.Sprintf("command/blob/%%s/%d/%%s", GinkgoRandomSeed())
@@ -343,6 +355,28 @@ var _ = Describe("1.1 registry users:", func() {
 			ORAS("blob", "fetch", RegistryRef(ZOTHost, ImageRepo, foobar.FooBlobDigest), "--output", contentPath, "--descriptor").
 				MatchContent(foobar.FooBlobDescriptor).Exec()
 			MatchFile(contentPath, foobar.FooBlobContent, DefaultTimeout)
+		})
+		It("should resume from a partial file with --resume", func() {
+			contentPath := filepath.Join(GinkgoT().TempDir(), "fetched")
+			env, partialPath := partialBlobPath(foobar.FooBlobDigest)
+			gomega.Expect(os.WriteFile(partialPath, []byte(foobar.FooBlobContent[:2]), 0o600)).To(gomega.Succeed())
+			ORAS("blob", "fetch", RegistryRef(ZOTHost, ImageRepo, foobar.FooBlobDigest), "--resume", "--output", contentPath, "--debug").
+				WithEnv(env).MatchErrKeyWords(`"Range": "bytes=2-2"`, "206 Partial Content").Exec()
+			MatchFile(contentPath, foobar.FooBlobContent, DefaultTimeout)
+			gomega.Expect(partialPath).NotTo(gomega.BeAnExistingFile())
+		})
+		It("should remove a corrupted partial file with --resume", func() {
+			contentPath := filepath.Join(GinkgoT().TempDir(), "fetched")
+			env, partialPath := partialBlobPath(foobar.FooBlobDigest)
+			gomega.Expect(os.WriteFile(partialPath, []byte("xx"), 0o600)).To(gomega.Succeed())
+			ORAS("blob", "fetch", RegistryRef(ZOTHost, ImageRepo, foobar.FooBlobDigest), "--resume", "--output", contentPath).
+				WithEnv(env).ExpectFailure().MatchErrKeyWords("mismatched digest").Exec()
+			gomega.Expect(contentPath).NotTo(gomega.BeAnExistingFile())
+			gomega.Expect(partialPath).NotTo(gomega.BeAnExistingFile())
+		})
+		It("should fail if --resume is used without an output file", func() {
+			ORAS("blob", "fetch", RegistryRef(ZOTHost, ImageRepo, foobar.FooBlobDigest), "--resume", "--output", "-").
+				ExpectFailure().MatchErrKeyWords("`--resume` requires `--output`").Exec()
 		})
 	})
 })

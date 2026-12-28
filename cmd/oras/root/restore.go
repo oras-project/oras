@@ -68,8 +68,8 @@ func restoreCmd() *cobra.Command {
 	var opts restoreOptions
 	cmd := &cobra.Command{
 		Use:   "restore [flags] --input <path> {<registry>[/<namespace>]|--rules <file>}",
-		Short: "[Experimental] Restore artifacts to a registry from an OCI image layout",
-		Long: `[Experimental] Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
+		Short: "Restore artifacts to a registry from an OCI image layout",
+		Long: `Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
 
 Each artifact is restored to <registry>[/<namespace>]/<repository>, where <repository> is the repository path
 recorded in the backup. The source registry is dropped unless --preserve-source-registry is used.
@@ -80,8 +80,8 @@ All artifacts in the backup are restored unless --include is used. Each --includ
 any sequence of characters within the repository or the tag.
 
 With --rules, a JSON rules file maps each source repository <registry>/<repository> in the backup to a target
-repository instead, and no target is given. Repositories that no rule maps are not restored. All targets must be on
-the same registry. For example:
+repository instead, and no target is given. Repositories that no rule maps are not restored. Targets can be on
+different registries. For example:
 
   {
     "settings": {"exclude-referrers": false},
@@ -102,7 +102,9 @@ The optional "tags" restores only the listed tags, "tag-mappings" renames tags i
 overrides the setting of the same name. The optional "settings" apply to every mapping; "fail-fast" only supports
 true, the default.
 
-Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.`,
+Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.
+
+Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d. A host marked insecure = true in registries.conf tries unverified HTTPS first and falls back to plain HTTP.`,
 		Example: `  # Restore all tagged artifacts from a tar archive
   oras restore --input hello.tar localhost:5000
 
@@ -127,17 +129,9 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
   # Exclude referrers when restoring artifacts
   oras restore --input hello --exclude-referrers localhost:5000
 
-  # Use Referrers API for discovering referrers
-  oras restore --input hello --distribution-spec v1.1-referrers-api localhost:5000
-
-  # Use Referrers Tag Schema for discovering referrers
-  oras restore --input hello --distribution-spec v1.1-referrers-tag localhost:5000
-
-  # Restore to an insecure registry
-  oras restore --input hello --insecure localhost:5000
-
-  # Restore to a plain HTTP registry (no TLS)
-  oras restore --input hello --plain-http localhost:5000
+  # Log in before restoring to a private registry
+  oras login registry.example.com
+  oras restore --input hello registry.example.com
 
   # Set custom concurrency level
   oras restore --input hello --concurrency 6 localhost:5000`,
@@ -165,8 +159,8 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
 						return rulesConflictError("--" + flag)
 					}
 				}
-				// the rules name every target, all on one registry
-				opts.rules, opts.target, err = loadRestoreRules(opts.rulesPath)
+				// the rules name every target, possibly on several registries
+				opts.rules, err = loadRestoreRules(opts.rulesPath)
 				if err != nil {
 					return err
 				}
@@ -193,6 +187,7 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
 			return runRestore(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 
 	// required flag
 	cmd.Flags().StringVar(&opts.input, "input", "", "path to the OCI layout, either a tar archive (*.tar) or a directory")
@@ -204,7 +199,7 @@ Entries stored with the OCI referrers tag schema are referrer lists, not tags. T
 	cmd.Flags().StringVar(&opts.rulesPath, "rules", "", "restore the repositories mapped in a JSON rules `file` to their targets, instead of to a target argument")
 	cmd.Flags().StringArrayVar(&opts.includes, "include", nil, "restore only the artifacts whose source reference matches the `pattern` [<registry>/]<repository>[:<tag>], where '*' matches any characters; repeatable")
 	opts.Concurrency.Concurrency = 5
-	opts.EnableDistributionSpecFlag()
+	opts.UseContainersRegistryConfig()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Remote)
@@ -231,7 +226,7 @@ func doRestore(
 	logger logrus.FieldLogger,
 	newTarget func(repo string) (oras.GraphTarget, error),
 	startTime time.Time,
-	statusHandler status.RestoreHandler,
+	statusHandler status.CopyStatusHandler,
 	metadataHandler metadata.RestoreHandler,
 ) error {
 	// prepare the source OCI store
@@ -273,10 +268,13 @@ func doRestore(
 	if err != nil {
 		return err
 	}
+	if hasFullRestoreRef(srcRefs) && (opts.rules != nil || !strings.Contains(opts.target, "/")) {
+		srcRefs, tags, roots = skipTagOnlyRestoreRefs(logger, srcRefs, tags, roots)
+	}
 	if len(tags) == 0 {
 		return &oerrors.Error{
 			Err:            fmt.Errorf("no tags found in OCI layout %q", opts.input),
-			Recommendation: fmt.Sprintf(`If you want to list available tags in %q, use "oras repo tags --oci-layout"`, opts.input),
+			Recommendation: fmt.Sprintf(`Use "oras repo ls --oci-layout-path %[1]s" to list the repositories in %[1]q, and "oras repo tags --oci-layout-path %[1]s <registry>/<repository>" to list the tags of a repository`, opts.input),
 		}
 	}
 	// select the artifacts to restore before mapping them, so that only the
@@ -338,9 +336,7 @@ func doRestore(
 	// prepare copy options
 	copyOpts := oras.DefaultCopyOptions
 	copyOpts.Concurrency = opts.Concurrency.Concurrency
-	copyOpts.PreCopy = statusHandler.PreCopy
-	copyOpts.PostCopy = statusHandler.PostCopy
-	copyOpts.OnCopySkipped = statusHandler.OnCopySkipped
+	status.ApplyTo(statusHandler, &copyOpts.CopyGraphOptions)
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyOpts.CopyGraphOptions,
 	}
@@ -360,7 +356,7 @@ func doRestore(
 		if !ok {
 			dstRepo, err = newTarget(dstRepos[i])
 			if err != nil {
-				return fmt.Errorf("failed to prepare target repository %q: %w", dstRepos[i], err)
+				return restoreStopped(metadataHandler, dstRepos, i, fmt.Errorf("failed to prepare target repository %q: %w", dstRepos[i], err))
 			}
 			targets[dstRepos[i]] = dstRepo
 		}
@@ -373,12 +369,12 @@ func doRestore(
 			continue
 		}
 		if err := func() (retErr error) {
-			trackedDst, err := statusHandler.StartTracking(dstRepo)
+			trackedDst, stopTrack, err := statusHandler.TrackTarget(dstRepo)
 			if err != nil {
 				return err
 			}
 			defer func() {
-				stopErr := statusHandler.StopTracking()
+				stopErr := stopTrack()
 				if retErr == nil {
 					retErr = stopErr
 				}
@@ -395,7 +391,7 @@ func doRestore(
 			tagOpts.FindPredecessors = lists.findPredecessors(repository)
 			return recursiveCopy(ctx, srcOCI, trackedDst, dstTag, roots[i], tagOpts)
 		}(); err != nil {
-			return fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRef, oerrors.UnwrapCopyError(err))
+			return restoreStopped(metadataHandler, dstRepos, i, fmt.Errorf("failed to restore tag %q from %q to %q: %w", tag, opts.input, dstRef, oerrors.UnwrapCopyError(err)))
 		}
 
 		if err := metadataHandler.OnArtifactPushed(srcRefs[i], dstRef, referrerCount); err != nil {
@@ -404,7 +400,39 @@ func doRestore(
 	}
 
 	duration := time.Since(startTime)
-	return metadataHandler.OnRestoreCompleted(len(tags), opts.target, duration)
+	completedTargets := []string{opts.target}
+	if opts.rules != nil {
+		completedTargets = opts.rules.targetRegistries()
+	}
+	return metadataHandler.OnRestoreCompleted(len(tags), completedTargets, duration)
+}
+
+// restoreStopped reports, per target registry, the tags restored before the
+// tag at index failed, and returns err. Tags are restored in order and the
+// restore stops at the first failure, so the tags before index are restored.
+func restoreStopped(metadataHandler metadata.RestoreHandler, dstRepos []string, failed int, err error) error {
+	var results []metadata.RestoreRegistryResult
+	index := make(map[string]int) // registry -> index in results
+	for i, dstRepo := range dstRepos {
+		registry, _, _ := strings.Cut(dstRepo, "/")
+		j, ok := index[registry]
+		if !ok {
+			j = len(results)
+			index[registry] = j
+			results = append(results, metadata.RestoreRegistryResult{Registry: registry})
+		}
+		results[j].Total++
+		switch {
+		case i < failed:
+			results[j].Restored++
+		case i == failed:
+			results[j].Failed = true
+		}
+	}
+	if summaryErr := metadataHandler.OnRestoreStopped(failed, len(dstRepos), results); summaryErr != nil {
+		return errors.Join(err, summaryErr)
+	}
+	return err
 }
 
 // warnIfReplacingIndex warns when pushing a single manifest would narrow an
@@ -537,7 +565,7 @@ func restoreTargets(target string, srcRefs []string, preserveSourceRegistry bool
 	if len(collisions) > 0 {
 		return nil, &oerrors.Error{
 			Err:            fmt.Errorf("%w: %s", errRepositoryCollision, strings.Join(collisions, "; ")),
-			Recommendation: "Use --preserve-source-registry to keep the source registry in the target repository path",
+			Recommendation: "Use --preserve-source-registry to keep the source registry in the target repository path, or --rules to map each source repository to its own target",
 		}
 	}
 	return dstRepos, nil
@@ -745,6 +773,36 @@ func encodeRegistryComponent(host string) (string, error) {
 // is a tag only, as written by backups created by earlier versions.
 func isTagOnlyRefName(name string) bool {
 	return !strings.ContainsAny(name, "/:@")
+}
+
+// hasFullRestoreRef reports whether srcRefs contains any full repository
+// reference (<registry>/<repository>:<tag>).
+func hasFullRestoreRef(srcRefs []string) bool {
+	return slices.ContainsFunc(srcRefs, func(srcRef string) bool {
+		return !isTagOnlyRefName(srcRef)
+	})
+}
+
+// skipTagOnlyRestoreRefs drops tag-only entries from a backup that also
+// contains full repository references, logging a warning for each skipped tag.
+// Earlier versions wrote tag-only entries without a source repository, so when
+// a layout also holds full references they cannot be mapped to a repository.
+func skipTagOnlyRestoreRefs(logger logrus.FieldLogger, srcRefs, tags []string, roots []ocispec.Descriptor) ([]string, []string, []ocispec.Descriptor) {
+	keptRefs := make([]string, 0, len(srcRefs))
+	keptTags := make([]string, 0, len(tags))
+	keptRoots := make([]ocispec.Descriptor, 0, len(roots))
+	for i, srcRef := range srcRefs {
+		if isTagOnlyRefName(srcRef) {
+			if logger != nil {
+				logger.Warnf("skipping tag-only entry %q: cannot determine target repository when the backup also contains repository references", srcRef)
+			}
+			continue
+		}
+		keptRefs = append(keptRefs, srcRef)
+		keptTags = append(keptTags, tags[i])
+		keptRoots = append(keptRoots, roots[i])
+	}
+	return keptRefs, keptTags, keptRoots
 }
 
 // tagFromRefName returns the tag in an org.opencontainers.image.ref.name value

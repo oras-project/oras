@@ -327,9 +327,13 @@ var _ = Describe("1.1 registry users:", func() {
 			// Parse the output to validate JSON structure
 			bytes := ORAS("repo", "tags", repoRef, "--format", "json").Exec().Out.Contents()
 			var result struct {
-				Tags []string `json:"tags"`
+				Registry   string   `json:"registry"`
+				Repository string   `json:"repository"`
+				Tags       []string `json:"tags"`
 			}
 			Expect(json.Unmarshal(bytes, &result)).ShouldNot(HaveOccurred())
+			Expect(result.Registry).Should(Equal(ZOTHost))
+			Expect(result.Repository).Should(Equal(ImageRepo))
 
 			// Verify tags are in the output (using the known tags from the standard repository)
 			Expect(result.Tags).Should(ContainElement(multi_arch.Tag))

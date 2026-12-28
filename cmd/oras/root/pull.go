@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,19 +53,18 @@ type pullOptions struct {
 	option.Format
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
-	KeepOldFiles      bool
-	IncludeSubject    bool
-	PathTraversal     bool
-	Output            string
-	ManifestConfigRef string
+	keepOldFiles      bool
+	includeSubject    bool
+	pathTraversal     bool
+	output            string
+	manifestConfigRef string
 	// maxUnpackSizeRaw is the --max-unpack-size flag. "0", the default, means no limit.
 	maxUnpackSizeRaw string
 	// maxUnpackSize is maxUnpackSizeRaw in bytes. Zero means no limit, and the
 	// limit applies to each unpacked layer.
 	maxUnpackSize int64
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pullCmd() *cobra.Command {
@@ -128,19 +128,17 @@ func pullCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runPull(cmd, &opts)
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.KeepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
-	cmd.Flags().BoolVarP(&opts.PathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
+	cmd.Flags().BoolVarP(&opts.keepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
+	cmd.Flags().BoolVarP(&opts.pathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
 	cmd.Flags().StringVar(&opts.maxUnpackSizeRaw, "max-unpack-size", "0", "maximum size of each unpacked layer, as bytes or with a B, KiB, MiB, GiB, or TiB suffix (for example 10GiB); 0 means no limit")
-	cmd.Flags().BoolVarP(&opts.IncludeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
-	cmd.Flags().StringVarP(&opts.Output, "output", "o", ".", "output directory")
-	cmd.Flags().StringVarP(&opts.ManifestConfigRef, "config", "", "", "output manifest config file")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
+	cmd.Flags().BoolVarP(&opts.includeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory")
+	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "output manifest config file")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -195,15 +193,53 @@ func (c *pullCleanup) track(name string) {
 	}
 }
 
+// cleanup removes the paths that track recorded.
+//
+// The pulled content may have replaced a directory on a recorded path with a
+// symlink after track ran, so a recorded path can now resolve to a file that
+// the pull did not create. Removal therefore goes through an os.Root on the
+// output directory, which never follows a symlink out of it, and skips a path
+// whose parent directories include a symlink, which os.Root would otherwise
+// follow inside the output directory.
 func (c *pullCleanup) cleanup() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	var err error
+	if len(c.created) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(c.root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+
 	for path := range c.created {
-		err = errors.Join(err, os.RemoveAll(path))
+		rel, relErr := filepath.Rel(c.root, path)
+		if relErr != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if !realParents(root, rel) {
+			continue
+		}
+		err = errors.Join(err, root.RemoveAll(rel))
 	}
 	return err
+}
+
+// realParents reports whether every parent directory of rel within root is a
+// directory and not a symlink.
+func realParents(root *os.Root, rel string) bool {
+	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
+		fi, err := root.Lstat(dir)
+		if err != nil || !fi.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // extractionSizeLimit reports whether err is the file store refusing an
@@ -238,12 +274,12 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 		return err
 	}
 
-	cleanup, err := newPullCleanup(opts.Output)
+	cleanup, err := newPullCleanup(opts.output)
 	if err != nil {
 		return err
 	}
 
-	dst, err := file.New(opts.Output)
+	dst, err := file.New(opts.output)
 	if err != nil {
 		return err
 	}
@@ -253,8 +289,8 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 			pullError = err
 		}
 	}()
-	dst.AllowPathTraversalOnWrite = opts.PathTraversal
-	dst.DisableOverwrite = opts.KeepOldFiles
+	dst.AllowPathTraversalOnWrite = opts.pathTraversal
+	dst.DisableOverwrite = opts.keepOldFiles
 	dst.MaxUnpackSize = opts.maxUnpackSize
 
 	desc, err := doPull(ctx, src, dst, copyOptions, metadataHandler, statusHandler, opts, cleanup)
@@ -286,8 +322,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	var configPath, configMediaType string
 	var err error
 
-	if po.ManifestConfigRef != "" {
-		configPath, configMediaType, err = fileref.Parse(po.ManifestConfigRef, "")
+	if po.manifestConfigRef != "" {
+		configPath, configMediaType, err = fileref.Parse(po.manifestConfigRef, "")
 		if err != nil {
 			return ocispec.Descriptor{}, err
 		}
@@ -302,10 +338,10 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	var printed sync.Map
 	// A file may be named by multiple manifests or by both --config and a manifest.
 	var reported sync.Map
-	var getConfigOnce sync.Once
 	// The name supplied by --config may be absent from the manifest,
-	// so report the config when it is copied.
+	// so report the config after the copy, if it was copied.
 	var titledConfig atomic.Pointer[ocispec.Descriptor]
+	var configCopied atomic.Bool
 	opts.FindSuccessors = func(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		statusFetcher := content.FetcherFunc(func(ctx context.Context, target ocispec.Descriptor) (fetched io.ReadCloser, fetchErr error) {
 			if _, ok := printed.LoadOrStore(descriptor.GenerateContentKey(target), true); ok {
@@ -330,21 +366,26 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if err != nil {
 			return nil, err
 		}
-		if subject != nil && po.IncludeSubject {
+		if subject != nil && po.includeSubject {
 			nodes = append(nodes, *subject)
 		}
 		// configIndex is the position of the config in nodes, or -1.
 		configIndex := -1
 		if config != nil {
-			getConfigOnce.Do(func() {
-				if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) {
-					if config.Annotations == nil {
-						config.Annotations = make(map[string]string)
-					}
-					config.Annotations[ocispec.AnnotationTitle] = configPath
-					titledConfig.Store(config)
+			// --config names the first config it selects. A config with
+			// another media type is not selected, so a later manifest, such
+			// as another manifest of an index, can still provide it.
+			if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) && titledConfig.Load() == nil {
+				titled := *config
+				titled.Annotations = maps.Clone(config.Annotations)
+				if titled.Annotations == nil {
+					titled.Annotations = make(map[string]string)
 				}
-			})
+				titled.Annotations[ocispec.AnnotationTitle] = configPath
+				if titledConfig.CompareAndSwap(nil, &titled) {
+					config = &titled
+				}
+			}
 			if config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "" {
 				configIndex = len(nodes)
 				nodes = append(nodes, *config)
@@ -392,13 +433,20 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		return notifyOnce(&printed, desc, statusHandler.OnNodeDownloading)
 	}
 	reportFile := func(desc ocispec.Descriptor) error {
-		return metadataHandler.OnFilePulled(desc.Annotations[ocispec.AnnotationTitle], po.Output, desc, po.Path)
+		name := desc.Annotations[ocispec.AnnotationTitle]
+		// Names such as a.txt and ./a.txt are the same file, so compare paths.
+		path := filepath.Clean(name)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cleanup.root, path)
+		}
+		if _, loaded := reported.LoadOrStore(desc.Digest.String()+path, true); loaded {
+			return nil
+		}
+		return metadataHandler.OnFilePulled(name, po.output, desc, po.Path)
 	}
 	opts.PostCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if config := titledConfig.Load(); config != nil && content.Equal(desc, *config) && desc.Annotations[ocispec.AnnotationTitle] == configPath {
-			if err := notifyOnce(&reported, desc, reportFile); err != nil {
-				return err
-			}
+			configCopied.Store(true)
 		}
 		// restore named but deduplicated successor nodes
 		successors, err := content.Successors(ctx, dst, desc)
@@ -407,7 +455,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		}
 		for _, s := range successors {
 			if _, ok := s.Annotations[ocispec.AnnotationTitle]; ok {
-				if err = notifyOnce(&reported, s, reportFile); err != nil {
+				if err = reportFile(s); err != nil {
 					return err
 				}
 
@@ -419,7 +467,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 			// create their parent directories implicitly; this is what
 			// restores empty directories.
 			if dirPath, ok := s.Annotations[descriptor.AnnotationDirectoryPath]; ok {
-				if err = restoreDirectory(po.Output, dirPath, po.PathTraversal, cleanup); err != nil {
+				if err = restoreDirectory(po.output, dirPath, po.pathTraversal, cleanup); err != nil {
 					return err
 				}
 			}
@@ -430,6 +478,15 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 
 	// Copy
 	desc, err := oras.Copy(ctx, src, po.Reference, dst, po.Reference, opts)
+	if config := titledConfig.Load(); err == nil && config != nil {
+		// Copy writes the same content once, so a named layer may have been
+		// written instead of the config. The file store restores such a file
+		// by its name in the manifest, but this name is given by --config.
+		// Nothing is copied if the config has been written.
+		if err = oras.CopyGraph(ctx, src, dst, *config, opts.CopyGraphOptions); err == nil && configCopied.Load() {
+			err = reportFile(*config)
+		}
+	}
 	return desc, oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 }
 

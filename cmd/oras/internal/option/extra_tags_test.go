@@ -17,6 +17,7 @@ package option
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/errdef"
@@ -273,6 +274,34 @@ func TestValidateOCILayoutRefNames(t *testing.T) {
 			}
 			if tt.wantErr && !errors.Is(err, errdef.ErrInvalidReference) {
 				t.Fatalf("ValidateOCILayoutRefNames(%q) error = %v, want ErrInvalidReference", tt.refs, err)
+			}
+		})
+	}
+}
+
+func TestTarget_UniqueExtraTags(t *testing.T) {
+	remote := Target{Type: TargetTypeRemote, Reference: "v1"}
+	noReference := Target{Type: TargetTypeRemote}
+	layoutPath := Target{Type: TargetTypeOCILayout, Reference: "example.com/foo:v1"}
+	tests := []struct {
+		name   string
+		target Target
+		tags   []string
+		want   []string
+	}{
+		{"no tags", remote, nil, nil},
+		{"distinct tags", remote, []string{"a", "b"}, []string{"a", "b"}},
+		{"repeated tag", remote, []string{"a", "b", "a", "a"}, []string{"a", "b"}},
+		{"same as the reference", remote, []string{"a", "v1"}, []string{"a"}},
+		{"no reference", noReference, []string{"a", "a"}, []string{"a"}},
+		{"empty tags are kept for validation", noReference, []string{"a", ""}, []string{"a", ""}},
+		{"empty reference does not hide an empty tag", noReference, []string{""}, []string{""}},
+		{"stored under the reference with --oci-layout-path", layoutPath, []string{"v1", "v2", "v2"}, []string{"v2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.target.UniqueExtraTags(tt.tags); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Target.UniqueExtraTags(%v) = %v, want %v", tt.tags, got, tt.want)
 			}
 		})
 	}

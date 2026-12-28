@@ -228,6 +228,14 @@ var _ = Describe("1.1 registry users:", func() {
 				MatchErrKeyWords("Error", "could not find", "does-not-exist").Exec()
 		})
 
+		It("should fail if the target digest does not match the created index", func() {
+			testRepo := indexTestRepo("create", "mismatched-digest")
+			CopyZOTRepo(ImageRepo, testRepo)
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, string(multi_arch.LinuxAMD64.Digest)),
+				string(multi_arch.LinuxAMD64.Digest)).ExpectFailure().
+				MatchErrKeyWords("Error", string(multi_arch.LinuxAMD64.Digest), "does not match the digest").Exec()
+		})
+
 		It("should fail if given annotation input of wrong format", func() {
 			testRepo := indexTestRepo("create", "bad-annotations")
 			CopyZOTRepo(ImageRepo, testRepo)
@@ -381,6 +389,54 @@ var _ = Describe("1.1 registry users:", func() {
 			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2"}))
 		})
 
+		It("should preserve fields that are not defined by the OCI image spec", func() {
+			testRepo := indexTestRepo("update", "unknown-fields")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// source index
+			entry := fmt.Sprintf(`{"mediaType":"%s","digest":"%s","size":%d,"x-entry":"keep"}`,
+				multi_arch.LinuxAMD64.MediaType, multi_arch.LinuxAMD64.Digest, multi_arch.LinuxAMD64.Size)
+			source := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","x-custom":"keep","manifests":[` + entry + `]`
+			ORAS("manifest", "push", RegistryRef(ZOTHost, testRepo, "index"), "-").
+				WithInput(strings.NewReader(source + `}`)).Exec()
+			// update index with annotations
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "index"), "--annotation", "key=val").Exec()
+			// verify
+			ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "index")).
+				MatchContent(source + `,"annotations":{"key":"val"}}`).Exec()
+		})
+
+		It("should remove annotations", func() {
+			testRepo := indexTestRepo("update", "remove-annotations")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// source index
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "index"),
+				"--annotation", "version=v1", "--annotation", "source=ci",
+				string(multi_arch.LinuxAMD64.Digest), string(multi_arch.LinuxARM64.Digest)).Exec()
+			// update index by removing an annotation
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "index"),
+				"--annotation", "version=v2", "--remove-annotation", "source").Exec()
+			// verify
+			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "index")).Exec().Out.Contents()
+			ValidateIndex(content, []ocispec.Descriptor{multi_arch.LinuxAMD64, multi_arch.LinuxARM64})
+			var index ocispec.Index
+			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
+			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2"}))
+		})
+
+		It("should fail to remove an annotation that does not exist", func() {
+			testRepo := indexTestRepo("update", "remove-missing-annotation")
+			CopyZOTRepo(ImageRepo, testRepo)
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, multi_arch.Tag), "--remove-annotation", "missing").
+				ExpectFailure().MatchErrKeyWords("Error", `annotation "missing" does not exist`).Exec()
+			ORAS("resolve", RegistryRef(ZOTHost, testRepo, multi_arch.Tag)).MatchKeyWords(multi_arch.Digest).Exec()
+		})
+
+		It("should fail if an annotation is both set and removed", func() {
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, ImageRepo, "multi"),
+				"--annotation", "version=v1", "--remove-annotation", "version").
+				ExpectFailure().MatchErrKeyWords("Error", `annotation "version" cannot be both set and removed`).Exec()
+		})
+
 		It("should fail if given annotation input of wrong format", func() {
 			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, ImageRepo, "multi"), "--annotation", "foo:bar").
 				ExpectFailure().MatchErrKeyWords("Error", "annotation value doesn't match the required format").Exec()
@@ -429,6 +485,15 @@ var _ = Describe("1.1 registry users:", func() {
 			// add a manifest to the index
 			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "v1"),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", "-").MatchContent(multi_arch.OutputIndex).Exec()
+		})
+
+		It("should tag the index by --tag flag without any other change", func() {
+			testRepo := indexTestRepo("update", "tag-only")
+			CopyZOTRepo(ImageRepo, testRepo)
+			indexDigest := ORAS("resolve", RegistryRef(ZOTHost, testRepo, "multi")).Exec().Out.Contents()
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "multi"), "--tag", "tag-only").
+				MatchKeyWords("Tagged tag-only").Exec()
+			ORAS("resolve", RegistryRef(ZOTHost, testRepo, "tag-only")).MatchContent(string(indexDigest)).Exec()
 		})
 
 		It("should tell user nothing to update if no update flags are used", func() {
@@ -770,6 +835,22 @@ var _ = Describe("OCI image layout users:", func() {
 			Expect(index.Annotations).To(Equal(map[string]string{"version": "v2", "source": "ci", "channel": "stable"}))
 		})
 
+		It("should remove annotations", func() {
+			root := PrepareTempOCI(ImageRepo)
+			// source index
+			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(root, "index"),
+				"--annotation", "version=v1", string(multi_arch.LinuxAMD64.Digest)).Exec()
+			// update index by removing the annotation
+			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "index"),
+				"--remove-annotation", "version").Exec()
+			// verify
+			content := ORAS("manifest", "fetch", Flags.Layout, LayoutRef(root, "index")).Exec().Out.Contents()
+			ValidateIndex(content, []ocispec.Descriptor{multi_arch.LinuxAMD64})
+			var index ocispec.Index
+			Expect(json.Unmarshal(content, &index)).ShouldNot(HaveOccurred())
+			Expect(index.Annotations).To(BeEmpty())
+		})
+
 		It("should fail to set annotations on a docker manifest list", func() {
 			root := PrepareTempOCI(ImageRepo)
 			manifestList := `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.list.v2+json","manifests":[]}`
@@ -821,6 +902,14 @@ var _ = Describe("OCI image layout users:", func() {
 			// add a manifest to the index
 			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "index01"),
 				"--add", string(multi_arch.LinuxAMD64.Digest), "--output", "-").MatchContent(multi_arch.OutputIndex).Exec()
+		})
+
+		It("should tag the index by --tag flag without any other change", func() {
+			root := PrepareTempOCI(ImageRepo)
+			indexDigest := ORAS("resolve", Flags.Layout, LayoutRef(root, "multi")).Exec().Out.Contents()
+			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "multi"), "--tag", "tag-only").
+				MatchKeyWords("Tagged tag-only").Exec()
+			ORAS("resolve", Flags.Layout, LayoutRef(root, "tag-only")).MatchContent(string(indexDigest)).Exec()
 		})
 
 		It("should tell user nothing to update if no update flags are used", func() {

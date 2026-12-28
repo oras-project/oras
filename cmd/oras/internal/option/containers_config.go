@@ -16,14 +16,21 @@ limitations under the License.
 package option
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
@@ -35,6 +42,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/signature"
 	"github.com/sirupsen/logrus"
 	"oras.land/oras/internal/logutil"
+	onet "oras.land/oras/internal/net"
 	"oras.land/oras/internal/version"
 )
 
@@ -65,7 +73,7 @@ func containersConfigEnabled() bool {
 var loadContainersConfigs = sync.OnceValues(func() (*remoteconfig.Configs, error) {
 	configs, err := remoteconfig.LoadConfigs()
 	if err != nil {
-		return nil, fmt.Errorf("failed to load containers configuration (%s is set): %w", ContainersConfigEnv, err)
+		return nil, fmt.Errorf("failed to load containers configuration: %w", err)
 	}
 	return configs, nil
 })
@@ -161,20 +169,397 @@ func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger
 
 // configuredClientBuilder returns a ClientBuilder whose client already applies
 // the CLI flags for the primary registry in props. Flags are written onto
-// props.Transport after the registries.conf and certs.d values. Mirrors are
-// not modified: they are built from their own transport, without the primary
-// credential.
+// props.Transport after the registries.conf and certs.d values. Mirrors keep
+// their own transport and do not receive the primary credential or --plain-http.
 func (remo *Remote) configuredClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
 		// Keep the distribution-spec token flow that oras uses without the
 		// containers configuration, for mirrors too.
 		props.Attributes.TokenFlow = properties.TokenFlowDistribution
 	}
-	// PlainHTTP is set before Build. Origin scoping reads the scheme from it.
-	props.Transport.PlainHTTP = remo.isPlainHTTP(props.Reference.Registry)
+	// Remember registries.conf insecure before CLI flags overwrite it. A host
+	// marked insecure there, or --insecure, enables the HTTP fallback for the
+	// primary registry, matching podman.
+	confInsecure := props.Transport.Insecure
 	remo.applyPrimaryTransportFlags(&props.Transport)
+	// PlainHTTP is set before Build. Origin scoping reads the scheme from it.
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, confInsecure)
+	for i := range props.Mirrors {
+		mirror := &props.Mirrors[i]
+		// --plain-http applies only to the primary registry. A mirror uses
+		// localhost auto-detection and its own insecure fallback.
+		mirror.Transport.PlainHTTP = remo.configuredMirrorPlainHTTP(mirror.Location, mirror.Transport.Insecure)
+	}
 
 	return remo.newClientBuilder(props, common, logger, fallbackStore)
+}
+
+// configuredPlainHTTP reports whether the primary registry should use plain
+// HTTP. Localhost keeps its auto-detection. An insecure host (--insecure, or
+// insecure in registries.conf) tries unverified HTTPS first and falls back to
+// HTTP when the peer replies with plaintext, or when the reference has no
+// port, HTTPS on 443 cannot be dialed, and HTTP on port 80 answers /v2/. An
+// explicit --plain-http in either direction, or an https:// reference, skips
+// the probe. confInsecure reports whether registries.conf marks the host
+// insecure. The decision is cached per host for this command. A fallback that
+// only --insecure allowed is a downgrade: it prints one warning per host and
+// its credentials are refused. A host registries.conf already marks insecure
+// falls back the same way with or without --insecure, so it is not one.
+func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool {
+	if remo.isPlainHTTP(registry) {
+		return true
+	}
+	if _, enforced := remo.PlainHTTPFlag(); enforced {
+		return false
+	}
+	if remo.forceTLS || (!confInsecure && !remo.Insecure) {
+		return false
+	}
+	plain := remo.insecureRegistryUsesPlainHTTP(registry)
+	if plain && remo.Insecure && !confInsecure {
+		remo.recordInsecureDowngrade(registry)
+	}
+	return plain
+}
+
+// recordInsecureDowngrade remembers that --insecure moved registry to plain
+// HTTP, so that its credentials are refused, and prints a warning the first
+// time for this command.
+func (remo *Remote) recordInsecureDowngrade(registry string) {
+	cache := remo.insecurePlainHTTP
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.downgraded[registry] {
+		return
+	}
+	if cache.downgraded == nil {
+		cache.downgraded = make(map[string]bool)
+	}
+	cache.downgraded[registry] = true
+	out := remo.warnOut
+	if out == nil {
+		out = os.Stderr
+	}
+	_, _ = fmt.Fprintf(out, "WARNING! %s does not support HTTPS; using plain HTTP because --%sinsecure is set.\n", registry, remo.flagPrefix)
+}
+
+// insecureDowngraded reports whether --insecure moved registry to plain HTTP
+// for this command. An explicit --plain-http is not a downgrade.
+func (remo *Remote) insecureDowngraded(registry string) bool {
+	cache := remo.insecurePlainHTTP
+	if cache == nil {
+		return false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.downgraded[registry]
+}
+
+// downgradedCredentialError refuses to send credentials or --header values to
+// registry over a plain HTTP connection that --insecure fell back to.
+func (remo *Remote) downgradedCredentialError(registry string) error {
+	return fmt.Errorf("refusing to send credentials or --%sheader values to %s over plain HTTP: the registry does not support HTTPS and --%sinsecure fell back to HTTP; add --%splain-http to send them over plain HTTP", remo.flagPrefix, registry, remo.flagPrefix, remo.flagPrefix)
+}
+
+// downgradedCredentialGuard refuses stored credentials for the registry that
+// --insecure moved to plain HTTP. Anonymous lookups and other hosts, such as
+// mirrors, pass through. The credential store is only asked when a registry
+// challenges a request, so anonymous requests still fall back freely.
+type downgradedCredentialGuard struct {
+	credentials.Getter
+	registry string
+	refusal  error
+}
+
+// newDowngradedCredentialGuard wraps store so that registry's credentials are
+// refused with refusal. The registry is matched under the key oras-go looks
+// up: lowercase, without the default HTTP port, and with Docker Hub mapped to
+// its legacy key.
+func newDowngradedCredentialGuard(store credentials.Getter, registry string, refusal error) downgradedCredentialGuard {
+	key := remote.ServerAddressFromRegistry(strings.TrimSuffix(strings.ToLower(registry), ":80"))
+	return downgradedCredentialGuard{Getter: store, registry: key, refusal: refusal}
+}
+
+func (g downgradedCredentialGuard) Get(ctx context.Context, serverAddress string) (credentials.Credential, error) {
+	cred, err := g.Getter.Get(ctx, serverAddress)
+	if err != nil || cred == credentials.EmptyCredential || !g.covers(serverAddress) {
+		return cred, err
+	}
+	return credentials.EmptyCredential, g.refusal
+}
+
+// MatchesNamespace keeps the namespace matching of the wrapped store.
+func (g downgradedCredentialGuard) MatchesNamespace(serverAddress string) bool {
+	matcher, ok := g.Getter.(credentials.NamespaceMatcher)
+	return ok && matcher.MatchesNamespace(serverAddress)
+}
+
+// covers reports whether serverAddress is the registry or a namespace in it.
+func (g downgradedCredentialGuard) covers(serverAddress string) bool {
+	n := len(g.registry)
+	if len(serverAddress) < n || !strings.EqualFold(serverAddress[:n], g.registry) {
+		return false
+	}
+	return len(serverAddress) == n || serverAddress[n] == '/'
+}
+
+// configuredMirrorPlainHTTP reports whether a mirror should use plain HTTP.
+// --plain-http applies only to the primary registry. Localhost mirrors keep
+// auto-detection. An insecure mirror uses the same HTTPS-then-HTTP probe as
+// an insecure primary.
+func (remo *Remote) configuredMirrorPlainHTTP(registry string, confInsecure bool) bool {
+	if !remo.forceTLS && isLocalhostRegistry(registry) {
+		return true
+	}
+	if !confInsecure {
+		return false
+	}
+	return remo.insecureRegistryUsesPlainHTTP(registry)
+}
+
+func isLocalhostRegistry(registry string) bool {
+	host, _, _ := net.SplitHostPort(registry)
+	return strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost")
+}
+
+// insecureProbeTimeout bounds each step of the HTTPS-then-HTTP probe of an
+// insecure host. The probe runs once per host per command and uses the same
+// dialer and proxy settings as the registry client, including --resolve.
+const insecureProbeTimeout = 5 * time.Second
+
+// insecureDirectHeadStart is how long the direct probe runs alone when only
+// HTTPS requests to the registry use a proxy.
+const insecureDirectHeadStart = time.Second
+
+// insecurePlainHTTPCache stores the per-host HTTP fallback decision. Remote is
+// copied by value, so the mutex lives on this pointer rather than on Remote.
+type insecurePlainHTTPCache struct {
+	mu         sync.Mutex
+	hosts      map[string]bool
+	downgraded map[string]bool
+}
+
+// insecureRegistryUsesPlainHTTP probes registry once: a successful TLS
+// handshake keeps HTTPS; a plaintext reply after the TCP connection means the
+// host is serving HTTP. Other handshake failures keep HTTPS. If the reference
+// has no port and 443 cannot be dialed, HTTP on port 80 is tried next.
+func (remo *Remote) insecureRegistryUsesPlainHTTP(registry string) bool {
+	if remo.insecurePlainHTTP == nil {
+		remo.insecurePlainHTTP = &insecurePlainHTTPCache{hosts: make(map[string]bool)}
+	}
+	cache := remo.insecurePlainHTTP
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if plain, ok := cache.hosts[registry]; ok {
+		return plain
+	}
+	plain := remo.probeInsecurePlainHTTP(registry)
+	cache.hosts[registry] = plain
+	return plain
+}
+
+func (remo *Remote) probeInsecurePlainHTTP(registry string) bool {
+	dial, err := remo.parseResolve(clientDialContext())
+	if err != nil {
+		return false
+	}
+	proxy := clientProxy()
+	if !proxy.applies("https", insecureProbeAddress(registry)) {
+		return probeInsecurePlainHTTP(dial, proxy, registry)
+	}
+	direct := sync.OnceValue(func() bool {
+		return probeInsecurePlainHTTP(dial, nil, registry)
+	})
+	if !proxy.applies("http", insecureHTTPAddress(registry)) {
+		// The client would send HTTP requests directly, so the direct probe
+		// decides. The proxy is asked only when the direct route is stuck.
+		done := make(chan struct{})
+		go func() {
+			direct()
+			close(done)
+		}()
+		select {
+		case <-done:
+			return direct()
+		case <-time.After(insecureDirectHeadStart):
+		}
+	}
+	if plain, ok := probeInsecureThroughProxy(dial, proxy, registry); ok {
+		return plain
+	}
+	// A proxy failure must not cause a downgrade, so only a direct answer counts.
+	return direct()
+}
+
+// clientDialContext returns the same base dialer the registry HTTP client uses.
+func clientDialContext() onet.DialFunc {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok && transport.DialContext != nil {
+		return transport.DialContext
+	}
+	return (&net.Dialer{Timeout: insecureProbeTimeout}).DialContext
+}
+
+// proxyFunc selects the proxy of a request, as http.Transport.Proxy does.
+type proxyFunc func(*http.Request) (*url.URL, error)
+
+// clientProxy returns the same proxy settings the registry HTTP client uses.
+func clientProxy() proxyFunc {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+		return transport.Proxy
+	}
+	return http.ProxyFromEnvironment
+}
+
+// applies reports whether requests to scheme://address use a proxy.
+func (p proxyFunc) applies(scheme, address string) bool {
+	if p == nil {
+		return false
+	}
+	proxyURL, err := p(&http.Request{URL: &url.URL{Scheme: scheme, Host: address}})
+	return err == nil && proxyURL != nil
+}
+
+// probeInsecurePlainHTTP probes registry with a direct TLS handshake. proxy
+// applies only to the HTTP request on port 80.
+func probeInsecurePlainHTTP(dial onet.DialFunc, proxy proxyFunc, registry string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
+	defer cancel()
+	host, _ := splitRegistryHostPort(registry)
+	conn, err := dial(ctx, "tcp", insecureProbeAddress(registry))
+	if err != nil {
+		// HTTPS uses 443 and HTTP uses 80 when the reference has no port.
+		// A refused 443 dial can still be an HTTP registry on port 80.
+		if _, _, splitErr := net.SplitHostPort(registry); splitErr != nil {
+			return probeInsecureHTTPRegistry(dial, proxy, host)
+		}
+		// Keep HTTPS so the later request reports the connection error.
+		return false
+	}
+	defer conn.Close()
+	tlsConn := tls.Client(conn, &tls.Config{
+		InsecureSkipVerify: true,
+		ServerName:         host,
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		var recordErr tls.RecordHeaderError
+		return errors.As(err, &recordErr)
+	}
+	_ = tlsConn.Close()
+	return false
+}
+
+// probeInsecureThroughProxy probes registry with requests sent like those of
+// the registry client. ok is false when the answers are not conclusive.
+func probeInsecureThroughProxy(dial onet.DialFunc, proxy proxyFunc, registry string) (plain, ok bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
+	defer cancel()
+	var gotConn atomic.Bool
+	var connectStatus atomic.Int32
+	// A connection is handed out only after the TLS handshake with the registry.
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	})
+	transport := &http.Transport{
+		Proxy:             proxy,
+		DialContext:       dial,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+			connectStatus.Store(int32(resp.StatusCode))
+			return nil
+		},
+	}
+	if client, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport.ProxyConnectHeader = client.ProxyConnectHeader
+		transport.GetProxyConnectHeader = client.GetProxyConnectHeader
+	}
+	// RoundTrip does not follow redirects, so an answer belongs to its scheme.
+	ping := func(scheme, address string) (isRegistry bool, err error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+address+"/v2/", nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			return false, err
+		}
+		_ = resp.Body.Close()
+		return isRegistryStatus(resp.StatusCode), nil
+	}
+
+	httpsAddress, httpAddress := insecureProbeAddress(registry), insecureHTTPAddress(registry)
+	isRegistry, err := ping("https", httpsAddress)
+	// A registry that asks for a client certificate fails after the handshake.
+	// Any other status can be an error page of a proxy that intercepts TLS.
+	if isRegistry || (err != nil && gotConn.Load()) {
+		return false, true
+	}
+	// Without an HTTP proxy, this ping would go direct, which is for the direct
+	// probe to decide.
+	if !proxy.applies("http", httpAddress) {
+		return false, false
+	}
+	// An HTTP answer on the port that failed HTTPS is conclusive. Port 80 is
+	// tried only if the proxy could not reach 443, like a refused direct dial.
+	// SOCKS has no CONNECT status, only an error of this operation.
+	var opErr *net.OpError
+	unreachable := connectStatus.Load() >= http.StatusInternalServerError ||
+		(errors.As(err, &opErr) && opErr.Op == "socks connect")
+	if httpAddress == httpsAddress || unreachable {
+		isRegistry, _ = ping("http", httpAddress)
+	}
+	return isRegistry, isRegistry
+}
+
+// isRegistryStatus reports whether a /v2/ response comes from a registry. Only
+// 200 or 401 counts, matching podman.
+func isRegistryStatus(status int) bool {
+	return status == http.StatusOK || status == http.StatusUnauthorized
+}
+
+// probeInsecureHTTPRegistry reports whether host serves a registry over HTTP
+// on port 80.
+func probeInsecureHTTPRegistry(dial onet.DialFunc, proxy proxyFunc, host string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), insecureProbeTimeout)
+	defer cancel()
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: proxy, DialContext: dial},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, "80")+"/v2/", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return isRegistryStatus(resp.StatusCode)
+}
+
+// insecureProbeAddress returns the host:port dialed by the insecure probe.
+// A registry without a port uses 443. Bracketed IPv6 hosts are unwrapped so
+// JoinHostPort does not add a second pair of brackets.
+func insecureProbeAddress(registry string) string {
+	host, port := splitRegistryHostPort(registry)
+	return net.JoinHostPort(host, port)
+}
+
+// insecureHTTPAddress returns the host:port of plain HTTP requests to registry.
+func insecureHTTPAddress(registry string) string {
+	if _, _, err := net.SplitHostPort(registry); err == nil {
+		return insecureProbeAddress(registry)
+	}
+	host, _ := splitRegistryHostPort(registry)
+	return net.JoinHostPort(host, "80")
+}
+
+func splitRegistryHostPort(registry string) (host, port string) {
+	host, port, err := net.SplitHostPort(registry)
+	if err != nil {
+		return strings.Trim(registry, "[]"), "443"
+	}
+	return host, port
 }
 
 // newClientBuilder returns a ClientBuilder for the primary registry in props.
@@ -200,6 +585,12 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 // configuration it is nil and that file is not read.
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
+	downgraded := remo.insecureDowngraded(props.Reference.Registry)
+	// Any --header is refused, not only Authorization: Cookie and custom
+	// headers such as X-Api-Key can carry secrets too and cannot all be named.
+	if downgraded && (!cred.IsEmpty() || len(remo.headers) != 0) {
+		return nil, remo.downgradedCredentialError(props.Reference.Registry)
+	}
 	if !cred.IsEmpty() {
 		// ClientBuilder limits this credential to the primary registry host.
 		props.Credential = cred
@@ -258,6 +649,10 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 			store = credentials.NewStoreWithFallbacks(store, fallbackStore)
 		}
 		builder.CredentialStore = store
+	}
+	if downgraded && builder.CredentialStore != nil {
+		builder.CredentialStore = newDowngradedCredentialGuard(builder.CredentialStore,
+			props.Reference.Registry, remo.downgradedCredentialError(props.Reference.Registry))
 	}
 	return builder, nil
 }

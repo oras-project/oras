@@ -638,8 +638,11 @@ bar
 
 When using `oras repo tags` with the `--format` flag, the JSON output contains the following fields:
 
+- `registry`: The name of the registry (e.g., `example.com`)
+- `repository`: The name of the repository in the registry
 - `tags`: A list of tags available in the specified repository
 
+`registry` and `repository` are empty when the target is an OCI image layout and no repository is given.
 
 The JSON schema for the output is as follows:
 
@@ -649,6 +652,14 @@ The JSON schema for the output is as follows:
   "title": "JSON Output of Tags in a Repository",
   "type": "object",
   "properties": {
+    "registry": {
+      "type": "string",
+      "description": "The registry name"
+    },
+    "repository": {
+      "type": "string",
+      "description": "The repository name"
+    },
     "tags": {
       "type": "array",
       "description": "List of tags in the repository",
@@ -657,7 +668,7 @@ The JSON schema for the output is as follows:
       }
     }
   },
-  "required": ["tags"],
+  "required": ["registry", "repository", "tags"],
   "additionalProperties": false
 }
 ```
@@ -667,6 +678,8 @@ For example, to list all tags in a repository and format the output as JSON:
 ```console
 $ oras repo tags localhost:5000/test --format json
 {
+  "registry": "localhost:5000",
+  "repository": "test",
   "tags": [
     "latest",
     "v1.0",

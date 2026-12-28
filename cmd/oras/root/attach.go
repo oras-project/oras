@@ -19,11 +19,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
+	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -32,8 +34,9 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
-	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/graph"
 	"oras.land/oras/internal/registryutil"
 )
@@ -46,11 +49,10 @@ type attachOptions struct {
 	option.Platform
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
 	artifactType      string
 	manifestConfigRef string
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func attachCmd() *cobra.Command {
@@ -126,17 +128,15 @@ func attachCmd() *cobra.Command {
 			return err
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runAttach(cmd, &opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "`path` of image config file")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	opts.FlagDescription = "attach to an arch-specific subject"
 	_ = cmd.MarkFlagRequired("artifact-type")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.Concurrency.Concurrency = 5
 	opts.EnableDistributionSpecFlag()
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
@@ -147,6 +147,9 @@ func attachCmd() *cobra.Command {
 // buildAttachPackOpts assembles a PackManifestOptions from the resolved
 // attach options, subject descriptor, and layer descriptors.
 func buildAttachPackOpts(opts *attachOptions, subject ocispec.Descriptor, descs []ocispec.Descriptor) oras.PackManifestOptions {
+	// The resolved descriptor can carry fields of its index entry, such as the
+	// tag in an OCI image layout, that do not belong in the attached manifest.
+	subject = descriptor.Plain(subject)
 	return oras.PackManifestOptions{
 		Subject:             &subject,
 		ConfigAnnotations:   opts.Annotations[option.AnnotationConfig],
@@ -155,15 +158,26 @@ func buildAttachPackOpts(opts *attachOptions, subject ocispec.Descriptor, descs 
 	}
 }
 
-func runAttach(cmd *cobra.Command, opts *attachOptions) error {
-	ctx, logger := command.GetLogger(cmd, &opts.Common)
+// Validate checks that the parsed options have content to attach.
+func (opts *attachOptions) Validate() error {
 	// A config file given with --config is content too, as it is for oras push.
 	if len(opts.FileRefs) == 0 && opts.manifestConfigRef == "" && len(opts.Annotations[option.AnnotationManifest]) == 0 {
 		return &oerrors.Error{
 			Err:            errors.New(`neither file nor annotation provided in the command`),
-			Usage:          fmt.Sprintf("%s %s", cmd.Parent().CommandPath(), cmd.Use),
 			Recommendation: `To attach to an existing artifact, please provide files via argument, a config file via flag "--config" or annotations via flag "--annotation". Run "oras attach -h" for more options and examples`,
 		}
+	}
+	return nil
+}
+
+func runAttach(cmd *cobra.Command, opts *attachOptions) error {
+	ctx, logger := command.GetLogger(cmd, &opts.Common)
+	if err := opts.Validate(); err != nil {
+		var oerr *oerrors.Error
+		if errors.As(err, &oerr) {
+			oerr.Usage = fmt.Sprintf("%s %s", cmd.Parent().CommandPath(), cmd.Use)
+		}
+		return err
 	}
 
 	// prepare manifest
@@ -186,15 +200,19 @@ func runAttach(cmd *cobra.Command, opts *attachOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to resolve %s: %w", opts.Reference, err)
 	}
-	statusHandler, metadataHandler, err := display.NewAttachHandler(opts.Printer, opts.Format, opts.TTY, store)
+	// Pack in memory, since the file store writes a generated config that has a
+	// title to the working directory.
+	memoryStore := memory.New()
+	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+	statusHandler, metadataHandler, err := display.NewAttachHandler(opts.Printer, opts.Format, opts.TTY, union)
 	if err != nil {
 		return err
 	}
-	_, err = doAttach(ctx, opts, store, dst, subject, statusHandler, metadataHandler)
+	_, err = doAttach(ctx, opts, store, memoryStore, dst, subject, statusHandler, metadataHandler)
 	return err
 }
 
-func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst oras.GraphTarget, subject ocispec.Descriptor, statusHandler status.AttachHandler, metadataHandler metadata.AttachHandler) (ocispec.Descriptor, error) {
+func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memoryStore *memory.Store, dst oras.GraphTarget, subject ocispec.Descriptor, statusHandler status.AttachHandler, metadataHandler metadata.AttachHandler) (ocispec.Descriptor, error) {
 	t, err := opts.ReproducibleTime()
 	if err != nil {
 		return ocispec.Descriptor{}, err
@@ -206,36 +224,30 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	var configDesc *ocispec.Descriptor
 	var config *titledConfig
 	if opts.manifestConfigRef != "" {
-		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
+		desc, titled, err := loadConfig(ctx, store, opts.manifestConfigRef, opts.Annotations[option.AnnotationConfig])
 		if err != nil {
 			return ocispec.Descriptor{}, err
 		}
-		if cfgMediaType == "" {
-			// "config.json:" names no media type: use the same default as
-			// "config.json", instead of the layer media type that the file
-			// store gives a file pushed without one.
-			cfgMediaType = oras.MediaTypeUnknownConfig
-		}
-		// Add the config under its title, if one is set, so that the file
-		// store can find it by the name in the config descriptor.
-		configAnnotations := opts.Annotations[option.AnnotationConfig]
-		name := option.AnnotationConfig
-		if title := configAnnotations[ocispec.AnnotationTitle]; title != "" {
-			name = title
-		}
-		desc, err := addFile(ctx, store, name, cfgMediaType, path)
-		if err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		desc.Annotations = configAnnotations
 		configDesc = &desc
-		if name != option.AnnotationConfig {
-			config = &titledConfig{title: name, path: path, desc: desc}
-		}
+		config = titled
 	}
 
 	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler, config)
 	if err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	if title := opts.Annotations[option.AnnotationConfig][ocispec.AnnotationTitle]; configDesc == nil && title != "" {
+		// The generated empty config can share its title only with a layer that
+		// has the same content.
+		for _, desc := range descs {
+			name := desc.Annotations[ocispec.AnnotationTitle]
+			if sameTitlePath(name, title) && desc.Digest != ocispec.DescriptorEmptyJSON.Digest {
+				return ocispec.Descriptor{}, fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
+			}
+		}
+	}
+
+	if err := validateTitlePaths(slices.Values(descs), configDesc, opts.Annotations[option.AnnotationConfig]); err != nil {
 		return ocispec.Descriptor{}, err
 	}
 
@@ -246,9 +258,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	}
 	graphCopyOptions := oras.DefaultCopyGraphOptions
 	graphCopyOptions.Concurrency = opts.Concurrency.Concurrency
-	graphCopyOptions.OnCopySkipped = statusHandler.OnCopySkipped
-	graphCopyOptions.PreCopy = statusHandler.PreCopy
-	graphCopyOptions.PostCopy = statusHandler.PostCopy
+	status.ApplyTo(statusHandler, &graphCopyOptions)
 
 	packOpts := buildAttachPackOpts(opts, subject, descs)
 	packOpts.ConfigDescriptor = configDesc
@@ -256,7 +266,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 	opts.ApplyReproducible(&packOpts)
 
 	pack := func() (ocispec.Descriptor, error) {
-		return oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, opts.artifactType, packOpts)
+		return oras.PackManifest(ctx, memoryStore, oras.PackManifestVersion1_1, opts.artifactType, packOpts)
 	}
 
 	copyFunc := func(root ocispec.Descriptor) error {
@@ -274,21 +284,23 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, dst o
 			}
 			return content.Successors(ctx, fetcher, node)
 		}
-		err := oras.CopyGraph(ctx, store, dst, root, graphCopyOptions)
+		err := oras.CopyGraph(ctx, contentutil.MultiReadOnlyTarget(memoryStore, store), dst, root, graphCopyOptions)
 		return oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 	}
 
 	// Attach
-	root, err := doPush(dst, stopTrack, pack, copyFunc)
+	root, err := doPush(stopTrack, pack, copyFunc)
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-	metadataHandler.OnAttached(&opts.Target, root, subject)
+	if err := metadataHandler.OnAttached(&opts.Target, root, subject); err != nil {
+		return ocispec.Descriptor{}, err
+	}
 	err = metadataHandler.Render()
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
 
 	// Export manifest
-	return root, opts.ExportManifest(ctx, store, root)
+	return root, opts.ExportManifest(ctx, memoryStore, root)
 }

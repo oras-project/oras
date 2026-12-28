@@ -1,0 +1,87 @@
+/*
+Copyright The ORAS Authors.
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package option
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"oras.land/oras/internal/repository"
+)
+
+// SplitTaggedReference splits a reference in the form of
+// <name>:<tag1>,<tag2>,... into the reference with the first tag and the extra
+// tags. The extra tags are not validated, see Target.ParseExtraTags.
+func SplitTaggedReference(raw string) (reference string, extraTags []string) {
+	refs := strings.Split(raw, ",")
+	return refs[0], refs[1:]
+}
+
+// ParseExtraTags returns the extra tags to add to the target, without repeats
+// and without the tag that the target refers to already. It returns an error if
+// any of them is invalid. The target must have been parsed.
+func (target *Target) ParseExtraTags(tags []string) ([]string, error) {
+	tags = target.UniqueExtraTags(tags)
+	if err := ValidateExtraTags(tags); err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+// ParseTaggedRepository parses a reference in the form of
+// <registry>/<repository>[:<tag1>,<tag2>,...] into the repository and its tags,
+// without repeats. A digest is not supported.
+func ParseTaggedRepository(raw string) (string, []string, error) {
+	// validate input
+	if raw == "" {
+		return "", nil, errors.New("artifact reference cannot be empty")
+	}
+	// reject digest references early
+	if strings.ContainsRune(raw, '@') {
+		return "", nil, fmt.Errorf("digest references are not supported: %q", raw)
+	}
+	mainRef, extraTags := SplitTaggedReference(raw)
+	// A trailing ':' denotes an empty tag. oras-go v3 rejects it as a missing
+	// tag, so strip it before parsing; an empty main tag combined with extra
+	// tags is still rejected below.
+	mainRef = strings.TrimSuffix(mainRef, ":")
+
+	// validate repository
+	parsedRepo, err := repository.ParseReference(mainRef)
+	if err != nil {
+		return "", nil, fmt.Errorf("invalid reference %q: %w", mainRef, err)
+	}
+	mainTag := parsedRepo.Tag
+	parsedRepo.Tag = "" // clear the tag
+	repo := parsedRepo.String()
+	if mainTag == "" && len(extraTags) == 0 {
+		// no tags
+		return repo, nil, nil
+	}
+
+	// validate each tag
+	tags := UniqueTags(append([]string{mainTag}, extraTags...))
+	for _, tag := range tags {
+		if tag == "" {
+			return "", nil, fmt.Errorf("empty tag in reference %q", raw)
+		}
+		if err := validateTag(tag); err != nil {
+			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, raw, err)
+		}
+	}
+	return repo, tags, nil
+}

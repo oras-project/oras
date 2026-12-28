@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -32,7 +33,7 @@ func TestTerminal_Parse(t *testing.T) {
 	defer func() { _ = device.Close() }()
 	opts := Terminal{
 		noTTY: false,
-		TTY:   device,
+		TTY:   console.NewFileTerminal(device),
 	}
 	// TTY output
 	if err := opts.Parse(&cobra.Command{}); err != nil {
@@ -41,14 +42,14 @@ func TestTerminal_Parse(t *testing.T) {
 }
 
 func TestTerminal_DisableTTY(t *testing.T) {
-	testTTY := &os.File{}
+	testTTY := console.NewFileTerminal(&os.File{})
 	tests := []struct {
 		name        string
 		debug       bool
 		toSTDOUT    bool
 		noTTY       bool
 		ttyEnforced bool
-		expectedTTY *os.File
+		expectedTTY console.Terminal
 	}{
 		{
 			"output to STDOUT, --no-tty flag not used, reset TTY", false, false, true, false, nil,

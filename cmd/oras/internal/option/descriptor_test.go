@@ -16,12 +16,8 @@ limitations under the License.
 package option
 
 import (
-	"encoding/json"
-	"reflect"
 	"testing"
 
-	"github.com/opencontainers/go-digest"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/pflag"
 )
 
@@ -30,30 +26,5 @@ func TestDescriptor_ApplyFlags(t *testing.T) {
 	ApplyFlags(&test, pflag.NewFlagSet("oras-test", pflag.ExitOnError))
 	if test.OutputDescriptor != false {
 		t.Fatalf("expecting OutputDescriptor to be false but got: %v", test.OutputDescriptor)
-	}
-}
-
-func TestDescriptor_Marshal(t *testing.T) {
-	// generate test content
-	blob := []byte("hello world")
-	desc := ocispec.Descriptor{
-		MediaType: "test",
-		Digest:    digest.FromBytes(blob),
-		Size:      int64(len(blob)),
-	}
-	want, err := json.Marshal(desc)
-	if err != nil {
-		t.Fatal("error calling json.Marshal(), error =", err)
-	}
-
-	opts := Descriptor{
-		OutputDescriptor: true,
-	}
-	got, err := opts.Marshal(desc)
-	if err != nil {
-		t.Fatal("Descriptor.Marshal() error =", err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Descriptor.Marshal() got %v, want %v", got, want)
 	}
 }

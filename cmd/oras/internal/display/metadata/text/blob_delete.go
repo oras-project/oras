@@ -16,6 +16,7 @@ limitations under the License.
 package text
 
 import (
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
@@ -41,6 +42,6 @@ func (h *BlobDeleteHandler) OnBlobMissing() error {
 }
 
 // OnBlobDeleted implements BlobDeleteHandler.
-func (h *BlobDeleteHandler) OnBlobDeleted() error {
+func (h *BlobDeleteHandler) OnBlobDeleted(ocispec.Descriptor) error {
 	return h.printer.Println("Deleted", h.target.GetDisplayReference())
 }

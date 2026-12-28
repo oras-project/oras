@@ -32,14 +32,12 @@ type RecordingRestoreStatusHandler struct {
 	PreCopyErr error
 }
 
-func (h *RecordingRestoreStatusHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	h.Recorder.Record("StartTracking")
-	return gt, nil
-}
-
-func (h *RecordingRestoreStatusHandler) StopTracking() error {
-	h.Recorder.Record("StopTracking")
-	return nil
+func (h *RecordingRestoreStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	h.Recorder.Record("TrackTarget")
+	return gt, func() error {
+		h.Recorder.Record("StopTrackTarget")
+		return nil
+	}, nil
 }
 
 func (h *RecordingRestoreStatusHandler) OnCopySkipped(context.Context, ocispec.Descriptor) error {
@@ -65,6 +63,7 @@ type RecordingRestoreMetadataHandler struct {
 	RepositoriesSkippedErr error
 	ArtifactPushedErr      error
 	CompletedErr           error
+	StoppedErr             error
 }
 
 func (h *RecordingRestoreMetadataHandler) OnTarLoaded(string, int64) error {
@@ -87,10 +86,15 @@ func (h *RecordingRestoreMetadataHandler) OnArtifactPushed(string, string, int) 
 	return h.ArtifactPushedErr
 }
 
-func (h *RecordingRestoreMetadataHandler) OnRestoreCompleted(int, string, time.Duration) error {
+func (h *RecordingRestoreMetadataHandler) OnRestoreCompleted(int, []string, time.Duration) error {
 	h.Recorder.Record("OnRestoreCompleted")
 	return h.CompletedErr
 }
 
-var _ status.RestoreHandler = (*RecordingRestoreStatusHandler)(nil)
+func (h *RecordingRestoreMetadataHandler) OnRestoreStopped(int, int, []metadata.RestoreRegistryResult) error {
+	h.Recorder.Record("OnRestoreStopped")
+	return h.StoppedErr
+}
+
+var _ status.CopyStatusHandler = (*RecordingRestoreStatusHandler)(nil)
 var _ metadata.RestoreHandler = (*RecordingRestoreMetadataHandler)(nil)

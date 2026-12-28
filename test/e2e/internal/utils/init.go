@@ -16,10 +16,13 @@ limitations under the License.
 package utils
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -38,6 +41,13 @@ var FallbackHost string
 
 // ZOTHost points to the zot service where E2E specs will be run against.
 var ZOTHost string
+
+// e2eContainersHome is a per-process home used only by backup and restore, so
+// those commands do not read the machine's registries.conf, policy.json, or
+// certs.d. Credentials are written into that home as a plain Docker config,
+// because a credential helper such as Docker Desktop cannot read the store
+// after HOME changes.
+var e2eContainersHome string
 
 func init() {
 	Host = os.Getenv(RegHostKey)
@@ -140,5 +150,134 @@ func init() {
 			fmt.Fprintf(os.Stderr, "Login to %s failed:\n%s\n", ZOTHost, string(output))
 		}
 		gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
+
+		setupE2EContainersHome()
+		writeE2EDockerAuth(Host, Username, Password)
+		writeE2EDockerAuth(FallbackHost, Username, Password)
+		writeE2EDockerAuth(ZOTHost, Username, Password)
+		// backup and restore no longer take --plain-http. Localhost is still
+		// detected automatically; other HTTP hosts need registries.conf.
+		if os.Getenv("ORAS_E2E_PLAIN_HTTP") == "true" {
+			WriteE2ERegistriesDropIn("oras-e2e-plain-http.conf", E2ERegistryDropIn(Host)+E2ERegistryDropIn(FallbackHost)+E2ERegistryDropIn(ZOTHost))
+		}
+	})
+}
+
+func setupE2EContainersHome() {
+	home, err := os.MkdirTemp("", fmt.Sprintf("oras-e2e-containers-%d-", GinkgoParallelProcess()))
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	e2eContainersHome = home
+	DeferCleanup(func() {
+		_ = os.RemoveAll(home)
+	})
+
+	// User policy.json is read before the system file, so this keeps a
+	// machine policy from refusing backup and restore.
+	policyDir := filepath.Join(home, ".config", "containers")
+	gomega.Expect(os.MkdirAll(policyDir, 0o700)).To(gomega.Succeed())
+	gomega.Expect(os.WriteFile(filepath.Join(policyDir, "policy.json"), []byte(`{"default":[{"type":"insecureAcceptAnything"}]}`), 0o600)).To(gomega.Succeed())
+}
+
+// BackupRestoreEnv returns the environment for backup and restore: an isolated
+// containers home with its own Docker config.
+func BackupRestoreEnv() []string {
+	env := os.Environ()
+	env = append(env,
+		"HOME="+e2eContainersHome,
+		"DOCKER_CONFIG="+filepath.Join(e2eContainersHome, ".docker"),
+		"XDG_CONFIG_HOME="+filepath.Join(e2eContainersHome, ".config"),
+	)
+	return env
+}
+
+// writeE2EDockerAuth stores a registry credential in the isolated backup/restore
+// Docker config. The suite login still uses the real config for other commands.
+func writeE2EDockerAuth(registry, username, password string) {
+	if e2eContainersHome == "" || registry == "" || username == "" {
+		return
+	}
+	dir := filepath.Join(e2eContainersHome, ".docker")
+	gomega.Expect(os.MkdirAll(dir, 0o700)).To(gomega.Succeed())
+	path := filepath.Join(dir, "config.json")
+
+	cfg := map[string]any{}
+	if data, err := os.ReadFile(path); err == nil {
+		gomega.Expect(json.Unmarshal(data, &cfg)).To(gomega.Succeed())
+	} else {
+		gomega.Expect(os.IsNotExist(err)).To(gomega.BeTrue())
+	}
+	auths, _ := cfg["auths"].(map[string]any)
+	if auths == nil {
+		auths = map[string]any{}
+	}
+	auths[registry] = map[string]string{
+		"auth": base64.StdEncoding.EncodeToString([]byte(username + ":" + password)),
+	}
+	cfg["auths"] = auths
+	data, err := json.Marshal(cfg)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect(os.WriteFile(path, data, 0o600)).To(gomega.Succeed())
+}
+
+// rememberE2ELogin copies a successful e2e login into the isolated backup/restore
+// Docker config, so a later backup can use a host that was not logged in during setup.
+func rememberE2ELogin(args []string) {
+	if e2eContainersHome == "" || len(args) < 2 || args[0] != "login" {
+		return
+	}
+	registry := ""
+	username := Username
+	password := Password
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "-u", "--username":
+			if i+1 < len(args) {
+				username = args[i+1]
+				i++
+			}
+		case "-p", "--password":
+			if i+1 < len(args) {
+				password = args[i+1]
+				i++
+			}
+		default:
+			if registry == "" && !strings.HasPrefix(args[i], "-") {
+				registry = args[i]
+			}
+		}
+	}
+	writeE2EDockerAuth(registry, username, password)
+}
+
+// E2ERegistryDropIn returns a registries.conf entry for host. When the suite
+// talks HTTP to a non-localhost registry, the entry also sets insecure = true.
+// Later drop-ins replace the whole entry, so every file that names the host
+// must repeat that setting.
+func E2ERegistryDropIn(host string, fields ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[[registry]]\nlocation = %q\n", host)
+	if os.Getenv("ORAS_E2E_PLAIN_HTTP") == "true" {
+		b.WriteString("insecure = true\n")
+	}
+	for _, field := range fields {
+		b.WriteString(field)
+		if !strings.HasSuffix(field, "\n") {
+			b.WriteByte('\n')
+		}
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
+// WriteE2ERegistriesDropIn writes a registries.conf drop-in into the isolated
+// backup/restore home and removes it afterwards.
+func WriteE2ERegistriesDropIn(name, content string) {
+	gomega.Expect(e2eContainersHome).NotTo(gomega.BeEmpty())
+	dir := filepath.Join(e2eContainersHome, ".config", "containers", "registries.conf.d")
+	gomega.Expect(os.MkdirAll(dir, 0o700)).To(gomega.Succeed())
+	path := filepath.Join(dir, name)
+	gomega.Expect(os.WriteFile(path, []byte(content), 0o600)).To(gomega.Succeed())
+	DeferCleanup(func() {
+		_ = os.Remove(path)
 	})
 }

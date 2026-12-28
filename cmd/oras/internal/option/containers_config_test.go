@@ -18,9 +18,12 @@ package option
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,15 +33,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
+	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/spf13/cobra"
 )
 
 // useContainersConfig enables the containers configuration for the test and
@@ -655,5 +661,955 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 	}
 	if got := transport.Header.Values("X-Empty"); len(got) != 0 {
 		t.Errorf("Header[X-Empty] = %q, want no values", got)
+	}
+}
+
+func TestRemote_containersRegistryConfigWithoutEnv(t *testing.T) {
+	useContainersConfig(t, rewriteRegistriesConf)
+	t.Setenv(ContainersConfigEnv, "")
+	opts := Remote{containersRegistryConfig: true, plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if got, want := repo.Reference().Registry, "localhost:5000"; got != want {
+		t.Errorf("registry = %q, want %q: backup/restore must read registries.conf without %s", got, want, ContainersConfigEnv)
+	}
+}
+
+func TestRemote_insecureRegistryFallsBackToPlainHTTP(t *testing.T) {
+	const manifest = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/app/manifests/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		w.Header().Set("Content-Length", fmt.Sprint(len(manifest)))
+		w.Header().Set("Docker-Content-Digest", digest.FromString(manifest).String())
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(manifest))
+		}
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want registries.conf insecure to fall back to HTTP")
+	}
+	if _, err := repo.Resolve(context.Background(), "v1"); err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+}
+
+func TestRemote_insecureRegistryKeepsHTTPS(t *testing.T) {
+	const manifest = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/app/manifests/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		w.Header().Set("Content-Length", fmt.Sprint(len(manifest)))
+		w.Header().Set("Docker-Content-Digest", digest.FromString(manifest).String())
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(manifest))
+		}
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = true, want registries.conf insecure to keep HTTPS when TLS succeeds")
+	}
+	if _, err := repo.Resolve(context.Background(), "v1"); err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+}
+
+func TestRemote_plainHTTPDoesNotApplyToMirrors(t *testing.T) {
+	useContainersConfig(t, `
+[[registry]]
+location = "primary.example"
+
+[[registry.mirror]]
+location = "mirror.example"
+`)
+	opts := Remote{plainHTTP: plainHTTPEnabled}
+	props := repositoryProperties(t, "primary.example/app")
+	if _, err := opts.configuredClientBuilder(props, Common{}, logrus.New(), nil); err != nil {
+		t.Fatalf("configuredClientBuilder() error = %v", err)
+	}
+	if !props.Transport.PlainHTTP {
+		t.Fatal("primary PlainHTTP = false, want --plain-http")
+	}
+	if len(props.Mirrors) != 1 {
+		t.Fatalf("mirrors = %d, want 1", len(props.Mirrors))
+	}
+	if props.Mirrors[0].Transport.PlainHTTP {
+		t.Fatal("mirror PlainHTTP = true, want --plain-http to stay on the primary registry")
+	}
+}
+
+func TestRemote_localhostMirrorKeepsPlainHTTP(t *testing.T) {
+	useContainersConfig(t, `
+[[registry]]
+location = "primary.example"
+
+[[registry.mirror]]
+location = "localhost:5000"
+`)
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	props := repositoryProperties(t, "primary.example/app")
+	if _, err := opts.configuredClientBuilder(props, Common{}, logrus.New(), nil); err != nil {
+		t.Fatalf("configuredClientBuilder() error = %v", err)
+	}
+	if props.Transport.PlainHTTP {
+		t.Fatal("primary PlainHTTP = true, want HTTPS for a non-localhost registry")
+	}
+	if len(props.Mirrors) != 1 {
+		t.Fatalf("mirrors = %d, want 1", len(props.Mirrors))
+	}
+	if !props.Mirrors[0].Transport.PlainHTTP {
+		t.Fatal("mirror PlainHTTP = false, want localhost auto-detection")
+	}
+}
+
+func TestRemote_insecureMirrorFallsBackToPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = "primary.example"
+
+[[registry.mirror]]
+location = %q
+insecure = true
+`, u.Host))
+	opts := Remote{plainHTTP: plainHTTPEnabled}
+	props := repositoryProperties(t, "primary.example/app")
+	if _, err := opts.configuredClientBuilder(props, Common{}, logrus.New(), nil); err != nil {
+		t.Fatalf("configuredClientBuilder() error = %v", err)
+	}
+	if len(props.Mirrors) != 1 {
+		t.Fatalf("mirrors = %d, want 1", len(props.Mirrors))
+	}
+	if !props.Mirrors[0].Transport.PlainHTTP {
+		t.Fatal("mirror PlainHTTP = false, want registries.conf insecure to fall back to HTTP")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_handshakeFailureKeepsHTTPS(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}()
+
+	if probeInsecurePlainHTTP((&net.Dialer{}).DialContext, nil, ln.Addr().String()) {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when the TLS handshake fails without a plaintext reply")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_plaintextFallsBackToHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !probeInsecurePlainHTTP((&net.Dialer{}).DialContext, nil, u.Host) {
+		t.Fatal("probeInsecurePlainHTTP() = false, want HTTP for a plaintext reply")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_tlsKeepsHTTPS(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP((&net.Dialer{}).DialContext, nil, u.Host) {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when TLS succeeds")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortFallsBackToHTTPOnPort80(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v2/" {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(status)
+			}))
+			defer ts.Close()
+			u, err := url.Parse(ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), nil, "registry.test") {
+				t.Fatalf("probeInsecurePlainHTTP() = false, want HTTP when 443 is refused and /v2/ returns %d on port 80", status)
+			}
+		})
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenPort80IsNotARegistry(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), nil, "registry.test") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when port 80 is not a registry")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenPort80IsDown(t *testing.T) {
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", ""), nil, "registry.test") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when 443 and port 80 are both unreachable")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_noPortKeepsHTTPSWhenTLSSucceeds(t *testing.T) {
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsServer.Close()
+	tlsURL, err := url.Parse(tlsServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpServer.Close()
+	httpURL, err := url.Parse(httpServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP(tlsURL.Host, httpURL.Host), nil, "registry.test") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when TLS on 443 succeeds")
+	}
+}
+
+func TestProbeInsecurePlainHTTP_explicitPortDoesNotTryPort80(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeInsecurePlainHTTP(dialNoPortHTTPSOrHTTP("", u.Host), nil, "registry.test:443") {
+		t.Fatal("probeInsecurePlainHTTP() = true, want HTTPS when the reference names port 443")
+	}
+}
+
+// dialNoPortHTTPSOrHTTP maps a no-port registry probe: :443 to httpsAddr and
+// :80 to httpAddr. An empty address refuses that port.
+func dialNoPortHTTPSOrHTTP(httpsAddr, httpAddr string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		var target string
+		switch port {
+		case "443":
+			target = httpsAddr
+		case "80":
+			target = httpAddr
+		default:
+			return nil, fmt.Errorf("unexpected dial %s", address)
+		}
+		if target == "" {
+			return nil, errors.New("connection refused")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, target)
+	}
+}
+
+// probeProxy is an HTTP proxy for the insecure probe tests. It maps registry
+// addresses to test servers and answers failStatus for CONNECT to any other.
+type probeProxy struct {
+	tunnels    map[string]string
+	failStatus int
+	http       map[string]http.HandlerFunc
+	requests   atomic.Int32
+}
+
+func (p *probeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.requests.Add(1)
+	if r.Method != http.MethodConnect {
+		if handler, ok := p.http[r.Host]; ok {
+			handler(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	target, ok := p.tunnels[r.Host]
+	if !ok {
+		w.WriteHeader(p.failStatus)
+		return
+	}
+	upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", target)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer upstream.Close()
+	w.WriteHeader(http.StatusOK)
+	downstream, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer downstream.Close()
+	go func() {
+		_, _ = io.Copy(upstream, rw)
+	}()
+	_, _ = io.Copy(downstream, upstream)
+}
+
+func TestRemote_probeInsecurePlainHTTP_proxy(t *testing.T) {
+	registry := func(http.ResponseWriter, *http.Request) {}
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(registry))
+	defer tlsServer.Close()
+	httpServer := httptest.NewServer(http.HandlerFunc(registry))
+	defer httpServer.Close()
+	certServer := httptest.NewUnstartedServer(http.HandlerFunc(registry))
+	certServer.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	certServer.StartTLS()
+	defer certServer.Close()
+	// interceptor stands for a proxy that ends TLS itself and reports in the
+	// tunnel that it cannot reach the registry.
+	interceptor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer interceptor.Close()
+	tlsAddr := tlsServer.Listener.Addr().String()
+	httpAddr := httpServer.Listener.Addr().String()
+
+	both, httpsOnly, httpOnly := []string{"https", "http"}, []string{"https"}, []string{"http"}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	tests := []struct {
+		name     string
+		registry string
+		// proxied names the schemes that use the proxy.
+		proxied []string
+		proxy   *probeProxy
+		// direct maps addresses reachable without the proxy. An empty target
+		// never answers, and any other address is refused.
+		direct map[string]string
+		// slow delays direct connections until the proxy has been asked.
+		slow bool
+		want bool
+		// unused means that the direct answer is enough.
+		unused bool
+	}{
+		{
+			name:     "HTTPS through the proxy wins over a direct HTTP answer",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": tlsAddr}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "HTTP registry behind the proxy",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy: &probeProxy{
+				tunnels: map[string]string{"registry.test:5000": httpAddr},
+				http:    map[string]http.HandlerFunc{"registry.test:5000": status(http.StatusUnauthorized)},
+			},
+			want: true,
+		},
+		{
+			name:     "HTTP registry behind a proxy that allows CONNECT only to 443",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusForbidden,
+				http:       map[string]http.HandlerFunc{"registry.test:5000": registry},
+			},
+			want: true,
+		},
+		{
+			name:     "HTTPS registry that requires a client certificate",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": certServer.Listener.Addr().String()}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "TLS error page of the proxy keeps the direct HTTP answer",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": interceptor.Listener.Addr().String()}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     true,
+		},
+		{
+			name:     "HTTP registry on port 80 behind the proxy",
+			registry: "registry.test",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusServiceUnavailable,
+				http:       map[string]http.HandlerFunc{"registry.test:80": registry},
+			},
+			want: true,
+		},
+		{
+			name:     "redirect on port 80 is not a registry",
+			registry: "registry.test",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusServiceUnavailable,
+				http: map[string]http.HandlerFunc{
+					"registry.test:80": http.RedirectHandler("http://other.test/v2/", http.StatusFound).ServeHTTP,
+					"other.test":       registry,
+				},
+			},
+			want: false,
+		},
+		{
+			name:     "refused CONNECT to 443 is not an HTTP answer",
+			registry: "registry.test",
+			proxied:  both,
+			proxy: &probeProxy{
+				failStatus: http.StatusForbidden,
+				http:       map[string]http.HandlerFunc{"registry.test:80": registry},
+			},
+			want: false,
+		},
+		{
+			name:     "plaintext in the tunnel that is not a registry",
+			registry: "registry.test:5000",
+			proxied:  both,
+			proxy: &probeProxy{
+				tunnels: map[string]string{"registry.test:5000": httpAddr},
+				http:    map[string]http.HandlerFunc{"registry.test:5000": status(http.StatusProxyAuthRequired)},
+			},
+			want: false,
+		},
+		{
+			name:     "direct HTTP answer is enough with an HTTPS proxy only",
+			registry: "registry.test:5000",
+			proxied:  httpsOnly,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:5000": tlsAddr}},
+			direct:   map[string]string{"registry.test:5000": httpAddr},
+			want:     true,
+			unused:   true,
+		},
+		{
+			name:     "HTTPS proxy only with a direct route that never answers",
+			registry: "registry.test",
+			proxied:  httpsOnly,
+			proxy:    &probeProxy{tunnels: map[string]string{"registry.test:443": tlsAddr}},
+			direct:   map[string]string{"registry.test:443": "", "registry.test:80": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "HTTPS proxy only with a failing proxy and a slow direct route",
+			registry: "registry.test",
+			proxied:  httpsOnly,
+			proxy:    &probeProxy{failStatus: http.StatusServiceUnavailable},
+			direct:   map[string]string{"registry.test:443": tlsAddr, "registry.test:80": httpAddr},
+			slow:     true,
+			want:     false,
+		},
+		{
+			name:     "refused CONNECT keeps the direct HTTP answer on port 80",
+			registry: "registry.test",
+			proxied:  both,
+			proxy:    &probeProxy{failStatus: http.StatusForbidden},
+			direct:   map[string]string{"registry.test:80": httpAddr},
+			want:     true,
+		},
+		{
+			name:     "refused CONNECT keeps the direct HTTPS answer",
+			registry: "registry.test",
+			proxied:  both,
+			proxy:    &probeProxy{failStatus: http.StatusBadGateway},
+			direct:   map[string]string{"registry.test:443": tlsAddr, "registry.test:80": httpAddr},
+			want:     false,
+		},
+		{
+			name:     "HTTP proxy only",
+			registry: "registry.test",
+			proxied:  httpOnly,
+			proxy:    &probeProxy{http: map[string]http.HandlerFunc{"registry.test:80": registry}},
+			want:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proxy := httptest.NewServer(tt.proxy)
+			defer proxy.Close()
+			proxyURL, err := url.Parse(proxy.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxies := make(map[string]*url.URL)
+			for _, scheme := range tt.proxied {
+				proxies[scheme] = proxyURL
+			}
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = func(r *http.Request) (*url.URL, error) {
+					return proxies[r.URL.Scheme], nil
+				}
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address != proxyURL.Host {
+						for tt.slow && tt.proxy.requests.Load() == 0 && ctx.Err() == nil {
+							time.Sleep(time.Millisecond)
+						}
+						target, ok := tt.direct[address]
+						if !ok {
+							return nil, errors.New("connection refused")
+						}
+						if target == "" {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						address = target
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, address)
+				}
+			})
+			if got := (&Remote{}).probeInsecurePlainHTTP(tt.registry); got != tt.want {
+				t.Errorf("probeInsecurePlainHTTP(%q) = %v, want %v", tt.registry, got, tt.want)
+			}
+			if used := tt.proxy.requests.Load() != 0; used == tt.unused {
+				t.Errorf("probe used the proxy = %v, want %v", used, !tt.unused)
+			}
+		})
+	}
+}
+
+// newSOCKSProxy starts a SOCKS5 proxy that maps registry addresses to test
+// servers and refuses any other address.
+func newSOCKSProxy(t *testing.T, targets map[string]string) *url.URL {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	serve := func(conn net.Conn) {
+		defer conn.Close()
+		// greeting: version, number of methods, methods
+		header := make([]byte, 2)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, conn, int64(header[1])); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{5, 0})
+		// request: version, command, reserved, domain type, length, name, port
+		request := make([]byte, 5)
+		if _, err := io.ReadFull(conn, request); err != nil {
+			return
+		}
+		address := make([]byte, int(request[4])+2)
+		if _, err := io.ReadFull(conn, address); err != nil {
+			return
+		}
+		name, port := address[:request[4]], address[request[4]:]
+		target := targets[fmt.Sprintf("%s:%d", name, int(port[0])<<8|int(port[1]))]
+		upstream, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", target)
+		if target == "" || err != nil {
+			_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0}) // connection refused
+			return
+		}
+		defer upstream.Close()
+		_, _ = conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		go func() { _, _ = io.Copy(upstream, conn) }()
+		_, _ = io.Copy(conn, upstream)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	return &url.URL{Scheme: "socks5", Host: ln.Addr().String()}
+}
+
+func TestRemote_probeInsecurePlainHTTP_socksProxy(t *testing.T) {
+	registry := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	tlsServer := httptest.NewTLSServer(registry)
+	defer tlsServer.Close()
+	httpServer := httptest.NewServer(registry)
+	defer httpServer.Close()
+	otherServer := httptest.NewServer(http.NotFoundHandler())
+	defer otherServer.Close()
+	tlsAddr, httpAddr := tlsServer.Listener.Addr().String(), httpServer.Listener.Addr().String()
+
+	tests := []struct {
+		name     string
+		registry string
+		targets  map[string]string
+		want     bool
+	}{
+		{"HTTP registry on port 80", "registry.test", map[string]string{"registry.test:80": httpAddr}, true},
+		{"HTTP registry with a port", "registry.test:5000", map[string]string{"registry.test:5000": httpAddr}, true},
+		{"HTTPS registry", "registry.test", map[string]string{"registry.test:443": tlsAddr, "registry.test:80": httpAddr}, false},
+		{"port 443 that fails TLS", "registry.test", map[string]string{"registry.test:443": otherServer.Listener.Addr().String(), "registry.test:80": httpAddr}, false},
+		{"port 80 that is not a registry", "registry.test", map[string]string{"registry.test:80": otherServer.Listener.Addr().String()}, false},
+		{"unreachable registry", "registry.test", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			proxyURL := newSOCKSProxy(t, tt.targets)
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = http.ProxyURL(proxyURL)
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address != proxyURL.Host {
+						return nil, errors.New("connection refused")
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, address)
+				}
+			})
+			if got := (&Remote{}).probeInsecurePlainHTTP(tt.registry); got != tt.want {
+				t.Errorf("probeInsecurePlainHTTP(%q) = %v, want %v", tt.registry, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRemote_probeInsecurePlainHTTP_proxyConnectHeader(t *testing.T) {
+	registry := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	tlsServer := httptest.NewTLSServer(registry)
+	defer tlsServer.Close()
+	httpServer := httptest.NewServer(registry)
+	defer httpServer.Close()
+	header := http.Header{"Proxy-Authorization": {"Bearer token"}}
+
+	tests := []struct {
+		name  string
+		setup func(*http.Transport)
+		want  bool
+	}{
+		// Without the header the proxy answers 407 and the direct HTTP answer decides.
+		{"no header", func(*http.Transport) {}, true},
+		{"ProxyConnectHeader", func(transport *http.Transport) {
+			transport.ProxyConnectHeader = header
+		}, false},
+		{"GetProxyConnectHeader", func(transport *http.Transport) {
+			transport.GetProxyConnectHeader = func(context.Context, *url.URL, string) (http.Header, error) {
+				return header, nil
+			}
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tunnel := &probeProxy{tunnels: map[string]string{"registry.test:5000": tlsServer.Listener.Addr().String()}}
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proxy-Authorization") != "Bearer token" {
+					w.WriteHeader(http.StatusProxyAuthRequired)
+					return
+				}
+				tunnel.ServeHTTP(w, r)
+			}))
+			defer proxy.Close()
+			proxyURL, err := url.Parse(proxy.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			withDefaultTransport(t, func(transport *http.Transport) {
+				transport.Proxy = http.ProxyURL(proxyURL)
+				transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					if address != proxyURL.Host {
+						address = httpServer.Listener.Addr().String()
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, address)
+				}
+				tt.setup(transport)
+			})
+			if got := (&Remote{}).probeInsecurePlainHTTP("registry.test:5000"); got != tt.want {
+				t.Errorf("probeInsecurePlainHTTP() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInsecureProbeAddress(t *testing.T) {
+	tests := []struct {
+		registry string
+		want     string
+	}{
+		{"registry.example", "registry.example:443"},
+		{"registry.example:5000", "registry.example:5000"},
+		{"[::1]", "[::1]:443"},
+		{"[::1]:5000", "[::1]:5000"},
+		{"::1", "[::1]:443"},
+	}
+	for _, tt := range tests {
+		if got := insecureProbeAddress(tt.registry); got != tt.want {
+			t.Errorf("insecureProbeAddress(%q) = %q, want %q", tt.registry, got, tt.want)
+		}
+	}
+}
+
+func TestRemote_insecureRegistryClientCertRequiredKeepsHTTPS(t *testing.T) {
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ts.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	ts.StartTLS()
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	opts := Remote{plainHTTP: plainHTTPNotSpecified}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = true, want HTTPS when the TLS server requires a client certificate")
+	}
+}
+
+func repositoryProperties(t *testing.T, reference string) *properties.Registry {
+	t.Helper()
+	configs, err := loadContainersConfigs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	props, err := configs.RegistryProperties(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return props
+}
+
+func TestRemote_UseContainersRegistryConfigFlags(t *testing.T) {
+	opts := Remote{}
+	opts.UseContainersRegistryConfig()
+	cmd := &cobra.Command{Use: "backup"}
+	opts.ApplyFlags(cmd.Flags())
+	for _, name := range []string{"registry-config", "resolve", "tls-key-exchange"} {
+		if cmd.Flags().Lookup(name) == nil {
+			t.Errorf("flag --%s is not registered", name)
+		}
+	}
+	if err := cmd.Flags().Parse([]string{"--plain-http"}); err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if err := opts.Parse(cmd); err == nil || !strings.Contains(err.Error(), "oras login") {
+		t.Fatalf("Parse() error = %v, want a removed-flag error", err)
+	}
+}
+
+func TestRemote_insecureFlagFallsBackToPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+`, u.Host))
+	var warnings bytes.Buffer
+	opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want --insecure to fall back to HTTP for a host registries.conf does not mark insecure")
+	}
+	if !strings.Contains(warnings.String(), u.Host) {
+		t.Errorf("warnings = %q, want a downgrade warning naming %s", warnings.String(), u.Host)
+	}
+}
+
+// A host that registries.conf already marks insecure falls back to plain HTTP
+// and sends its credentials without --insecure. Adding --insecure changes
+// nothing for it, so it is not a downgrade: no warning, and credentials are
+// still sent.
+func TestRemote_insecureFlagOnConfiguredInsecureHostSendsCredentials(t *testing.T) {
+	const user, pass = "conf-user", "conf-pass"
+	var gotAuth string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			gotAuth = auth
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+	host := serverHost(t, ts) // 127.0.0.1:<port>, not localhost
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, host))
+	var warnings bytes.Buffer
+	opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
+	repo, err := opts.NewRepository(host+"/app", Common{}, logrus.New())
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v, want credentials allowed for a host registries.conf marks insecure", err)
+	}
+	if !repo.Registry.PlainHTTP {
+		t.Fatal("PlainHTTP = false, want registries.conf insecure to fall back to HTTP")
+	}
+	if err := repo.Tags(context.Background(), "", func([]string) error { return nil }); err != nil {
+		t.Fatalf("listing tags: %v", err)
+	}
+	if gotAuth == "" {
+		t.Error("registry received no Authorization for a host registries.conf marks insecure")
+	}
+	if warnings.Len() != 0 {
+		t.Errorf("warning = %q, want none for a host registries.conf marks insecure", warnings.String())
+	}
+}
+
+func TestRemote_explicitHTTPSNeverFallsBackToPlainHTTP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	useContainersConfig(t, fmt.Sprintf(`
+[[registry]]
+location = %q
+insecure = true
+`, u.Host))
+	for _, insecureFlag := range []bool{false, true} {
+		opts := Remote{Insecure: insecureFlag, plainHTTP: plainHTTPNotSpecified}
+		opts.ForceTLS()
+		repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+		if err != nil {
+			t.Fatalf("NewRepository() error = %v", err)
+		}
+		if repo.Registry.PlainHTTP {
+			t.Errorf("--insecure=%v: PlainHTTP = true, want an https:// reference to stay on HTTPS", insecureFlag)
+		}
+	}
+}
+
+func TestDowngradedCredentialGuard_covers(t *testing.T) {
+	g := downgradedCredentialGuard{registry: "127.0.0.1:5000"}
+	for addr, want := range map[string]bool{
+		"127.0.0.1:5000":          true,
+		"127.0.0.1:5000/team":     true,
+		"127.0.0.1:5000/team/app": true,
+		"127.0.0.1:50001":         false,
+		"127.0.0.1:500":           false,
+		"mirror.example":          false,
+		"mirror.example/team/app": false,
+	} {
+		if got := g.covers(addr); got != want {
+			t.Errorf("covers(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// The guard sees the key oras-go looks up, not the reference as typed: a
+// default port is dropped for the request scheme, and Docker Hub resolves to
+// its legacy key. Both must still be refused.
+func TestDowngradedCredentialGuard_matchesLookupKeys(t *testing.T) {
+	ctx := context.Background()
+	refusal := errors.New("refused")
+	cred := credentials.Credential{Username: "user", Password: "pass"}
+	tests := []struct {
+		name       string
+		registry   string
+		storeKey   string
+		resource   properties.Resource
+		wantRefuse bool
+	}{
+		{"default HTTP port", "registry.example:80", "registry.example", properties.Resource{Registry: "registry.example", Path: "repo"}, true},
+		{"mixed case", "Registry.Example:5000", "registry.example:5000", properties.Resource{Registry: "registry.example:5000", Path: "repo"}, true},
+		{"docker.io", "docker.io", "https://index.docker.io/v1/", properties.Resource{Registry: "docker.io", Path: "library/app"}, true},
+		{"registry-1.docker.io", "registry-1.docker.io", "https://index.docker.io/v1/", properties.Resource{Registry: "registry-1.docker.io", Path: "library/app"}, true},
+		{"another host", "registry.example:80", "mirror.example", properties.Resource{Registry: "mirror.example", Path: "repo"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := credentials.NewMemoryStore()
+			if err := store.Put(ctx, tt.storeKey, cred); err != nil {
+				t.Fatal(err)
+			}
+			guard := newDowngradedCredentialGuard(store, tt.registry, refusal)
+			got, err := remote.NewCredentialFunc(guard)(ctx, tt.resource)
+			if tt.wantRefuse {
+				if !errors.Is(err, refusal) || got != credentials.EmptyCredential {
+					t.Fatalf("credential = %+v, error = %v; want the refusal", got, err)
+				}
+				return
+			}
+			if err != nil || got != cred {
+				t.Fatalf("credential = %+v, error = %v; want the stored credential", got, err)
+			}
+		})
 	}
 }

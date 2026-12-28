@@ -95,6 +95,7 @@ The proposed CLI commands for managing a multi-platform artifact are listed belo
   - Add annotations to a multi-platform artifact during creation: `oras manifest index create --annotation`
 - Update a multi-platform artifact: `oras manifest index update`
   - Set or overwrite annotations of an existing multi-platform artifact: `oras manifest index update --annotation`
+  - Remove annotations of an existing multi-platform artifact: `oras manifest index update --remove-annotation`
   
 The proposal creates a multi-platform artifact using an OCI image index in an OCI image layout as a local storage, then push the multi-platform artifact to the registry with ORAS. 
 

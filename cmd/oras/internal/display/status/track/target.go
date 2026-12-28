@@ -19,13 +19,13 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	sprogress "oras.land/oras/cmd/oras/internal/display/status/progress"
 	"oras.land/oras/internal/progress"
 )
@@ -82,7 +82,7 @@ type referenceMounterUnsafePusherGraphTarget struct {
 }
 
 // NewTarget creates a new tracked Target.
-func NewTarget(t oras.GraphTarget, prompts map[progress.State]string, tty *os.File) (GraphTarget, error) {
+func NewTarget(t oras.GraphTarget, prompts map[progress.State]string, tty console.Terminal) (GraphTarget, error) {
 	manager, err := sprogress.NewManager(tty, prompts)
 	if err != nil {
 		return nil, err

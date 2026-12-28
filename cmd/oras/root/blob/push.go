@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -48,12 +47,11 @@ type pushBlobOptions struct {
 	option.Pretty
 	option.Target
 	option.Terminal
+	option.DeprecatedVerbose
 
 	fileRef   string
 	mediaType string
 	size      int64
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pushCmd() *cobra.Command {
@@ -115,15 +113,13 @@ func pushCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose && !opts.OutputDescriptor
+			opts.Printer.Verbose = opts.Verbose && !opts.OutputDescriptor
 			return pushBlob(cmd, &opts)
 		},
 	}
 
 	cmd.Flags().Int64VarP(&opts.size, "size", "", -1, "provide the blob size; optional for stdin, where it is computed while uploading")
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", ocispec.MediaTypeImageLayer, "specify the returned media type in the descriptor if --descriptor is used")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
 }
@@ -160,15 +156,6 @@ func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 		}
 	}
 
-	// outputs blob's descriptor
-	if opts.OutputDescriptor {
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		return opts.Output(os.Stdout, descJSON)
-	}
-
 	if err := metadataHandler.OnBlobPushed(&opts.Target); err != nil {
 		return err
 	}
@@ -176,12 +163,12 @@ func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 }
 
 func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.GraphTarget, desc ocispec.Descriptor, r io.Reader) (err error) {
-	gt, err := statusHandler.StartTracking(t)
+	gt, stopTrack, err := statusHandler.TrackTarget(t)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		stopErr := statusHandler.StopTracking()
+		stopErr := stopTrack()
 		if err == nil {
 			err = stopErr
 		}

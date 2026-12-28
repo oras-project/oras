@@ -17,17 +17,28 @@ package scenario
 
 import (
 	"os"
+	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "oras.land/oras/test/e2e/internal/utils"
 )
 
-const (
-	// Paths mounted by the e2e Job from the Secrets created in deploy.sh.
-	e2eCAFile   = "/etc/oras-e2e/certs/ca.crt"
-	e2eCertFile = "/etc/oras-e2e/certs/client.crt"
-	e2eKeyFile  = "/etc/oras-e2e/certs/client.key"
+var (
+	e2eCAFile   = e2eCertPath("ca.crt")
+	e2eCertFile = e2eCertPath("client.crt")
+	e2eKeyFile  = e2eCertPath("client.key")
 )
+
+// e2eCertPath returns the path of a test certificate file. The directory is set
+// by scripts/run-local.sh. It defaults to the one the e2e Job mounts from the
+// Secrets created in deploy.sh.
+func e2eCertPath(name string) string {
+	dir := os.Getenv("ORAS_E2E_CERT_DIR")
+	if dir == "" {
+		dir = "/etc/oras-e2e/certs"
+	}
+	return filepath.Join(dir, name)
+}
 
 var _ = Describe("TLS registry connection", func() {
 	var tlsHost, mtlsHost string
@@ -47,7 +58,8 @@ var _ = Describe("TLS registry connection", func() {
 	It("should fail without --ca-file", func() {
 		ORASWithoutPlainHTTP("repo", "ls", tlsHost).
 			ExpectFailure().
-			MatchErrKeyWords("x509", "unknown authority").
+			// The rest of the message depends on the operating system.
+			MatchErrKeyWords("failed to verify certificate: x509").
 			Exec()
 	})
 

@@ -116,10 +116,10 @@ func Test_doRestore_handlerCalls(t *testing.T) {
 	if len(calls) < 6 {
 		t.Fatalf("handler calls = %v, want at least 6", calls)
 	}
-	if got, want := calls[:3], []string{"OnTarLoaded", "OnTagsFound", "StartTracking"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[:3], []string{"OnTarLoaded", "OnTagsFound", "TrackTarget"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("first handler calls = %v, want %v", got, want)
 	}
-	if got, want := calls[len(calls)-3:], []string{"StopTracking", "OnArtifactPushed", "OnRestoreCompleted"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[len(calls)-3:], []string{"StopTrackTarget", "OnArtifactPushed", "OnRestoreCompleted"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("last handler calls = %v, want %v", got, want)
 	}
 }
@@ -433,8 +433,13 @@ func Test_doRestore_emptyLayoutDirectory(t *testing.T) {
 		if !errors.As(err, &oerr) || !strings.Contains(oerr.Error(), "no tags found") {
 			t.Fatalf("dryRun=%v: doRestore() error = %v, want a no tags found error", dryRun, err)
 		}
-		if !strings.Contains(oerr.Recommendation, "oras repo tags --oci-layout") {
-			t.Errorf("dryRun=%v: recommendation %q does not suggest listing tags", dryRun, oerr.Recommendation)
+		for _, want := range []string{
+			"oras repo ls --oci-layout-path " + input,
+			"oras repo tags --oci-layout-path " + input + " <registry>/<repository>",
+		} {
+			if !strings.Contains(oerr.Recommendation, want) {
+				t.Errorf("dryRun=%v: recommendation %q does not suggest %q", dryRun, oerr.Recommendation, want)
+			}
 		}
 		if len(stores) != 0 {
 			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
@@ -451,8 +456,13 @@ func Test_doRestore_collision(t *testing.T) {
 		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 		newTarget, stores := newRestoreTestTargets()
 
-		if err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err == nil {
-			t.Errorf("dryRun=%v: expected an error for two repositories restoring to the same target", dryRun)
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !errors.Is(err, errRepositoryCollision) {
+			t.Fatalf("dryRun=%v: doRestore() error = %v, want a collision", dryRun, err)
+		}
+		if !strings.Contains(oerr.Recommendation, "--preserve-source-registry") || !strings.Contains(oerr.Recommendation, "--rules") {
+			t.Errorf("dryRun=%v: recommendation %q does not suggest --preserve-source-registry and --rules", dryRun, oerr.Recommendation)
 		}
 		if len(stores) != 0 {
 			t.Errorf("dryRun=%v: restored to %v, want nothing pushed", dryRun, stores)
@@ -1027,8 +1037,10 @@ func Test_doRestore_include(t *testing.T) {
 		if !errors.As(err, &oerr) || !errors.Is(err, errRepositoryCollision) {
 			t.Fatalf("doRestore() error = %v, want a collision", err)
 		}
-		if !strings.Contains(oerr.Recommendation, "--include") {
-			t.Errorf("recommendation %q does not suggest --include", oerr.Recommendation)
+		for _, want := range []string{"--preserve-source-registry", "--rules", "--include"} {
+			if !strings.Contains(oerr.Recommendation, want) {
+				t.Errorf("recommendation %q does not suggest %s", oerr.Recommendation, want)
+			}
 		}
 		if len(stores) != 0 {
 			t.Errorf("restored to %v, want nothing pushed", stores)
@@ -1068,6 +1080,17 @@ func Test_doRestore_include(t *testing.T) {
 	})
 }
 
+func Test_restoreCmd_removedRegistryFlags(t *testing.T) {
+	cmd := restoreCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--input", t.TempDir(), "--plain-http", "localhost:5000"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "oras login") || !strings.Contains(err.Error(), "registries.conf") {
+		t.Fatalf("Execute() error = %v, want a removed-flag error naming oras login and registries.conf", err)
+	}
+}
+
 func Test_restoreCmd_invalidInclude(t *testing.T) {
 	cmd := restoreCmd()
 	cmd.SetOut(io.Discard)
@@ -1077,4 +1100,98 @@ func Test_restoreCmd_invalidInclude(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid --include pattern") {
 		t.Fatalf("Execute() error = %v, want invalid --include pattern", err)
 	}
+}
+
+func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
+	refs := []string{"v1", "localhost:5000/a:v1", "localhost:5000/b:v1"}
+	tarPath := newRestoreTestTarWithRefs(t, refs...)
+
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+	}{
+		{name: "restore", dryRun: false},
+		{name: "dryRun", dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := logrus.New()
+			logger.SetOutput(&logs)
+			logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+			opts := &restoreOptions{input: tarPath, target: "registry.example.com", dryRun: tc.dryRun}
+			recorder := &displaytest.CallRecorder{}
+			statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
+			metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
+			newTarget, stores := newRestoreTestTargets()
+
+			if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+				t.Fatalf("doRestore() error = %v, want nil", err)
+			}
+			if got := logs.String(); !strings.Contains(got, "level=warning") || !strings.Contains(got, `skipping tag-only entry \"v1\"`) {
+				t.Errorf("logs = %q, want warning skipping tag-only entry v1", got)
+			}
+			if !tc.dryRun {
+				if len(stores) != 2 {
+					t.Errorf("restored to %d repositories, want 2: %v", len(stores), stores)
+				}
+				for _, repo := range []string{"registry.example.com/a", "registry.example.com/b"} {
+					store, ok := stores[repo]
+					if !ok {
+						t.Errorf("missing restored repository %q", repo)
+						continue
+					}
+					if _, err := store.Resolve(context.Background(), "v1"); err != nil {
+						t.Errorf("tag v1 not restored to %q: %v", repo, err)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("repository target restores tag-only entry alongside full refs", func(t *testing.T) {
+		var logs bytes.Buffer
+		logger := logrus.New()
+		logger.SetOutput(&logs)
+		logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+		opts := &restoreOptions{input: tarPath, target: "registry.example.com/ns"}
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+
+		if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(),
+			&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+			&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatalf("doRestore() error = %v, want nil", err)
+		}
+		if got := logs.String(); strings.Contains(got, "skipping tag-only entry") {
+			t.Errorf("logs = %q, want no tag-only skip warning for repository target", got)
+		}
+		if len(stores) != 3 {
+			t.Errorf("restored to %d repositories, want 3: %v", len(stores), stores)
+		}
+		for _, repo := range []string{"registry.example.com/ns", "registry.example.com/ns/a", "registry.example.com/ns/b"} {
+			store, ok := stores[repo]
+			if !ok {
+				t.Errorf("missing restored repository %q", repo)
+				continue
+			}
+			if _, err := store.Resolve(context.Background(), "v1"); err != nil {
+				t.Errorf("tag v1 not restored to %q: %v", repo, err)
+			}
+		}
+	})
+
+	t.Run("pure tag-only backup still requires repository target", func(t *testing.T) {
+		opts := &restoreOptions{input: newRestoreTestTar(t), target: "registry.example.com"}
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(),
+			&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+			&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+		if err == nil || !strings.Contains(err.Error(), `tag "v1" in the backup has no repository`) {
+			t.Fatalf("doRestore() error = %v, want missing repository error", err)
+		}
+		if len(stores) != 0 {
+			t.Errorf("restored to %v, want nothing pushed", stores)
+		}
+	})
 }

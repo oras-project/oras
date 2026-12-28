@@ -559,9 +559,10 @@ var _ = Describe("ORAS users:", func() {
 		})
 	})
 
-	When("using --distribution-spec options", func() {
+	When("using registries.conf referrers-api", func() {
 
-		It("should restore using referrers API with --distribution-spec v1.1-referrers-api", func() {
+		It("should restore using referrers API with referrers-api supported", func() {
+			WriteE2ERegistriesDropIn("oras-e2e-restore-referrers-api.conf", E2ERegistryDropIn(ZOTHost, `referrers-api = "supported"`))
 			tmpDir := GinkgoT().TempDir()
 			backupDir := filepath.Join(tmpDir, "backup-referrers-api")
 			srcRef := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
@@ -574,7 +575,7 @@ var _ = Describe("ORAS users:", func() {
 			restoredRepo := testRepo + "/" + ArtifactRepo
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.DistributionSpec, "v1.1-referrers-api", dstRef).
+			ORAS("restore", "--input", backupDir, dstRef).
 				MatchKeyWords("2 referrer(s)").
 				Exec()
 
@@ -588,7 +589,8 @@ var _ = Describe("ORAS users:", func() {
 			}
 		})
 
-		It("should restore using tag schema with --distribution-spec v1.1-referrers-tag", func() {
+		It("should restore using tag schema with referrers-api unsupported", func() {
+			WriteE2ERegistriesDropIn("oras-e2e-restore-referrers-tag.conf", E2ERegistryDropIn(FallbackHost, `referrers-api = "unsupported"`))
 			tmpDir := GinkgoT().TempDir()
 			backupDir := filepath.Join(tmpDir, "backup-referrers-tag")
 			srcRef := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
@@ -601,7 +603,7 @@ var _ = Describe("ORAS users:", func() {
 			restoredRepo := testRepo + "/" + ArtifactRepo
 			dstRef := fmt.Sprintf("%s/%s", FallbackHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.DistributionSpec, "v1.1-referrers-tag", dstRef).
+			ORAS("restore", "--input", backupDir, dstRef).
 				MatchKeyWords("2 referrer(s)").
 				Exec()
 
@@ -655,7 +657,7 @@ var _ = Describe("ORAS users:", func() {
 			for _, dryRun := range [][]string{nil, {"--dry-run"}} {
 				args := append([]string{"restore", "--input", backupDir, Flags.ExcludeReferrers, dstRef}, dryRun...)
 				ORAS(args...).ExpectFailure().
-					MatchErrKeyWords("Error:", `"a.example.com/app" and "b.example.com/app" both restore to`, "--preserve-source-registry").
+					MatchErrKeyWords("Error:", `"a.example.com/app" and "b.example.com/app" both restore to`, "--preserve-source-registry", "--rules").
 					Exec()
 			}
 
@@ -772,6 +774,28 @@ var _ = Describe("ORAS users:", func() {
 			CompareRef(srcRef, target+":"+foobar.Tag)
 			tags := ORAS("repo", "tags", target).Exec().Out.Contents()
 			Expect(strings.Fields(string(tags))).To(ConsistOf(foobar.Tag, "stable"))
+		})
+
+		It("should restore repositories to targets on several registries with a rules file", func() {
+			ns := restoreTestRepo("multi-registry-rules")
+			backupDir := newMultiRepoBackup("backup-multi-registry-rules",
+				"src.example.com/"+ns+"/a:"+foobar.Tag,
+				"src.example.com/"+ns+"/b:"+foobar.Tag)
+			targetRepo := restoreTestRepo("multi-registry-rules-target")
+			targetA := RegistryRef(ZOTHost, targetRepo, "")
+			targetB := RegistryRef(FallbackHost, targetRepo, "")
+			rules := writeRules(fmt.Sprintf(`{"mappings": [
+				{"source": "src.example.com/%[1]s/a", "target": %[2]q},
+				{"source": "src.example.com/%[1]s/b", "target": %[3]q}
+			]}`, ns, targetA, targetB))
+
+			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules).
+				MatchKeyWords("Successfully restored 2 tag(s)", fmt.Sprintf("%q, %q", ZOTHost, FallbackHost)).
+				Exec()
+
+			srcRef := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			CompareRef(srcRef, targetA+":"+foobar.Tag)
+			CompareRef(srcRef, targetB+":"+foobar.Tag)
 		})
 
 		It("should fail before pushing when a rules file maps two repositories to the same tag", func() {
@@ -904,7 +928,7 @@ var _ = Describe("ORAS users:", func() {
 			// Attempt to restore from empty backup
 			ORAS("restore", "--input", backupDir, dstRef).ExpectFailure().
 				MatchErrKeyWords("Error:", "no tags found").
-				MatchErrKeyWords("oras repo tags --oci-layout"). // test recommendation
+				MatchErrKeyWords("oras repo ls --oci-layout-path", "oras repo tags --oci-layout-path"). // test recommendation
 				Exec()
 		})
 
@@ -926,6 +950,16 @@ var _ = Describe("ORAS users:", func() {
 			ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo+"/"+ImageRepo, foobar.Tag)).
 				ExpectFailure().
 				MatchErrKeyWords("Error response from registry:", "not found").
+				Exec()
+		})
+
+		It("should reject removed global registry flags", func() {
+			tmpDir := GinkgoT().TempDir()
+			backupDir := filepath.Join(tmpDir, "backup-removed-flag")
+			ORAS("backup", "--output", backupDir, RegistryRef(ZOTHost, ImageRepo, foobar.Tag)).Exec()
+			ORAS("restore", "--input", backupDir, "--plain-http", ZOTHost).
+				ExpectFailure().
+				MatchErrKeyWords("Error:", "oras login", "--registry-config", "registries.conf").
 				Exec()
 		})
 

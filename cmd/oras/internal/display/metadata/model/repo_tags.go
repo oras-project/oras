@@ -17,13 +17,17 @@ package model
 
 // Tags contains metadata formatted by oras repo tags.
 type Tags struct {
-	Tags []string `json:"tags"`
+	Registry   string   `json:"registry"`
+	Repository string   `json:"repository"`
+	Tags       []string `json:"tags"`
 }
 
 // NewTags creates a new Tags model.
-func NewTags() *Tags {
+func NewTags(registry, repository string) *Tags {
 	return &Tags{
-		Tags: []string{},
+		Registry:   registry,
+		Repository: repository,
+		Tags:       []string{},
 	}
 }
 

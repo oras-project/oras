@@ -109,8 +109,28 @@ type Remote struct {
 	warned                map[string]func(remote.Warning)
 	plainHTTP             func() (plainHTTP bool, enforced bool)
 	forceTLS              bool
+	warnOut               io.Writer
 	store                 credentials.Store
 	authCaches            *authCacheStore
+
+	// containersRegistryConfig makes this remote always read containers
+	// configuration and registers only the flags that name a host. backup
+	// and restore use it because they can talk to more than one registry.
+	containersRegistryConfig bool
+	insecurePlainHTTP        *insecurePlainHTTPCache
+}
+
+// UseContainersRegistryConfig makes backup and restore read containers
+// configuration without ORAS_EXPERIMENTAL_CONTAINERS_CONFIG, and registers
+// only --registry-config, --resolve and --tls-key-exchange.
+func (remo *Remote) UseContainersRegistryConfig() {
+	remo.containersRegistryConfig = true
+}
+
+// usesContainersConfig reports whether this remote reads registries.conf,
+// certs.d, containers auth.json, policy.json and registries.d.
+func (remo *Remote) usesContainersConfig() bool {
+	return remo.containersRegistryConfig || containersConfigEnabled()
 }
 
 // EnableDistributionSpecFlag set distribution specification flag as applicable.
@@ -120,8 +140,79 @@ func (remo *Remote) EnableDistributionSpecFlag() {
 
 // ApplyFlags applies flags to a command flag set.
 func (remo *Remote) ApplyFlags(fs *pflag.FlagSet) {
+	if remo.containersRegistryConfig {
+		remo.applyContainersRegistryFlags(fs)
+		return
+	}
 	remo.ApplyFlagsWithPrefix(fs, "", "")
 	remo.applyStdinFlags(fs)
+}
+
+// applyContainersRegistryFlags registers the flags that remain valid when a
+// command can talk to more than one registry. The removed global registry
+// flags are registered as hidden so Parse can reject them with a replacement
+// instead of cobra's unknown-flag error. plainHTTP reports --plain-http as
+// unset, so localhost keeps its plain-HTTP auto-detection.
+func (remo *Remote) applyContainersRegistryFlags(fs *pflag.FlagSet) {
+	remo.plainHTTP = func() (bool, bool) { return false, false }
+	fs.StringSliceVar(&remo.KeyExchanges, tlsKeyExchangeFlag, nil, "TLS key exchanges to offer to the registry, e.g. mlkem1024,secp384r1mlkem1024; Go chooses the preference order among them, not the order given here; default: Go's defaults, which prefer hybrid post-quantum key exchanges")
+	fs.StringArrayVar(&remo.resolveFlag, "resolve", nil, "customized DNS for registry, formatted in `host:port:address[:address_port]`, with IPv6 hosts and addresses in brackets")
+	fs.StringArrayVar(&remo.Configs, "registry-config", nil, "`path` of the authentication file for registry")
+	remo.applyRemovedRegistryFlags(fs)
+}
+
+// removedRegistryFlags are the global registry flags that backup and restore
+// no longer accept.
+var removedRegistryFlags = []string{
+	usernameFlag,
+	passwordFlag,
+	identityTokenFlag,
+	passwordFromStdinFlag,
+	identityTokenFromStdinFlag,
+	"header",
+	certFileFlag,
+	keyFileFlag,
+	caFileFlag,
+	"insecure",
+	"plain-http",
+	"distribution-spec",
+}
+
+func (remo *Remote) applyRemovedRegistryFlags(fs *pflag.FlagSet) {
+	var unusedString string
+	var unusedBool bool
+	var unusedStrings []string
+	fs.StringVarP(&unusedString, usernameFlag, "u", "", "removed")
+	fs.StringVarP(&unusedString, passwordFlag, "p", "", "removed")
+	fs.StringVar(&unusedString, identityTokenFlag, "", "removed")
+	fs.BoolVar(&unusedBool, passwordFromStdinFlag, false, "removed")
+	fs.BoolVar(&unusedBool, identityTokenFromStdinFlag, false, "removed")
+	fs.StringArrayVarP(&unusedStrings, "header", "H", nil, "removed")
+	fs.StringVar(&unusedString, certFileFlag, "", "removed")
+	fs.StringVar(&unusedString, keyFileFlag, "", "removed")
+	fs.StringVar(&unusedString, caFileFlag, "", "removed")
+	fs.BoolVar(&unusedBool, "insecure", false, "removed")
+	fs.BoolVar(&unusedBool, "plain-http", false, "removed")
+	fs.StringVar(&unusedString, "distribution-spec", "", "removed")
+	for _, name := range removedRegistryFlags {
+		_ = fs.MarkHidden(name)
+	}
+}
+
+func (remo *Remote) rejectRemovedRegistryFlags(cmd *cobra.Command) error {
+	var used []string
+	for _, name := range removedRegistryFlags {
+		if cmd.Flags().Changed(name) {
+			used = append(used, "--"+name)
+		}
+	}
+	if len(used) == 0 {
+		return nil
+	}
+	return &oerrors.Error{
+		Err:            fmt.Errorf("%s cannot be used with %s: the command can talk to more than one registry", strings.Join(used, ", "), cmd.CommandPath()),
+		Recommendation: `Log in with "oras login", pass credentials with --registry-config, and configure TLS, plain HTTP, and referrers support per host in registries.conf and certs.d. Custom headers have no replacement`,
+	}
 }
 
 func (remo *Remote) applyStdinFlags(fs *pflag.FlagSet) {
@@ -149,7 +240,7 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 	fs.StringVarP(&remo.Username, remo.flagPrefix+usernameFlag, shortUser, "", description+"registry username")
 	fs.StringVarP(&remo.Secret, remo.flagPrefix+passwordFlag, shortPassword, "", description+"registry password or identity token")
 	fs.StringVar(&remo.Secret, remo.flagPrefix+identityTokenFlag, "", description+"registry identity token")
-	fs.BoolVar(&remo.Insecure, remo.flagPrefix+"insecure", false, "allow connections to "+description+"SSL registry without certs")
+	fs.BoolVar(&remo.Insecure, remo.flagPrefix+"insecure", false, "allow connections to "+description+"SSL registry without certs, falling back to plain HTTP if the registry does not support HTTPS")
 	plainHTTPFlagName := remo.flagPrefix + "plain-http"
 	plainHTTP := fs.Bool(plainHTTPFlagName, false, "allow insecure connections to "+description+"registry without SSL check")
 	remo.plainHTTP = func() (bool, bool) {
@@ -184,6 +275,13 @@ func (remo *Remote) SecretFromStdin() bool {
 
 // Parse tries to read password with optional cmd prompt.
 func (remo *Remote) Parse(cmd *cobra.Command) error {
+	remo.warnOut = cmd.ErrOrStderr()
+	if remo.containersRegistryConfig {
+		if err := remo.rejectRemovedRegistryFlags(cmd); err != nil {
+			return err
+		}
+		return remo.parseKeyExchanges()
+	}
 	usernameAndIDTokenFlags := []string{remo.flagPrefix + usernameFlag, remo.flagPrefix + identityTokenFlag}
 	passwordAndIDTokenFlags := []string{remo.flagPrefix + passwordFlag, remo.flagPrefix + identityTokenFlag}
 	certFileAndKeyFileFlags := []string{remo.flagPrefix + certFileFlag, remo.flagPrefix + keyFileFlag}
@@ -410,7 +508,7 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.Fi
 	// Bind the invocation's auth cache before a path builds a client, so that
 	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
-	if containersConfigEnabled() {
+	if remo.usesContainersConfig() {
 		return remo.newConfiguredRegistry(registry, common, logger)
 	}
 	return remo.newClientBuilderRegistry(registry, common, logger)
@@ -424,7 +522,7 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 	// Bind the invocation's auth cache before a path builds a client, so that
 	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
-	if containersConfigEnabled() {
+	if remo.usesContainersConfig() {
 		return remo.newConfiguredRepository(reference, common, logger)
 	}
 	return remo.newClientBuilderRepository(reference, common, logger)
@@ -443,7 +541,8 @@ func (remo *Remote) newClientBuilderRegistry(registry string, common Common, log
 	props.Attributes.TokenFlow = properties.TokenFlowDistribution
 	// PlainHTTP is set before Build. Origin scoping reads the scheme from it,
 	// and an explicit --plain-http=false still overrides the localhost default.
-	props.Transport.PlainHTTP = remo.isPlainHTTP(parsed.Reference.Registry)
+	// --insecure falls back to plain HTTP when the registry does not speak TLS.
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(parsed.Reference.Registry, false)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
 	builder, err := remo.newClientBuilder(props, common, logger, nil)
@@ -473,7 +572,7 @@ func (remo *Remote) newClientBuilderRepository(reference string, common Common, 
 	// ClientBuilder defaults to OAuth2. Registries that only implement the
 	// distribution-spec token flow need this set explicitly.
 	props.Attributes.TokenFlow = properties.TokenFlowDistribution
-	props.Transport.PlainHTTP = remo.isPlainHTTP(props.Reference.Registry)
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, false)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
 	builder, err := remo.newClientBuilder(props, common, logger, nil)
@@ -519,12 +618,12 @@ func (remo *Remote) isPlainHTTP(registry string) bool {
 		return plainHTTP
 	}
 	// An explicit https:// scheme overrides the localhost plain-HTTP default.
-	// --insecure only skips certificate verification and does not select a scheme.
+	// --insecure does not select a scheme here; configuredPlainHTTP handles its
+	// fallback to plain HTTP.
 	if remo.forceTLS {
 		return false
 	}
-	host, _, _ := net.SplitHostPort(registry)
-	if strings.EqualFold(host, "localhost") || strings.EqualFold(registry, "localhost") {
+	if isLocalhostRegistry(registry) {
 		// not specified, defaults to plain http for localhost
 		return true
 	}
@@ -557,8 +656,12 @@ func (remo *Remote) DecorateCredentialError(err error) *oerrors.Error {
 	if path, pathErr := remo.ConfigPath(); pathErr == nil {
 		configPath += fmt.Sprintf("at %q ", path)
 	}
+	recommendation := fmt.Sprintf(`Please check whether the registry credential stored in the authentication file%sis correct`, configPath)
+	if existing := oerrors.RecommendationOf(err); existing != "" {
+		recommendation = existing
+	}
 	return &oerrors.Error{
 		Err:            oerrors.TrimErrBasicCredentialNotFound(err),
-		Recommendation: fmt.Sprintf(`Please check whether the registry credential stored in the authentication file%sis correct`, configPath),
+		Recommendation: recommendation,
 	}
 }

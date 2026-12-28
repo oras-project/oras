@@ -29,8 +29,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
@@ -46,6 +48,7 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -144,13 +147,68 @@ func Test_doCopy(t *testing.T) {
 	recorder := &displaytest.CallRecorder{}
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	// test
-	_, err := doCopy(context.Background(), handler, memStore, dst, &opts)
+	_, _, err := doCopy(context.Background(), handler, memStore, dst, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// validate
 	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
+	}
+}
+
+// failingStatusHandler returns preCopyErr before a node is copied and stopErr
+// when tracking stops.
+type failingStatusHandler struct {
+	discardCopyHandler
+	preCopyErr error
+	stopErr    error
+}
+
+func (h *failingStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	return gt, func() error { return h.stopErr }, nil
+}
+
+func (h *failingStatusHandler) PreCopy(context.Context, ocispec.Descriptor) error {
+	return h.preCopyErr
+}
+
+func Test_stopTrackingError(t *testing.T) {
+	ctx := context.Background()
+	commands := map[string]func(t *testing.T, handler *failingStatusHandler) error{
+		"cp": func(_ *testing.T, handler *failingStatusHandler) error {
+			var opts copyOptions
+			opts.From.Reference = memDesc.Digest.String()
+			_, _, err := doCopy(ctx, handler, memStore, memory.New(), &opts)
+			return err
+		},
+		"backup": func(t *testing.T, handler *failingStatusHandler) error {
+			t.Helper()
+			dstRoot := t.TempDir()
+			dst, err := oci.New(dstRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "example", tags: []string{"v1"}}}}
+			return doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), handler, &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+		},
+		"restore": func(t *testing.T, handler *failingStatusHandler) error {
+			t.Helper()
+			opts := &restoreOptions{input: newRestoreTestTar(t), target: "localhost:5000/example"}
+			newTarget, _ := newRestoreTestTargets()
+			return doRestore(ctx, opts, logrus.New(), newTarget, time.Now(), handler, &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+		},
+	}
+	copyErr, stopErr := errors.New("copy failed"), errors.New("stop failed")
+	for name, run := range commands {
+		t.Run(name, func(t *testing.T) {
+			if err := run(t, &failingStatusHandler{stopErr: stopErr}); !errors.Is(err, stopErr) {
+				t.Errorf("error = %v, want %v", err, stopErr)
+			}
+			if err := run(t, &failingStatusHandler{preCopyErr: copyErr, stopErr: stopErr}); !errors.Is(err, copyErr) || errors.Is(err, stopErr) {
+				t.Errorf("error = %v, want only %v", err, copyErr)
+			}
+		})
 	}
 }
 
@@ -162,7 +220,7 @@ func Test_doCopy_skipped(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, err := doCopy(context.Background(), handler, memStore, memStore, &opts)
+	_, _, err := doCopy(context.Background(), handler, memStore, memStore, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +240,7 @@ func Test_copyAndFinalize_handlerCalls(t *testing.T) {
 	if err := copyAndFinalize(context.Background(), logrus.New(), statusHandler, metadataHandler, memStore, memory.New(), &opts, true); err != nil {
 		t.Fatalf("copyAndFinalize() error = %v", err)
 	}
-	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopied", "Render"}; !slices.Equal(got, want) {
+	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopySummarized", "OnCopied", "Render"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
 	}
 }
@@ -312,7 +370,7 @@ func Test_copyAndFinalize_onCopiedError(t *testing.T) {
 	if !errors.Is(err, wantedErr) {
 		t.Fatalf("copyAndFinalize() error = %v, want %v", err, wantedErr)
 	}
-	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopied"}; !slices.Equal(got, want) {
+	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopySummarized", "OnCopied"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
 	}
 }
@@ -341,13 +399,22 @@ func Test_doCopy_mounted(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, err = doCopy(context.Background(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// validate
 	if got, want := recorder.Snapshot(), []string{"OnMounted", "PreCopy", "PostCopy"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
+	}
+	summary.Duration = 0
+	wantSummary := model.CopySummary{
+		ArtifactRequested: true,
+		Copied:            model.CopyCount{Manifests: 1, Bytes: int64(len(manifestContent))},
+		Mounted:           model.CopyCount{Blobs: 1, Bytes: int64(len(configContent))},
+	}
+	if summary != wantSummary {
+		t.Errorf("summary = %+v, want %+v", summary, wantSummary)
 	}
 }
 
@@ -448,7 +515,7 @@ func Test_doCopy_mountFallback(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, err = doCopy(context.Background(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,6 +531,14 @@ func Test_doCopy_mountFallback(t *testing.T) {
 	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "PreCopy", "PostCopy"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
 	}
+	summary.Duration = 0
+	wantSummary := model.CopySummary{
+		ArtifactRequested: true,
+		Copied:            model.CopyCount{Manifests: 1, Blobs: 1, Bytes: int64(len(manifestContent) + len(configContent))},
+	}
+	if summary != wantSummary {
+		t.Errorf("summary = %+v, want %+v", summary, wantSummary)
+	}
 }
 
 func Test_prepareCopyOption_nonIndex(t *testing.T) {
@@ -471,7 +546,7 @@ func Test_prepareCopyOption_nonIndex(t *testing.T) {
 	root := ocispec.Descriptor{
 		MediaType: ocispec.MediaTypeImageManifest,
 	}
-	if _, _, err := prepareCopyOption(ctx, nil, nil, root, oras.ExtendedCopyGraphOptions{}); err != nil {
+	if _, _, err := prepareCopyOption(ctx, memory.New(), nil, root, oras.ExtendedCopyGraphOptions{}); err != nil {
 		t.Errorf("prepareCopyOption() error = %v, wantErr false", err)
 	}
 }
@@ -786,7 +861,12 @@ func Test_recursiveCopy_tagFailure(t *testing.T) {
 	ctx := context.Background()
 	dst := &tagFailingTarget{Target: memory.New()}
 
-	err := recursiveCopy(ctx, memStore, dst, "v1", memDesc, oras.DefaultExtendedCopyGraphOptions)
+	// memDesc is a blob, so its referrers cannot be listed.
+	opts := oras.DefaultExtendedCopyGraphOptions
+	opts.FindPredecessors = func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		return nil, nil
+	}
+	err := recursiveCopy(ctx, memStore, dst, "v1", memDesc, opts)
 	if err == nil {
 		t.Fatal("recursiveCopy() error = nil, wantErr true")
 	}
@@ -1038,6 +1118,115 @@ func Test_recursiveCopy_strandedRootWithChildReferrer(t *testing.T) {
 			t.Errorf("recursiveCopy() left the %s out of the destination", name)
 		}
 	}
+}
+
+// pushReferrerIndex pushes an index of manifests that refers to subject.
+func pushReferrerIndex(t *testing.T, src content.Pusher, subject ocispec.Descriptor, manifests ...ocispec.Descriptor) ocispec.Descriptor {
+	t.Helper()
+	indexBytes, err := json.Marshal(ocispec.Index{
+		Versioned:    specs.Versioned{SchemaVersion: 2},
+		MediaType:    ocispec.MediaTypeImageIndex,
+		ArtifactType: "application/vnd.test.bundle",
+		Manifests:    manifests,
+		Subject:      &subject,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageIndex, indexBytes)
+	if err := src.Push(context.Background(), desc, bytes.NewReader(indexBytes)); err != nil {
+		t.Fatal(err)
+	}
+	return desc
+}
+
+type findPredecessorsFunc = func(context.Context, content.ReadOnlyGraphStorage, ocispec.Descriptor) ([]ocispec.Descriptor, error)
+
+func listReferrers(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	return registry.Referrers(ctx, src, desc, "")
+}
+
+// listReferrersAndChildren lists referrers as a registry without Referrers API
+// support may do: with the manifests of an index among those of the index.
+func listReferrersAndChildren(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	referrers, err := registry.Referrers(ctx, src, desc, "")
+	if err != nil || desc.MediaType != ocispec.MediaTypeImageIndex {
+		return referrers, err
+	}
+	children, err := indexManifests(ctx, src, desc)
+	return append(children, referrers...), err
+}
+
+// Test_recursiveCopy_nestedIndexes covers referrers of manifests that are
+// listed by a nested index or by a referrer.
+func Test_recursiveCopy_nestedIndexes(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	amd64 := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	arm64 := packTestManifest(t, src, "application/vnd.test.arm64", nil)
+	inner := pushTestIndex(t, src, amd64, arm64)
+	// amd64 and inner are listed more than once.
+	root := pushTestIndex(t, src, pushTestIndex(t, src, inner, amd64), inner)
+	bundled := packTestManifest(t, src, "application/vnd.test.bundled", nil)
+	want := map[string]ocispec.Descriptor{
+		"index":                         root,
+		"referrer index":                pushReferrerIndex(t, src, root, bundled),
+		"referrer of amd64":             pushReferrer(t, src, amd64, "application/vnd.test.signature"),
+		"referrer of arm64":             pushReferrer(t, src, arm64, "application/vnd.test.signature"),
+		"referrer of the nested index":  pushReferrer(t, src, inner, "application/vnd.test.signature"),
+		"referrer of a bundle manifest": pushReferrer(t, src, bundled, "application/vnd.test.signature"),
+	}
+
+	for name, find := range map[string]findPredecessorsFunc{
+		"referrers":              listReferrers,
+		"referrers and children": listReferrersAndChildren,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var lock sync.Mutex
+			lookups := make(map[digest.Digest]int)
+			opts := oras.DefaultExtendedCopyGraphOptions
+			opts.FindPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				lock.Lock()
+				lookups[desc.Digest]++
+				lock.Unlock()
+				return find(ctx, src, desc)
+			}
+			dst := memory.New()
+			if err := recursiveCopy(ctx, src, dst, "v1", root, opts); err != nil {
+				t.Fatalf("recursiveCopy() error = %v", err)
+			}
+			assertExists(t, dst, true, want)
+			if got, err := dst.Resolve(ctx, "v1"); err != nil || !content.Equal(got, root) {
+				t.Errorf("Resolve() = %v, %v, want %v", got, err, root)
+			}
+			for dgst, n := range lookups {
+				if n != 1 {
+					t.Errorf("referrers of %s were listed %d times, want once", dgst, n)
+				}
+			}
+		})
+	}
+}
+
+// Test_recursiveCopy_nestedIndexOfBlobs guards an index nested in the artifact
+// that lists blobs, such as a build cache. A blob cannot have referrers, and
+// looking them up fails.
+func Test_recursiveCopy_nestedIndexOfBlobs(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	layer, err := oras.PushBytes(ctx, src, ocispec.MediaTypeImageLayerGzip, []byte("cached layer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := pushTestIndex(t, src, layer)
+	root := pushTestIndex(t, src, cache)
+	referrer := pushReferrer(t, src, cache, "application/vnd.test.signature")
+
+	dst := memory.New()
+	if err := recursiveCopy(ctx, src, dst, "v1", root, oras.ExtendedCopyGraphOptions{FindPredecessors: listReferrers}); err != nil {
+		t.Fatalf("recursiveCopy() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"index": root, "layer": layer, "referrer": referrer})
 }
 
 func newMultiPlatformSource(t *testing.T) (*memory.Store, ocispec.Descriptor, ocispec.Index) {
@@ -2690,6 +2879,180 @@ func Test_copyReferrers_dropsOwnChildren(t *testing.T) {
 		"arm/v6": index.Manifests[1],
 		"arm/v7": index.Manifests[2],
 	})
+}
+
+// Test_copyReferrers_nestedIndexes covers the nested shapes with a registry
+// without Referrers API support that reports the children of every index as
+// its referrers.
+func Test_copyReferrers_nestedIndexes(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	amd64 := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	inner := pushTestIndex(t, src, amd64)
+	root := pushTestIndex(t, src, inner)
+	bundled := packTestManifest(t, src, "application/vnd.test.bundled", nil)
+	bundle := pushReferrerIndex(t, src, root, bundled)
+	referrers := map[string]ocispec.Descriptor{
+		"referrer of amd64":             pushReferrer(t, src, amd64, "application/vnd.test.signature"),
+		"referrer of the nested index":  pushReferrer(t, src, inner, "application/vnd.test.signature"),
+		"referrer index":                bundle,
+		"manifest of the bundle":        bundled,
+		"referrer of a bundle manifest": pushReferrer(t, src, bundled, "application/vnd.test.signature"),
+	}
+
+	opts := oras.DefaultExtendedCopyGraphOptions
+	opts.FindPredecessors = listReferrersAndChildren
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, opts); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, referrers)
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{"index": root, "nested index": inner, "amd64": amd64})
+}
+
+// Test_copyReferrers_sparseNestedIndex guards an index that lists an index the
+// source does not hold. Its manifests are not needed to copy the referrers.
+func Test_copyReferrers_sparseNestedIndex(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	absent := content.NewDescriptorFromBytes(ocispec.MediaTypeImageIndex, []byte("absent"))
+	root := pushTestIndex(t, src, absent)
+	referrers := map[string]ocispec.Descriptor{
+		"referrer of the index":        pushReferrer(t, src, root, "application/vnd.test.signature"),
+		"referrer of the absent index": pushReferrer(t, src, absent, "application/vnd.test.signature"),
+	}
+
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, oras.ExtendedCopyGraphOptions{FindPredecessors: listReferrers}); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, referrers)
+}
+
+// Test_copyReferrers_referrerInNestedIndex guards referrers that a nested index
+// also lists, whether the index is found before or after the referrer.
+func Test_copyReferrers_referrerInNestedIndex(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	amd64 := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	arm64 := packTestManifest(t, src, "application/vnd.test.arm64", nil)
+	amd64Signature := pushReferrer(t, src, amd64, "application/vnd.test.signature")
+	arm64Signature := pushReferrer(t, src, arm64, "application/vnd.test.signature")
+	// The signatures are subjects themselves, but still have to be copied.
+	amd64Countersignature := pushReferrer(t, src, amd64Signature, "application/vnd.test.signature")
+	arm64Countersignature := pushReferrer(t, src, arm64Signature, "application/vnd.test.signature")
+	root := pushTestIndex(t, src,
+		pushTestIndex(t, src, amd64Signature, arm64Signature),
+		pushTestIndex(t, src, pushTestIndex(t, src, arm64)),
+		amd64,
+	)
+
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, oras.ExtendedCopyGraphOptions{FindPredecessors: listReferrers}); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{
+		"signature of amd64":        amd64Signature,
+		"signature of arm64":        arm64Signature,
+		"countersignature of amd64": amd64Countersignature,
+		"countersignature of arm64": arm64Countersignature,
+	})
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{"index": root, "amd64": amd64, "arm64": arm64})
+}
+
+// Test_copyReferrers_referrerIndexListsArtifactManifest guards a referrer index
+// that lists manifests of the artifact. A registry may reject the index if they
+// are left out.
+func Test_copyReferrers_referrerIndexListsArtifactManifest(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	amd64 := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	arm64 := packTestManifest(t, src, "application/vnd.test.arm64", nil)
+	ppc64le := packTestManifest(t, src, "application/vnd.test.ppc64le", nil)
+	inner := pushTestIndex(t, src, amd64, ppc64le)
+	root := pushTestIndex(t, src, inner, arm64)
+	rootBundle := pushReferrerIndex(t, src, root, amd64)
+	innerBundle := pushReferrerIndex(t, src, inner, arm64)
+
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, oras.ExtendedCopyGraphOptions{FindPredecessors: listReferrers}); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"bundle of the index": rootBundle, "amd64": amd64, "bundle of the nested index": innerBundle, "arm64": arm64})
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{"index": root, "nested index": inner, "ppc64le": ppc64le})
+}
+
+// Test_copyReferrers_rootIsReferrer guards an index that refers to a referrer of
+// a manifest it lists. The index itself is still not copied.
+func Test_copyReferrers_rootIsReferrer(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	amd64 := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	signature := pushReferrer(t, src, amd64, "application/vnd.test.signature")
+	root := pushReferrerIndex(t, src, signature, amd64)
+
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, oras.ExtendedCopyGraphOptions{FindPredecessors: listReferrers}); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"signature": signature})
+	assertExists(t, dst, false, map[string]ocispec.Descriptor{"index": root, "amd64": amd64})
+}
+
+// Test_copyReferrers_reportsContentOnce guards a referrer of a referrer, which
+// must not be reported as copied and then as existing.
+func Test_copyReferrers_reportsContentOnce(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	root := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	sbom := pushReferrer(t, src, root, "application/vnd.test.sbom")
+	signature := pushReferrer(t, src, sbom, "application/vnd.test.signature")
+
+	opts := oras.ExtendedCopyGraphOptions{FindPredecessors: listReferrers}
+	opts.OnCopySkipped = func(_ context.Context, desc ocispec.Descriptor) error {
+		t.Errorf("%s was reported as existing", desc.Digest)
+		return nil
+	}
+	dst := memory.New()
+	if err := copyReferrers(ctx, src, dst, root, opts); err != nil {
+		t.Fatalf("copyReferrers() error = %v", err)
+	}
+	assertExists(t, dst, true, map[string]ocispec.Descriptor{"sbom": sbom, "signature": signature})
+}
+
+func Test_copyCmd_referrersOfNestedIndex(t *testing.T) {
+	ctx := context.Background()
+	sourcePath := filepath.Join(t.TempDir(), "source")
+	src, err := oci.New(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	amd64 := packTestManifest(t, src, "application/vnd.test.amd64", nil)
+	root := pushTestIndex(t, src, pushTestIndex(t, src, amd64))
+	if err := src.Tag(ctx, root, "source"); err != nil {
+		t.Fatal(err)
+	}
+	referrer := pushReferrer(t, src, amd64, "application/vnd.test.signature")
+
+	for _, flag := range []string{"--include-referrers", "--referrers-only"} {
+		t.Run(flag, func(t *testing.T) {
+			destinationPath := filepath.Join(t.TempDir(), "destination")
+			cmd := copyCmd()
+			cmd.SetContext(ctx)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{"--from-oci-layout", "--to-oci-layout", flag, sourcePath + ":source", destinationPath})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("copy command failed: %v", err)
+			}
+			destination, err := oci.New(destinationPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertExists(t, destination, true, map[string]ocispec.Descriptor{"referrer": referrer})
+			assertExists(t, destination, flag == "--include-referrers", map[string]ocispec.Descriptor{"index": root, "amd64": amd64})
+		})
+	}
 }
 
 func Test_copyReferrers_defaultOptions(t *testing.T) {

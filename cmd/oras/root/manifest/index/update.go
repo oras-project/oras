@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -33,6 +32,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/root/manifest/common"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 )
@@ -41,7 +41,7 @@ type updateOptions struct {
 	option.Common
 	option.Target
 	option.Pretty
-	option.Annotation
+	option.AnnotationUpdate
 
 	artifactType    string
 	addArguments    []string
@@ -55,10 +55,10 @@ func updateCmd() *cobra.Command {
 	var opts updateOptions
 	cmd := &cobra.Command{
 		Use:   "update <index>{:<tag>|@<digest>} [{--add|--merge|--remove} <manifest>{<tag>|<digest>}] [...]",
-		Short: "[Experimental] Update and push an image index",
-		Long: `[Experimental] Update and push an image index. All manifests should be in the same repository
+		Short: "Update and push an image index",
+		Long: `Update and push an image index. All manifests should be in the same repository
 
-Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Annotations are only supported on OCI image indexes
+Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Use --remove-annotation to remove annotations by key. Annotations are only supported on OCI image indexes
 
 When using --merge, only the manifests of the merged index are added. Its annotations are not merged
 `,
@@ -90,7 +90,10 @@ When using --merge, only the manifests of the merged index are added. Its annota
   oras manifest index update localhost:5000/hello:v1 --artifact-type=""
 
   # Update an index to set or overwrite an annotation
-  oras manifest index update localhost:5000/hello:v1 --annotation "key=val"`,
+  oras manifest index update localhost:5000/hello:v1 --annotation "key=val"
+
+  # Update an index to remove an annotation
+  oras manifest index update localhost:5000/hello:v1 --remove-annotation "key"`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target index to update"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "tag", "output"); err != nil {
@@ -105,12 +108,14 @@ When using --merge, only the manifests of the merged index are added. Its annota
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			opts.tags = opts.UniqueExtraTags(opts.tags)
 			return option.ValidateExtraTags(opts.tags)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return updateIndex(cmd, opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 	option.ApplyFlags(&opts, cmd.Flags())
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "new artifact type for overall index")
 	cmd.Flags().StringArrayVarP(&opts.addArguments, "add", "", nil, "manifests to add to the index")
@@ -122,8 +127,10 @@ When using --merge, only the manifests of the merged index are added. Its annota
 }
 
 func updateIndex(cmd *cobra.Command, opts updateOptions) error {
-	// if no update flag is used, do nothing
-	if !updateFlagsUsed(cmd.Flags()) {
+	// if no update flag is used and the index is neither tagged nor output, do
+	// nothing
+	changed := updateFlagsUsed(cmd.Flags())
+	if !changed && len(opts.tags) == 0 && opts.outputPath == "" {
 		_ = opts.Printer.Println("Nothing to update as no change is requested")
 		return nil
 	}
@@ -141,7 +148,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexUpdateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	index, err := fetchIndex(ctx, displayStatus, target, opts.Reference)
+	index, indexBytes, err := fetchIndex(ctx, displayStatus, target, opts.Reference)
 	if err != nil {
 		return err
 	}
@@ -150,31 +157,37 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 			return err
 		}
 	}
-	if err := setAnnotations(&index, opts.Annotations[option.AnnotationManifest]); err != nil {
+	if err := updateAnnotations(&index, &opts.AnnotationUpdate); err != nil {
 		return err
 	}
-	manifests, err := removeManifests(displayStatus, index.Manifests, target, opts)
+	manifests, err := parseEntries(indexBytes)
 	if err != nil {
 		return err
 	}
-	manifests, err = addManifests(ctx, displayStatus, manifests, target, opts.addArguments)
+	manifests, err = removeManifests(displayStatus, manifests, target, opts)
 	if err != nil {
 		return err
 	}
-	manifests, err = mergeIndexes(ctx, displayStatus, manifests, target, opts.mergeArguments)
+	sources := opts.SourceTagTarget(target)
+	manifests, err = addManifests(ctx, displayStatus, manifests, sources, opts.addArguments)
 	if err != nil {
 		return err
 	}
-	index.Manifests = manifests
-	indexBytes, err := json.Marshal(index)
+	manifests, err = mergeIndexes(ctx, displayStatus, manifests, sources, opts.mergeArguments)
 	if err != nil {
 		return err
+	}
+	if changed {
+		// an unchanged index is not repacked, which could change its digest
+		if indexBytes, err = repackIndex(indexBytes, index, manifests, cmd.Flags()); err != nil {
+			return err
+		}
 	}
 	desc := content.NewDescriptorFromBytes(index.MediaType, indexBytes)
 	if err := displayStatus.OnIndexPacked(desc); err != nil {
 		return err
 	}
-	path := getPushPath(opts.RawReference, opts.Type, opts.Reference, opts.Path)
+	path := common.UpdatedPath(&opts.Target)
 	if err := displayContent.OnContentCreated(indexBytes); err != nil {
 		return err
 	}
@@ -187,23 +200,24 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	return displayMetadata.Render()
 }
 
-func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, target oras.ReadOnlyTarget, reference string) (ocispec.Index, error) {
+// fetchIndex returns the index with the given reference and its raw content.
+func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, target oras.ReadOnlyTarget, reference string) (ocispec.Index, []byte, error) {
 	if err := handler.OnFetching(reference); err != nil {
-		return ocispec.Index{}, err
+		return ocispec.Index{}, nil, err
 	}
 	desc, content, err := oras.FetchBytes(ctx, target, reference, oras.DefaultFetchBytesOptions)
 	if err != nil {
-		return ocispec.Index{}, fmt.Errorf("could not find the index %s: %w", reference, err)
+		return ocispec.Index{}, nil, fmt.Errorf("could not find the index %s: %w", reference, err)
 	}
 	if !descriptor.IsIndex(desc) {
-		return ocispec.Index{}, fmt.Errorf("%s is not an index", reference)
+		return ocispec.Index{}, nil, fmt.Errorf("%s is not an index", reference)
 	}
 	if err := handler.OnFetched(reference, desc); err != nil {
-		return ocispec.Index{}, err
+		return ocispec.Index{}, nil, err
 	}
 	var index ocispec.Index
 	if err := json.Unmarshal(content, &index); err != nil {
-		return ocispec.Index{}, err
+		return ocispec.Index{}, nil, err
 	}
 	if index.MediaType == "" {
 		// mediaType is optional in older indexes. Fall back to the resolved
@@ -211,7 +225,47 @@ func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, 
 		// is not repacked as application/octet-stream.
 		index.MediaType = desc.MediaType
 	}
-	return index, nil
+	return index, content, nil
+}
+
+// repackIndex returns indexBytes with the fields that the update flags change
+// taken from index and manifests. The other fields are kept as they are,
+// including those that ocispec.Index does not define.
+func repackIndex(indexBytes []byte, index ocispec.Index, manifests []indexEntry, flags *pflag.FlagSet) ([]byte, error) {
+	raw, err := parseRawIndex(indexBytes)
+	if err != nil {
+		return nil, err
+	}
+	if flags.Changed("artifact-type") {
+		if index.ArtifactType == "" {
+			raw.remove("artifactType")
+		} else {
+			value, err := json.Marshal(index.ArtifactType)
+			if err != nil {
+				return nil, err
+			}
+			raw.set("artifactType", value)
+		}
+	}
+	if flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") {
+		value, err := marshalEntries(manifests)
+		if err != nil {
+			return nil, err
+		}
+		raw.set("manifests", value)
+	}
+	if flags.Changed("annotation") || flags.Changed("remove-annotation") {
+		if len(index.Annotations) == 0 {
+			raw.remove("annotations")
+		} else {
+			value, err := json.Marshal(index.Annotations)
+			if err != nil {
+				return nil, err
+			}
+			raw.set("annotations", value)
+		}
+	}
+	return raw.marshal()
 }
 
 // setArtifactType sets or clears the artifactType field on an OCI image index.
@@ -223,23 +277,24 @@ func setArtifactType(index *ocispec.Index, artifactType string) error {
 	return nil
 }
 
-// setAnnotations sets the given annotations on the index, overwriting existing
-// values and preserving annotations that are not mentioned.
-func setAnnotations(index *ocispec.Index, annotations map[string]string) error {
-	if len(annotations) == 0 {
+// updateAnnotations sets and removes the requested annotations of the index,
+// preserving annotations that are not mentioned.
+func updateAnnotations(index *ocispec.Index, opts *option.AnnotationUpdate) error {
+	if len(opts.Annotations[option.AnnotationManifest]) == 0 && len(opts.RemovedAnnotations) == 0 {
 		return nil
 	}
 	if index.MediaType != ocispec.MediaTypeImageIndex {
-		return fmt.Errorf("cannot set annotations: media type %s does not support annotations", index.MediaType)
+		return fmt.Errorf("cannot update annotations: media type %s does not support annotations", index.MediaType)
 	}
-	if index.Annotations == nil {
-		index.Annotations = make(map[string]string, len(annotations))
+	annotations, err := opts.UpdateAnnotations(index.Annotations)
+	if err != nil {
+		return err
 	}
-	maps.Copy(index.Annotations, annotations)
+	index.Annotations = annotations
 	return nil
 }
 
-func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, target oras.ReadOnlyTarget, addArguments []string) ([]ocispec.Descriptor, error) {
+func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []indexEntry, target oras.ReadOnlyTarget, addArguments []string) ([]indexEntry, error) {
 	for _, manifestRef := range addArguments {
 		if err := displayStatus.OnFetching(manifestRef); err != nil {
 			return nil, err
@@ -254,14 +309,14 @@ func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := displayStatus.OnFetched(manifestRef, desc); err != nil {
 			return nil, err
 		}
-		if containsManifest(manifests, desc.Digest) {
+		if containsEntry(manifests, desc.Digest) {
 			// the manifest is already in the index
 			continue
 		}
 		if desc, err = enrichDescriptor(ctx, target, desc, content); err != nil {
 			return nil, err
 		}
-		manifests = append(manifests, desc)
+		manifests = append(manifests, indexEntry{Descriptor: desc})
 		if err := displayStatus.OnManifestAdded(manifestRef, desc); err != nil {
 			return nil, err
 		}
@@ -269,7 +324,7 @@ func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 	return manifests, nil
 }
 
-func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, target oras.ReadOnlyTarget, mergeArguments []string) ([]ocispec.Descriptor, error) {
+func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []indexEntry, target oras.ReadOnlyTarget, mergeArguments []string) ([]indexEntry, error) {
 	for _, indexRef := range mergeArguments {
 		if err := displayStatus.OnFetching(indexRef); err != nil {
 			return nil, err
@@ -284,13 +339,13 @@ func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := displayStatus.OnFetched(indexRef, desc); err != nil {
 			return nil, err
 		}
-		var index ocispec.Index
-		if err := json.Unmarshal(content, &index); err != nil {
+		merged, err := parseEntries(content)
+		if err != nil {
 			return nil, err
 		}
-		for _, m := range index.Manifests {
+		for _, m := range merged {
 			// a manifest that is already in the index is listed once
-			if !containsManifest(manifests, m.Digest) {
+			if !containsEntry(manifests, m.Digest) {
 				manifests = append(manifests, m)
 			}
 		}
@@ -301,7 +356,7 @@ func mergeIndexes(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 	return manifests, nil
 }
 
-func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []ocispec.Descriptor, _ oras.ReadOnlyTarget, opts updateOptions) ([]ocispec.Descriptor, error) {
+func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []indexEntry, _ oras.ReadOnlyTarget, opts updateOptions) ([]indexEntry, error) {
 	digestsToRemove := make([]digest.Digest, 0, len(opts.removeArguments))
 	for _, manifestRef := range opts.removeArguments {
 		digestsToRemove = append(digestsToRemove, digest.Digest(manifestRef))
@@ -312,13 +367,13 @@ func removeManifests(handler status.ManifestIndexUpdateHandler, manifests []ocis
 // doRemoveManifests removes the manifests with the given digests. It fails
 // before reporting any removal if a digest is not in the index, and reports
 // each removed digest once, in the order given.
-func doRemoveManifests(originalManifests []ocispec.Descriptor, digestsToRemove []digest.Digest, handler status.ManifestIndexUpdateHandler, indexRef string) ([]ocispec.Descriptor, error) {
+func doRemoveManifests(originalManifests []indexEntry, digestsToRemove []digest.Digest, handler status.ManifestIndexUpdateHandler, indexRef string) ([]indexEntry, error) {
 	// create a set of digests to speed up the remove
 	found := make(map[digest.Digest]bool, len(digestsToRemove))
 	for _, d := range digestsToRemove {
 		found[d] = false
 	}
-	manifests := []ocispec.Descriptor{}
+	manifests := []indexEntry{}
 	for _, m := range originalManifests {
 		if _, exists := found[m.Digest]; exists {
 			found[m.Digest] = true
@@ -345,12 +400,5 @@ func doRemoveManifests(originalManifests []ocispec.Descriptor, digestsToRemove [
 }
 
 func updateFlagsUsed(flags *pflag.FlagSet) bool {
-	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type") || flags.Changed("annotation")
-}
-
-func getPushPath(rawReference string, targetType string, reference string, path string) string {
-	if contentutil.IsDigest(reference) {
-		return fmt.Sprintf("[%s] %s", targetType, path)
-	}
-	return fmt.Sprintf("[%s] %s", targetType, rawReference)
+	return flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") || flags.Changed("artifact-type") || flags.Changed("annotation") || flags.Changed("remove-annotation")
 }

@@ -15,6 +15,18 @@ limitations under the License.
 
 package descriptor
 
+import "github.com/oras-project/oras-go/v3/content/file"
+
+// IsUnpacked reports whether the file store unpacks a layer into a directory,
+// falling back to the pre-v3 annotation as the file store does.
+func IsUnpacked(annotations map[string]string) bool {
+	unpack := annotations[file.AnnotationUnpack]
+	if unpack == "" {
+		unpack = annotations[file.AnnotationUnpackLegacy] //nolint:staticcheck // artifacts pushed before oras-go v3 carry only this key
+	}
+	return unpack == "true"
+}
+
 // Annotation keys for recursive directory push feature.
 // These annotations are used to preserve directory structure information
 // in OCI manifests and indexes.

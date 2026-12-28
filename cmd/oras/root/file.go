@@ -20,16 +20,20 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/descriptor"
 )
 
 // titledConfig is a config that has a title annotation.
@@ -41,6 +45,38 @@ type titledConfig struct {
 	path string
 	// desc is the descriptor of the config.
 	desc ocispec.Descriptor
+}
+
+// loadConfig adds the config file given with --config to the file store and
+// returns its descriptor with the given annotations. If the annotations have a
+// title, it also returns the titled config to pass to loadFiles.
+func loadConfig(ctx context.Context, store *file.Store, configRef string, annotations map[string]string) (ocispec.Descriptor, *titledConfig, error) {
+	path, mediaType, err := fileref.Parse(configRef, oras.MediaTypeUnknownConfig)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	if mediaType == "" {
+		// "config.json:" names no media type: use the same default as
+		// "config.json", instead of the layer media type that the file
+		// store gives a file pushed without one.
+		mediaType = oras.MediaTypeUnknownConfig
+	}
+	// Add the config under its title, if one is set, so that the file
+	// store can find it by the name in the config descriptor.
+	title := annotations[ocispec.AnnotationTitle]
+	name := option.AnnotationConfig
+	if title != "" {
+		name = title
+	}
+	desc, err := addFile(ctx, store, name, mediaType, path)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	desc.Annotations = annotations
+	if title == "" {
+		return desc, nil, nil
+	}
+	return desc, &titledConfig{title: title, path: path, desc: desc}, nil
 }
 
 // loadFiles adds the files to the file store and returns their descriptors.
@@ -69,7 +105,7 @@ func loadFiles(ctx context.Context, store *file.Store, annotations map[string]ma
 			return nil, err
 		}
 		var file ocispec.Descriptor
-		if config != nil && name == config.title {
+		if config != nil && sameTitlePath(name, config.title) {
 			file, err = reuseConfigFile(config, name, mediaType, filename)
 		} else {
 			file, err = addFile(ctx, store, name, mediaType, filename)
@@ -102,6 +138,63 @@ func cleanFileName(filename string) string {
 		name = filepath.ToSlash(name)
 	}
 	return name
+}
+
+// sameTitlePath compares the destination paths used by the file store.
+// Keep the original titles in descriptors even when their paths are aliases.
+func sameTitlePath(a, b string) bool {
+	return a != "" && b != "" && titlePath(a) == titlePath(b)
+}
+
+func titlePath(name string) string {
+	path, err := filepath.Abs(name)
+	if err != nil {
+		return filepath.Clean(name)
+	}
+	return path
+}
+
+// validateTitlePaths checks the paths that pull will write. The file store
+// checks exact names on Add, but only checks nested paths on extraction.
+// Two unpacked directory layers may overlap.
+func validateTitlePaths(layers iter.Seq[ocispec.Descriptor], config *ocispec.Descriptor, configAnnotations map[string]string) error {
+	type entry struct {
+		name   string
+		unpack bool
+	}
+	paths := make(map[string]entry)
+	add := func(desc ocispec.Descriptor) {
+		name := desc.Annotations[ocispec.AnnotationTitle]
+		// Pull skips foreign layers and doesn't write manifests as files.
+		if name == "" || descriptor.IsForeignLayer(desc) || contentutil.IsManifestMediaType(desc.MediaType) {
+			return
+		}
+		paths[titlePath(name)] = entry{name, descriptor.IsUnpacked(desc.Annotations)}
+	}
+	if config != nil {
+		add(*config)
+	} else {
+		add(ocispec.Descriptor{Annotations: configAnnotations})
+	}
+	for layer := range layers {
+		add(layer)
+	}
+
+	// Look up ancestors after collecting all titles so argument order
+	// doesn't matter and we don't need to compare every pair of layers.
+	for path, child := range paths {
+		for {
+			parent := filepath.Dir(path)
+			if parent == path {
+				break
+			}
+			if ancestor, ok := paths[parent]; ok && (!ancestor.unpack || !child.unpack) {
+				return fmt.Errorf("%s: overlaps %s: %w", child.name, ancestor.name, file.ErrDuplicateName)
+			}
+			path = parent
+		}
+	}
+	return nil
 }
 
 // lookupFileAnnotations returns the annotations given for a file in the

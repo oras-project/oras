@@ -17,9 +17,11 @@ package option_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"oras.land/oras/cmd/oras/internal/option"
 )
 
@@ -85,5 +87,46 @@ func TestParse_err(t *testing.T) {
 				t.Errorf("Expect Parse() to be called twice but got %v", cnt)
 			}
 		})
+	}
+}
+
+type orderedOption struct {
+	name  string
+	calls *[]string
+}
+
+func (o *orderedOption) Parse(_ *cobra.Command) error {
+	*o.calls = append(*o.calls, "parse "+o.name)
+	return nil
+}
+
+func (o *orderedOption) ApplyFlags(_ *pflag.FlagSet) {
+	*o.calls = append(*o.calls, "apply "+o.name)
+}
+
+func TestParse_ApplyFlags_declarationOrder(t *testing.T) {
+	var calls []string
+	opts := struct {
+		// not in alphabetical order, so that sorting by name would fail
+		C orderedOption
+		A orderedOption
+		B orderedOption
+	}{
+		C: orderedOption{"C", &calls},
+		A: orderedOption{"A", &calls},
+		B: orderedOption{"B", &calls},
+	}
+
+	option.ApplyFlags(&opts, pflag.NewFlagSet("test", pflag.ContinueOnError))
+	if err := option.Parse(nil, &opts); err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+
+	want := []string{
+		"apply C", "apply A", "apply B",
+		"parse C", "parse A", "parse B",
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
 	}
 }

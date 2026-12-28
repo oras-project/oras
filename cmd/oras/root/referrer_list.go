@@ -34,6 +34,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/graph"
@@ -100,8 +101,8 @@ func (s referrerListSet) direct(repository string, subject digest.Digest) ([]oci
 }
 
 // count returns the number of referrers reachable from root through
-// repository's lists, including referrers of those referrers and, when root
-// is an index, referrers of the manifests it lists.
+// repository's lists, including referrers of those referrers and referrers of
+// the manifests listed by any index on the way.
 func (s referrerListSet) count(ctx context.Context, fetcher content.Fetcher, repository string, root ocispec.Descriptor) (int, error) {
 	return walkReferrerSubjects(ctx, fetcher, root, func(_ context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		refs, ok := s.direct(repository, desc.Digest)
@@ -161,6 +162,37 @@ func (s *referrerListSet) add(repository string, subject digest.Digest, refs []o
 	for _, ref := range refs {
 		s.named[ref.Digest] = struct{}{}
 	}
+}
+
+// nameReplacedReferrers marks the referrers of subject in src that a replaced
+// list names. The index of a replaced list stays in the layout, untagged.
+func (s *referrerListSet) nameReplacedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, subject digest.Digest) error {
+	desc, err := src.Resolve(ctx, subject.String())
+	if err != nil {
+		// An index in the layout may list a manifest the layout does not hold.
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	// A manifest that index.json does not list resolves as a plain blob.
+	if !isReferrerSubject(desc) {
+		return nil
+	}
+	refs, err := registry.Referrers(ctx, src, desc, "")
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		parents, err := src.Predecessors(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(parents, descriptor.IsIndex) {
+			s.named[ref.Digest] = struct{}{}
+		}
+	}
+	return nil
 }
 
 // referrersTag returns the referrers tag schema tag for desc.
@@ -237,20 +269,18 @@ func (s *referrerSeen) direct(dgst digest.Digest) []ocispec.Descriptor {
 
 // writeRecordedReferrerLists writes an image index of each subject's direct
 // referrers from seen and tags it repository:<algorithm>-<encoded digest>.
-// A list is written only when the subject has referrers. The returned count is
-// taken from those lists. Manifests an index itself lists are not referrers.
-func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repository string, root ocispec.Descriptor, seen *referrerSeen) (int, error) {
+// A list is written only when the subject has referrers. When it has none, a
+// list left by an earlier backup is cleared. tags are the tags being backed up
+// from repository. The returned count is taken from the written lists.
+// Manifests an index itself lists are not referrers.
+func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repository string, tags []string, root ocispec.Descriptor, seen *referrerSeen) (int, error) {
 	count, err := walkReferrerSubjects(ctx, dst, root, func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-		refs := seen.direct(desc.Digest)
-		if descriptor.IsIndex(desc) {
-			children, err := indexManifests(ctx, dst, desc)
-			if err != nil {
-				return nil, err
-			}
-			refs = withoutDigests(refs, children)
+		refs, err := recordedReferrers(ctx, dst, desc, seen.direct(desc.Digest))
+		if err != nil {
+			return nil, err
 		}
 		if len(refs) == 0 {
-			return nil, nil
+			return nil, clearReferrerList(ctx, dst, repository, tags, desc)
 		}
 		if err := putReferrerList(ctx, dst, repository, desc, refs); err != nil {
 			return nil, err
@@ -261,6 +291,43 @@ func writeRecordedReferrerLists(ctx context.Context, dst oras.GraphTarget, repos
 		return 0, fmt.Errorf("failed to record referrer lists for %s: %w", repository, err)
 	}
 	return count, nil
+}
+
+// recordedReferrers returns the referrers of desc that a backup records in the
+// list of desc: refs without the manifests desc lists when it is an index.
+func recordedReferrers(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor, refs []ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if !descriptor.IsIndex(desc) {
+		return refs, nil
+	}
+	children, err := indexManifests(ctx, fetcher, desc)
+	if err != nil {
+		return nil, err
+	}
+	return withoutDigests(refs, children), nil
+}
+
+// clearReferrerList replaces the list dst holds for subject in repository, if
+// any, with an empty one. A list that is itself one of the tags being backed up
+// is a copy of the source and is kept.
+func clearReferrerList(ctx context.Context, dst oras.GraphTarget, repository string, tags []string, subject ocispec.Descriptor) error {
+	tag, err := referrersTag(subject)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(tags, tag) {
+		return nil
+	}
+	list, err := dst.Resolve(ctx, repository+":"+tag)
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("failed to resolve referrer list %s: %w", tag, err)
+	}
+	if list.MediaType != ocispec.MediaTypeImageIndex {
+		return nil
+	}
+	return putReferrerList(ctx, dst, repository, subject, nil)
 }
 
 // skipReferrerListTags drops tags that use the referrers tag schema.
@@ -308,6 +375,13 @@ func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, r
 			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to read referrer list %q: %w", ref, err)
 		}
 		lists.add(repository, subject, cleanReferrers(manifests))
+		if len(manifests) == 0 {
+			// The referrers the list named before it was cleared are still in
+			// the layout. Count them as named so that restore does not warn.
+			if err := lists.nameReplacedReferrers(ctx, src, subject); err != nil {
+				return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to find referrers of %s: %w", subject, err)
+			}
+		}
 	}
 	return keptRefs, keptTags, keptRoots, lists, nil
 }
@@ -410,50 +484,38 @@ func findTruncatedSubject(ctx context.Context, src oras.ReadOnlyGraphTarget, tag
 }
 
 // walkReferrerSubjects visits root, the referrers direct reports, and the
-// manifests of root when root is an index. It returns how many distinct
-// referrers direct reported.
+// manifests listed by any index among them, including nested indexes, as
+// findReferrers does for a copy. It returns how many distinct referrers direct
+// reported.
 func walkReferrerSubjects(ctx context.Context, fetcher content.Fetcher, root ocispec.Descriptor, direct func(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error)) (int, error) {
-	type item struct {
-		desc           ocispec.Descriptor
-		expandChildren bool
-	}
 	seenSubject := make(map[digest.Digest]struct{})
 	seenReferrer := make(map[digest.Digest]struct{})
-	queue := []item{{desc: root, expandChildren: true}}
+	queue := []ocispec.Descriptor{root}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		if cur.desc.Digest == "" {
+		if cur.Digest == "" {
 			continue
 		}
-		if _, ok := seenSubject[cur.desc.Digest]; ok {
+		if _, ok := seenSubject[cur.Digest]; ok {
 			continue
 		}
-		seenSubject[cur.desc.Digest] = struct{}{}
-		if !isReferrerSubject(cur.desc) {
+		seenSubject[cur.Digest] = struct{}{}
+		if !isReferrerSubject(cur) {
 			continue
 		}
-		refs, err := direct(ctx, cur.desc)
+		refs, err := direct(ctx, cur)
 		if err != nil {
 			return 0, err
 		}
 		for _, ref := range refs {
-			if _, ok := seenReferrer[ref.Digest]; !ok {
-				seenReferrer[ref.Digest] = struct{}{}
-			}
-			queue = append(queue, item{desc: ref})
+			seenReferrer[ref.Digest] = struct{}{}
 		}
-		if cur.expandChildren && descriptor.IsIndex(cur.desc) {
-			children, err := indexManifests(ctx, fetcher, cur.desc)
-			if err != nil {
-				return 0, err
-			}
-			for _, child := range children {
-				if isReferrerSubject(child) {
-					queue = append(queue, item{desc: child})
-				}
-			}
+		children, err := listedManifests(ctx, fetcher, cur, root)
+		if err != nil {
+			return 0, err
 		}
+		queue = append(append(queue, refs...), children...)
 	}
 	return len(seenReferrer), nil
 }
@@ -515,6 +577,20 @@ func indexManifests(ctx context.Context, fetcher content.Fetcher, desc ocispec.D
 	return index.Manifests, nil
 }
 
+// listedManifests returns the manifests desc lists, or none if desc is not an
+// index. A sparse index may list an index that fetcher does not hold. That one
+// lists none, and only an operation that has to copy it fails.
+func listedManifests(ctx context.Context, fetcher content.Fetcher, desc, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	if !descriptor.IsIndex(desc) {
+		return nil, nil
+	}
+	manifests, err := indexManifests(ctx, fetcher, desc)
+	if errors.Is(err, errdef.ErrNotFound) && desc.Digest != root.Digest {
+		return nil, nil
+	}
+	return manifests, err
+}
+
 // cleanReferrers copies the fields a referrer list records and drops duplicates.
 func cleanReferrers(refs []ocispec.Descriptor) []ocispec.Descriptor {
 	if len(refs) == 0 {
@@ -561,25 +637,14 @@ func withoutDigests(refs, drop []ocispec.Descriptor) []ocispec.Descriptor {
 }
 
 // tagReferrers returns the referrers of root in src, including referrers of
-// the manifests root lists when root is an index. This is the set countReferrers
-// counts, independent of which repository's list names them.
+// the manifests listed by an index, independent of which repository's list
+// names them.
 func tagReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-	referrers, err := graph.RecursiveFindReferrers(ctx, src, []ocispec.Descriptor{root}, oras.DefaultExtendedCopyGraphOptions)
+	found, err := findReferrers(ctx, src, root, oras.DefaultExtendedCopyGraphOptions)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find referrers of %s: %w", root.Digest, err)
+		return nil, fmt.Errorf("failed to find referrers of %s: %w", root.Digest, oerrors.UnwrapCopyError(err))
 	}
-	if !descriptor.IsIndex(root) {
-		return referrers, nil
-	}
-	children, err := indexManifests(ctx, src, root)
-	if err != nil {
-		return nil, err
-	}
-	childReferrers, err := graph.RecursiveFindReferrers(ctx, src, children, oras.DefaultExtendedCopyGraphOptions)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find referrers of the manifests in %s: %w", root.Digest, err)
-	}
-	return append(referrers, childReferrers...), nil
+	return found.referrers, nil
 }
 
 // isReferrerSubject reports whether desc can be the subject of a referrer.

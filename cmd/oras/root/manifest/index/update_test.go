@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/docker"
 )
 
@@ -112,6 +114,18 @@ var (
 	}
 )
 
+// newEntries returns new index entries with the given descriptors.
+func newEntries(descs []ocispec.Descriptor) []indexEntry {
+	if descs == nil {
+		return nil
+	}
+	entries := make([]indexEntry, 0, len(descs))
+	for _, desc := range descs {
+		entries = append(entries, indexEntry{Descriptor: desc})
+	}
+	return entries
+}
+
 func Test_doRemoveManifests(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -188,12 +202,12 @@ func Test_doRemoveManifests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := doRemoveManifests(tt.manifests, tt.digests, tt.displayStatus, tt.indexRef)
+			got, err := doRemoveManifests(newEntries(tt.manifests), tt.digests, tt.displayStatus, tt.indexRef)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("removeManifestsFromIndex() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if !reflect.DeepEqual(got, newEntries(tt.want)) {
 				t.Errorf("removeManifestsFromIndex() = %v, want %v", got, tt.want)
 			}
 		})
@@ -239,7 +253,7 @@ func Test_removeManifests_reportedRemovals(t *testing.T) {
 				opts.removeArguments = append(opts.removeArguments, d.String())
 			}
 			handler := &testUpdateDisplayStatus{}
-			got, err := removeManifests(handler, tt.manifests, nil, opts)
+			got, err := removeManifests(handler, newEntries(tt.manifests), nil, opts)
 			if tt.wantErr != "" {
 				if err == nil || err.Error() != tt.wantErr {
 					t.Fatalf("removeManifests() error = %v, want %q", err, tt.wantErr)
@@ -247,7 +261,7 @@ func Test_removeManifests_reportedRemovals(t *testing.T) {
 			} else if err != nil {
 				t.Fatalf("removeManifests() error = %v", err)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if !reflect.DeepEqual(got, newEntries(tt.want)) {
 				t.Errorf("removeManifests() = %v, want %v", got, tt.want)
 			}
 			if !reflect.DeepEqual(handler.removed, tt.wantRemoved) {
@@ -298,7 +312,7 @@ func Test_fetchIndex(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := fetchIndex(tt.ctx, tt.handler, tt.target, tt.reference)
+			got, _, err := fetchIndex(tt.ctx, tt.handler, tt.target, tt.reference)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("fetchIndex() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -355,12 +369,12 @@ func Test_mergeIndexes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := mergeIndexes(tt.ctx, tt.displayStatus, tt.manifests, tt.target, tt.mergeArguments)
+			got, err := mergeIndexes(tt.ctx, tt.displayStatus, newEntries(tt.manifests), tt.target, tt.mergeArguments)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("mergeIndexes() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if !reflect.DeepEqual(got, newEntries(tt.want)) {
 				t.Errorf("mergeIndexes() = %v, want %v", got, tt.want)
 			}
 		})
@@ -431,7 +445,7 @@ func Test_fetchIndex_mediaType(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			target := &testIndexTarget{content: []byte(tt.body), mediaType: tt.descMediaType}
-			got, err := fetchIndex(context.Background(), &testUpdateDisplayStatus{}, target, "test")
+			got, _, err := fetchIndex(context.Background(), &testUpdateDisplayStatus{}, target, "test")
 			if err != nil {
 				t.Fatalf("fetchIndex() error = %v", err)
 			}
@@ -442,12 +456,13 @@ func Test_fetchIndex_mediaType(t *testing.T) {
 	}
 }
 
-func Test_setAnnotations(t *testing.T) {
+func Test_updateAnnotations(t *testing.T) {
 	tests := []struct {
 		name        string
 		mediaType   string
 		existing    map[string]string
 		annotations map[string]string
+		removed     []string
 		want        map[string]string
 		wantErr     bool
 	}{
@@ -479,6 +494,28 @@ func Test_setAnnotations(t *testing.T) {
 			want:        map[string]string{"version": "v1"},
 		},
 		{
+			name:        "set and remove",
+			mediaType:   ocispec.MediaTypeImageIndex,
+			existing:    map[string]string{"version": "v1", "source": "ci"},
+			annotations: map[string]string{"version": "v2"},
+			removed:     []string{"source"},
+			want:        map[string]string{"version": "v2"},
+		},
+		{
+			name:      "remove a missing annotation",
+			mediaType: ocispec.MediaTypeImageIndex,
+			existing:  map[string]string{"version": "v1"},
+			removed:   []string{"version", "source"},
+			want:      map[string]string{"version": "v1"},
+			wantErr:   true,
+		},
+		{
+			name:      "remove from a docker manifest list",
+			mediaType: docker.MediaTypeManifestList,
+			removed:   []string{"version"},
+			wantErr:   true,
+		},
+		{
 			name:        "docker manifest list without annotations requested",
 			mediaType:   docker.MediaTypeManifestList,
 			annotations: map[string]string{},
@@ -493,11 +530,15 @@ func Test_setAnnotations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			index := ocispec.Index{MediaType: tt.mediaType, Annotations: tt.existing}
-			if err := setAnnotations(&index, tt.annotations); (err != nil) != tt.wantErr {
-				t.Fatalf("setAnnotations() error = %v, wantErr %v", err, tt.wantErr)
+			opts := option.AnnotationUpdate{
+				Annotation:         option.Annotation{Annotations: map[string]map[string]string{option.AnnotationManifest: tt.annotations}},
+				RemovedAnnotations: tt.removed,
+			}
+			if err := updateAnnotations(&index, &opts); (err != nil) != tt.wantErr {
+				t.Fatalf("updateAnnotations() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if !reflect.DeepEqual(index.Annotations, tt.want) {
-				t.Errorf("setAnnotations() annotations = %v, want %v", index.Annotations, tt.want)
+				t.Errorf("updateAnnotations() annotations = %v, want %v", index.Annotations, tt.want)
 			}
 		})
 	}
@@ -594,5 +635,36 @@ func Test_setArtifactType(t *testing.T) {
 				t.Errorf("setArtifactType() ArtifactType = %q, want %q", index.ArtifactType, tt.want)
 			}
 		})
+	}
+}
+
+func Test_updateCmd_repeatedTagListedOnce(t *testing.T) {
+	ctx := t.Context()
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	store, err := oci.New(layoutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexBytes := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`)
+	desc, err := oras.TagBytes(ctx, store, ocispec.MediaTypeImageIndex, indexBytes, "v1")
+	if err != nil {
+		t.Fatalf("failed to tag index %s: %v", desc.Digest, err)
+	}
+
+	var out bytes.Buffer
+	cmd := updateCmd()
+	cmd.SetContext(ctx)
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--oci-layout", layoutDir + ":v1", "--annotation", "key=val", "--tag", "v2", "--tag", "v2", "--tag", "v1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("update command error = %v", err)
+	}
+	for _, tag := range []string{"v1", "v2"} {
+		if got := strings.Count(out.String(), "Tagged "+tag+"\n"); got > 1 {
+			t.Errorf("tag %q reported %d times, want at most 1; output:\n%s", tag, got, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), "Tagged v2\n") {
+		t.Errorf("tag v2 not reported; output:\n%s", out.String())
 	}
 }

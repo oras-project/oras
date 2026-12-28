@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
@@ -36,6 +37,7 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	"oras.land/oras/cmd/oras/internal/display/metadata"
 	metadatajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	orerrors "oras.land/oras/cmd/oras/internal/errors"
@@ -206,7 +208,7 @@ func TestDoPull_TracksFilePath(t *testing.T) {
 		Target: option.Target{
 			Reference: "test",
 		},
-		Output: output,
+		output: output,
 	}
 
 	_, err = doPull(
@@ -288,7 +290,7 @@ func TestDoPull_OnNodeProcessingError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newPullCleanup() error = %v", err)
 	}
-	po := &pullOptions{Target: option.Target{Reference: "test"}, Output: output}
+	po := &pullOptions{Target: option.Target{Reference: "test"}, output: output}
 	_, err = doPull(ctx, src, dst, oras.CopyOptions{}, pullMetadataHandler{}, statusHandler, po, cleanup)
 	if !errors.Is(err, wantedErr) {
 		t.Fatalf("doPull() error = %v, want %v", err, wantedErr)
@@ -389,7 +391,7 @@ func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 		Target: option.Target{
 			Reference: "test",
 		},
-		Output: output,
+		output: output,
 	}
 
 	_, err = doPull(
@@ -494,8 +496,8 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 	metadataHandler := metadatajson.NewPullHandler(&out, "src")
 	po := &pullOptions{
 		Target:            option.Target{Reference: "test"},
-		Output:            output,
-		ManifestConfigRef: "config.json",
+		output:            output,
+		manifestConfigRef: "config.json",
 	}
 	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
 	if err != nil {
@@ -539,6 +541,257 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pulled files = %v, want %v", got, want)
 	}
+}
+
+// TestDoPull_ConfigMediaTypeInIndex checks that --config <file>:<type> saves the
+// config of the manifest of an index that matches the media type, whichever
+// manifest is reached first.
+func TestDoPull_ConfigMediaTypeInIndex(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	push := func(mediaType string, data []byte, annotations map[string]string) ocispec.Descriptor {
+		t.Helper()
+		desc := ocispec.Descriptor{
+			MediaType:   mediaType,
+			Digest:      digest.FromBytes(data),
+			Size:        int64(len(data)),
+			Annotations: annotations,
+		}
+		if err := src.Push(ctx, desc, bytes.NewReader(data)); err != nil {
+			t.Fatalf("Push() error = %v", err)
+		}
+		return desc
+	}
+	pushJSON := func(mediaType string, v any) ocispec.Descriptor {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		return push(mediaType, data, nil)
+	}
+	configs := map[string][]byte{
+		"application/vnd.test.a": []byte(`{"config":"a"}`),
+		"application/vnd.test.b": []byte(`{"config":"b"}`),
+	}
+	manifests := make(map[string]ocispec.Descriptor)
+	for _, name := range []string{"a", "b"} {
+		configType := "application/vnd.test." + name
+		manifests[name] = pushJSON(ocispec.MediaTypeImageManifest, ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageManifest,
+			Config:    push(configType, configs[configType], nil),
+			Layers: []ocispec.Descriptor{
+				push(ocispec.MediaTypeImageLayer, []byte(name), map[string]string{ocispec.AnnotationTitle: name + ".txt"}),
+			},
+		})
+	}
+	// Both orders of the manifests are pulled with one worker, so for one of
+	// them the config that does not match is reached first.
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		index := pushJSON(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageIndex,
+			Manifests: []ocispec.Descriptor{manifests[order[0]], manifests[order[1]]},
+		})
+		tag := "index-" + strings.Join(order, "")
+		if err := src.Tag(ctx, index, tag); err != nil {
+			t.Fatalf("Tag() error = %v", err)
+		}
+		for _, configType := range []string{"application/vnd.test.a", "application/vnd.test.b"} {
+			t.Run(tag+" "+configType, func(t *testing.T) {
+				output := t.TempDir()
+				dst, err := file.New(output)
+				if err != nil {
+					t.Fatalf("file.New() error = %v", err)
+				}
+				cleanup, err := newPullCleanup(output)
+				if err != nil {
+					t.Fatalf("newPullCleanup() error = %v", err)
+				}
+				po := &pullOptions{
+					Target:            option.Target{Reference: tag},
+					output:            output,
+					manifestConfigRef: "config.json:" + configType,
+				}
+				copyOpts := oras.CopyOptions{}
+				copyOpts.Concurrency = 1
+				if _, err := doPull(ctx, src, dst, copyOpts, pullMetadataHandler{}, status.NewDiscardHandler(), po, cleanup); err != nil {
+					t.Fatalf("doPull() error = %v", err)
+				}
+				if got, err := os.ReadFile(filepath.Join(output, "config.json")); err != nil || !bytes.Equal(got, configs[configType]) {
+					t.Fatalf("config.json = %q, %v, want %q", got, err, configs[configType])
+				}
+			})
+		}
+	}
+}
+
+// configFirstHandler holds the pull of a manifest with an unnamed layer until
+// the file named shared.json is being copied.
+type configFirstHandler struct {
+	metadata.PullHandler
+	status.DiscardHandler
+	copying chan struct{}
+}
+
+func (h configFirstHandler) OnLayerSkipped(ocispec.Descriptor) error {
+	select {
+	case <-h.copying:
+		return nil
+	case <-time.After(10 * time.Second):
+		return errors.New("shared.json is not being copied")
+	}
+}
+
+func (h configFirstHandler) OnNodeDownloading(desc ocispec.Descriptor) error {
+	if desc.Annotations[ocispec.AnnotationTitle] == "shared.json" {
+		close(h.copying)
+	}
+	return nil
+}
+
+// A layer with the same content as the config can be copied first, and content
+// is copied only once. The file given by --config must be written and reported
+// anyway.
+func TestDoPull_ConfigSharesContentWithLayer(t *testing.T) {
+	ctx := context.Background()
+	src := memory.New()
+	push := func(mediaType string, data []byte, title string) ocispec.Descriptor {
+		t.Helper()
+		desc := ocispec.Descriptor{MediaType: mediaType, Digest: digest.FromBytes(data), Size: int64(len(data))}
+		if err := src.Push(ctx, desc, bytes.NewReader(data)); err != nil && !errors.Is(err, errdef.ErrAlreadyExists) {
+			t.Fatalf("Push() error = %v", err)
+		}
+		if title != "" {
+			desc.Annotations = map[string]string{ocispec.AnnotationTitle: title}
+		}
+		return desc
+	}
+	pushJSON := func(mediaType string, v any) ocispec.Descriptor {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		return push(mediaType, data, "")
+	}
+	pushManifest := func(config ocispec.Descriptor, layers ...ocispec.Descriptor) ocispec.Descriptor {
+		t.Helper()
+		return pushJSON(ocispec.MediaTypeImageManifest, ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageManifest,
+			Config:    config,
+			Layers:    layers,
+		})
+	}
+
+	content := []byte(`{"shared":true}`)
+	config := push("application/json", content, "")
+	layer := push("application/json", content, "shared.json")
+	unnamed := push(ocispec.MediaTypeImageLayer, []byte("unnamed"), "")
+	empty := push(ocispec.MediaTypeEmptyJSON, []byte("{}"), "")
+	configFirst := pushJSON(ocispec.MediaTypeImageIndex, ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: []ocispec.Descriptor{pushManifest(config), pushManifest(empty, layer)},
+	})
+	for _, tt := range []struct {
+		name        string
+		root        ocispec.Descriptor
+		concurrency int
+		configPath  string
+		absolute    bool // pass configPath as an absolute path
+	}{
+		// With one worker, the layer is copied before the config.
+		{"same manifest", pushManifest(config, layer), 1, "config.json", false},
+		{"same manifest and file", pushManifest(config, layer), 1, "./shared.json", false},
+		// The config is copied with the first manifest, before the layer.
+		{"config first and same file", configFirst, 1, "./shared.json", false},
+		{"config first and same absolute file", configFirst, 1, "shared.json", true},
+		// The unnamed layer holds the first manifest until the second one
+		// copies the layer.
+		{"index", pushJSON(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageIndex,
+			Manifests: []ocispec.Descriptor{
+				pushManifest(config, unnamed),
+				pushManifest(empty, layer),
+			},
+		}), 2, "config.json", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := src.Tag(ctx, tt.root, "test"); err != nil {
+				t.Fatalf("Tag() error = %v", err)
+			}
+			output := t.TempDir()
+			dst, err := file.New(output)
+			if err != nil {
+				t.Fatalf("file.New() error = %v", err)
+			}
+			cleanup, err := newPullCleanup(output)
+			if err != nil {
+				t.Fatalf("newPullCleanup() error = %v", err)
+			}
+			configPath := tt.configPath
+			if tt.absolute {
+				configPath = filepath.Join(output, configPath)
+			}
+			po := &pullOptions{
+				Target:            option.Target{Reference: "test"},
+				output:            output,
+				manifestConfigRef: configPath + ":application/json",
+			}
+			dst.DisableOverwrite = true // as with --keep-old-files
+			copyOpts := oras.CopyOptions{}
+			copyOpts.Concurrency = tt.concurrency
+			var out bytes.Buffer
+			h := configFirstHandler{
+				PullHandler: metadatajson.NewPullHandler(&out, "src"),
+				copying:     make(chan struct{}),
+			}
+			desc, err := doPull(ctx, src, dst, copyOpts, h, h, po, cleanup)
+			if err != nil {
+				t.Fatalf("doPull() error = %v", err)
+			}
+			h.OnPulled(&po.Target, desc)
+			if err := h.Render(); err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
+			want := make(map[string][]string)
+			for _, name := range []string{tt.configPath, "shared.json"} {
+				path := filepath.Join(output, name)
+				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, content) {
+					t.Errorf("%s = %q, %v, want %q", name, got, err, content)
+				}
+				// If both names have one path, the name of the layer is listed.
+				want[path] = []string{name}
+			}
+			if got := reportedFiles(t, out.Bytes()); !reflect.DeepEqual(got, want) {
+				t.Errorf("reported files = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// reportedFiles returns the titles listed for each path in the JSON output of a
+// pull.
+func reportedFiles(t *testing.T, out []byte) map[string][]string {
+	t.Helper()
+	var pulled struct {
+		Files []struct {
+			Path        string            `json:"path"`
+			Annotations map[string]string `json:"annotations"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out, &pulled); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v, output = %s", err, out)
+	}
+	files := make(map[string][]string)
+	for _, f := range pulled.Files {
+		files[f.Path] = append(files[f.Path], f.Annotations[ocispec.AnnotationTitle])
+	}
+	return files
 }
 
 // A file referenced by more than one pulled manifest is written once, so it
@@ -617,7 +870,7 @@ func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
 	metadataHandler := metadatajson.NewPullHandler(&out, "src")
 	po := &pullOptions{
 		Target: option.Target{Reference: "test"},
-		Output: output,
+		output: output,
 	}
 	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
 	if err != nil {
@@ -628,21 +881,10 @@ func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
 		t.Fatalf("Render() error = %v", err)
 	}
 
-	var pulled struct {
-		Files []struct {
-			Path string `json:"path"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &pulled); err != nil {
-		t.Fatalf("json.Unmarshal() error = %v, output = %s", err, out.String())
-	}
-	got := make(map[string]int)
-	for _, f := range pulled.Files {
-		got[f.Path]++
-	}
-	want := map[string]int{
-		filepath.Join(output, "tool"):      1,
-		filepath.Join(output, "tool-copy"): 1,
+	got := reportedFiles(t, out.Bytes())
+	want := map[string][]string{
+		filepath.Join(output, "tool"):      {"tool"},
+		filepath.Join(output, "tool-copy"): {"tool-copy"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pulled files = %v, want %v", got, want)
@@ -757,7 +999,7 @@ func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
 			handler := &layerSkipCounter{}
 			po := &pullOptions{
 				Target: option.Target{Reference: "test"},
-				Output: output,
+				output: output,
 			}
 			if _, err := doPull(ctx, src, dst, oras.CopyOptions{}, handler, status.NewDiscardHandler(), po, cleanup); err != nil {
 				t.Fatalf("doPull() error = %v", err)
@@ -1105,5 +1347,118 @@ func TestPull_formattedPathOfLegacyDirectory(t *testing.T) {
 				t.Fatalf("pulled paths = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestPullCleanup_SymlinkedParent(t *testing.T) {
+	tests := []struct {
+		name string
+		// victim returns the directory the symlink will point to and the
+		// relative or absolute link target to use.
+		victim func(t *testing.T, output string) (dir, link string)
+	}{
+		{
+			name: "link outside the output directory",
+			victim: func(t *testing.T, _ string) (string, string) {
+				t.Helper()
+				dir := t.TempDir()
+				return dir, dir
+			},
+		},
+		{
+			name: "link inside the output directory",
+			victim: func(t *testing.T, output string) (string, string) {
+				t.Helper()
+				dir := filepath.Join(output, "keep")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return dir, "../keep"
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := t.TempDir()
+			victimDir, link := tt.victim(t, output)
+			victim := filepath.Join(victimDir, "secret")
+			if err := os.Mkdir(victim, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			cleanup, err := newPullCleanup(output)
+			if err != nil {
+				t.Fatalf("newPullCleanup() error = %v", err)
+			}
+			// an earlier layer unpacked a/x as a real directory, so only
+			// a/x/secret is new when it is tracked
+			if err := os.MkdirAll(filepath.Join(output, "a", "x"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cleanup.track(filepath.Join("a", "x", "secret"))
+			if _, ok := cleanup.created[filepath.Join(output, "a", "x", "secret")]; !ok {
+				t.Fatalf("created = %v, want a/x/secret tracked", cleanup.created)
+			}
+
+			// a later layer replaces a/x with a symlink
+			if err := os.Remove(filepath.Join(output, "a", "x")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(link, filepath.Join(output, "a", "x")); err != nil {
+				t.Skipf("symlink not supported: %v", err)
+			}
+
+			if err := cleanup.cleanup(); err != nil {
+				t.Fatalf("cleanup() error = %v", err)
+			}
+			if _, err := os.Stat(victim); err != nil {
+				t.Fatalf("cleanup removed %q through a symlinked parent: %v", victim, err)
+			}
+		})
+	}
+}
+
+func TestPullCleanup_RemovesCreatedPaths(t *testing.T) {
+	output := t.TempDir()
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	cleanup.track(filepath.Join("a", "b", "c.txt"))
+	cleanup.track("d.txt")
+	if err := os.MkdirAll(filepath.Join(output, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{filepath.Join("a", "b", "c.txt"), "d.txt"} {
+		if err := os.WriteFile(filepath.Join(output, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(output, "existing.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cleanup.cleanup(); err != nil {
+		t.Fatalf("cleanup() error = %v", err)
+	}
+	for _, name := range []string{"a", "d.txt"} {
+		if _, err := os.Lstat(filepath.Join(output, name)); !os.IsNotExist(err) {
+			t.Fatalf("%q exists after cleanup, want removed", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(output, "existing.txt")); err != nil {
+		t.Fatalf("cleanup removed a file it did not create: %v", err)
+	}
+}
+
+func TestPullCleanup_MissingOutput(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "missing")
+	cleanup, err := newPullCleanup(output)
+	if err != nil {
+		t.Fatalf("newPullCleanup() error = %v", err)
+	}
+	cleanup.track("a.txt")
+	if err := cleanup.cleanup(); err != nil {
+		t.Fatalf("cleanup() error = %v, want nil", err)
 	}
 }

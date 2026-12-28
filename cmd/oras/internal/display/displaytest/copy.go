@@ -20,6 +20,7 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/option"
 )
@@ -60,6 +61,12 @@ type RecordingCopyMetadataHandler struct {
 	Recorder  *CallRecorder
 	CopiedErr error
 	RenderErr error
+}
+
+// OnCopySummarized records the summary event.
+func (h *RecordingCopyMetadataHandler) OnCopySummarized(_ *option.BinaryTarget, _ model.CopySummary) error {
+	h.Recorder.Record("OnCopySummarized")
+	return nil
 }
 
 // OnCopied records the copied event and returns the configured error.

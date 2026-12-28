@@ -44,14 +44,14 @@ type Console interface {
 	Restore()
 }
 
-// terminal is the minimal backend that a Console renders to. It decouples the
+// Terminal is the minimal backend that a Console renders to. It decouples the
 // cursor and escape-code logic from the underlying terminal implementation so
 // that the backing library (currently golang.org/x/term) can be swapped or
 // extended without touching callers.
-type terminal interface {
+type Terminal interface {
 	io.Writer
-	// size returns the height and width of the terminal in cells.
-	size() (height, width int, err error)
+	// Size returns the height and width of the terminal in cells.
+	Size() (height, width int, err error)
 }
 
 // fileTerminal is a terminal backed by an *os.File, using golang.org/x/term
@@ -60,27 +60,36 @@ type fileTerminal struct {
 	*os.File
 }
 
-func (t *fileTerminal) size() (height, width int, err error) {
+func (t *fileTerminal) Size() (height, width int, err error) {
 	width, height, err = term.GetSize(int(t.Fd()))
 	return height, width, err
 }
 
 type console struct {
-	term terminal
+	term Terminal
 }
 
-// NewConsole generates a console from a file.
-func NewConsole(f *os.File) (Console, error) {
+// NewFileTerminal adapts a file for terminal output. A nil file means terminal
+// output is disabled.
+func NewFileTerminal(f *os.File) Terminal {
 	if f == nil {
-		return nil, errors.New("cannot create console from nil file")
+		return nil
 	}
-	return &console{term: &fileTerminal{f}}, nil
+	return &fileTerminal{f}
+}
+
+// NewConsole generates a console from a terminal.
+func NewConsole(t Terminal) (Console, error) {
+	if t == nil {
+		return nil, errors.New("cannot create console from nil terminal")
+	}
+	return &console{term: t}, nil
 }
 
 // GetHeightWidth returns the height and width of the console.
 // If the console size cannot be determined, returns a default value of 80x10.
 func (c *console) GetHeightWidth() (height, width int) {
-	height, width, err := c.term.size()
+	height, width, err := c.term.Size()
 	if err != nil {
 		return MinHeight, MinWidth
 	}

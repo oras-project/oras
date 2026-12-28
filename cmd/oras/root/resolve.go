@@ -42,8 +42,8 @@ func resolveCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "resolve [flags] <name>{:<tag>|@<digest>}",
-		Short: "[Preview] Resolves digest of the target artifact",
-		Long:  `[Preview] Resolves digest of the target artifact`,
+		Short: "Resolves digest of the target artifact",
+		Long:  `Resolves digest of the target artifact`,
 		Example: `  # Resolve digest of the target artifact
   oras resolve localhost:5000/hello-world:v1`,
 		Args:    oerrors.CheckArgs(argument.Exactly(1), "the target artifact reference to resolve"),
@@ -56,6 +56,7 @@ func resolveCmd() *cobra.Command {
 			return runResolve(cmd, &opts)
 		},
 	}
+	option.MarkCommandPreview(cmd)
 
 	cmd.Flags().BoolVarP(&opts.fullRef, "full-reference", "l", false, "print the full artifact reference with digest")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())

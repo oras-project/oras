@@ -42,9 +42,11 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oraserrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -257,6 +259,59 @@ func Test_pushCmd_invalidOCILayoutPathReference(t *testing.T) {
 			t.Fatalf("index.json modified on invalid tag:\nbefore: %s\nafter:  %s", before, after)
 		}
 	})
+}
+
+func Test_runPush_overlappingPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"data/README.md":  "hello",
+		"data/index.json": `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`,
+		"database.txt":    "world",
+		"nested.json":     `{"database.txt":{"org.opencontainers.image.title":"./data/sub/file.txt"}}`,
+		"nested-dir.json": `{"data":{"org.opencontainers.image.title":"database.txt/sub"}}`,
+		"renamed.json":    `{"data/README.md":{"org.opencontainers.image.title":"README.md"}}`,
+	} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tt := range []struct {
+		name        string
+		args        []string
+		wantOverlap bool
+	}{
+		{"directory first", []string{"data", "data/README.md"}, true},
+		{"file first", []string{"data/README.md", "data"}, true},
+		{"annotated file inside directory", []string{"--annotation-file", "nested.json", "data", "database.txt"}, true},
+		{"directory under file title", []string{"--annotation-file", "nested-dir.json", "database.txt", "data"}, true},
+		{"stdin inside directory", []string{"data", "-", "--stdin-name", "data/extra.txt"}, true},
+		{"shared prefix and nested directories", []string{"data", "database.txt", "data/sub"}, false},
+		{"file renamed outside directory", []string{"--annotation-file", "renamed.json", "data", "data/README.md"}, false},
+		{"index is not extracted", []string{"data", "data/index.json:" + ocispec.MediaTypeImageIndex}, false},
+		{"foreign layer is skipped", []string{"data", "data/README.md:" + docker.MediaTypeForeignLayer}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			layout := filepath.Join(t.TempDir(), "layout")
+			args := append([]string{"--oci-layout", layout + ":v1"}, tt.args...)
+			err := runPushCmdWithStdin(t, strings.NewReader("stdin"), args...)
+			if !tt.wantOverlap {
+				if err != nil {
+					t.Fatalf("push: %v", err)
+				}
+				return
+			}
+			if !stderrors.Is(err, file.ErrDuplicateName) {
+				t.Fatalf("push error = %v, want %v", err, file.ErrDuplicateName)
+			}
+			if _, err := os.Stat(layout); !stderrors.Is(err, os.ErrNotExist) {
+				t.Errorf("os.Stat(%q) error = %v, want the layout not to be created", layout, err)
+			}
+		})
+	}
 }
 
 func Test_doPushCommand_fileLoadingError(t *testing.T) {
@@ -700,65 +755,55 @@ func Test_runPushRecursive_walkError(t *testing.T) {
 	}
 }
 
-func Test_pushArtifact_packError(t *testing.T) {
-	packErr := stderrors.New("pack error")
-	pack := func() (ocispec.Descriptor, error) {
-		return ocispec.Descriptor{}, packErr
-	}
-	copyFn := func(_ ocispec.Descriptor) error {
-		return nil
-	}
-
-	_, err := pushArtifact(nil, pack, copyFn)
-	if err == nil {
-		t.Fatal("expected error from pack")
-	}
-	if !stderrors.Is(err, packErr) {
-		t.Fatalf("got error %v, want %v", err, packErr)
-	}
-}
-
-func Test_pushArtifact_copyError(t *testing.T) {
-	copyErr := stderrors.New("copy error")
-	pack := func() (ocispec.Descriptor, error) {
-		return ocispec.Descriptor{
-			MediaType: "application/vnd.oci.image.manifest.v1+json",
-			Digest:    "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-			Size:      100,
-		}, nil
-	}
-	copyFn := func(_ ocispec.Descriptor) error {
-		return copyErr
-	}
-
-	_, err := pushArtifact(nil, pack, copyFn)
-	if err == nil {
-		t.Fatal("expected error from copy")
-	}
-	if !stderrors.Is(err, copyErr) {
-		t.Fatalf("got error %v, want %v", err, copyErr)
-	}
-}
-
-func Test_pushArtifact_success(t *testing.T) {
-	expectedDesc := ocispec.Descriptor{
+func Test_doPush(t *testing.T) {
+	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
 		Digest:    "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
 		Size:      100,
 	}
-	pack := func() (ocispec.Descriptor, error) {
-		return expectedDesc, nil
+	packErr := stderrors.New("pack error")
+	copyErr := stderrors.New("copy error")
+	tests := []struct {
+		name       string
+		packErr    error
+		copyErr    error
+		wantErr    error
+		wantEvents []string
+	}{
+		{name: "success", wantEvents: []string{"pack", "copy", "stop"}},
+		{name: "pack error", packErr: packErr, wantErr: packErr, wantEvents: []string{"pack", "stop"}},
+		{name: "copy error", copyErr: copyErr, wantErr: copyErr, wantEvents: []string{"pack", "copy", "stop"}},
 	}
-	copyFn := func(_ ocispec.Descriptor) error {
-		return nil
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var events []string
+			stopTrack := func() error {
+				events = append(events, "stop")
+				return nil
+			}
+			pack := func() (ocispec.Descriptor, error) {
+				events = append(events, "pack")
+				return desc, tt.packErr
+			}
+			copyFn := func(got ocispec.Descriptor) error {
+				events = append(events, "copy")
+				if !reflect.DeepEqual(got, desc) {
+					t.Errorf("copied %v, want %v", got, desc)
+				}
+				return tt.copyErr
+			}
 
-	desc, err := pushArtifact(nil, pack, copyFn)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if desc.Digest != expectedDesc.Digest {
-		t.Fatalf("got digest %v, want %v", desc.Digest, expectedDesc.Digest)
+			got, err := doPush(stopTrack, pack, copyFn)
+			if !stderrors.Is(err, tt.wantErr) {
+				t.Fatalf("doPush() error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil && !reflect.DeepEqual(got, desc) {
+				t.Errorf("doPush() = %v, want %v", got, desc)
+			}
+			if !reflect.DeepEqual(events, tt.wantEvents) {
+				t.Errorf("events = %v, want %v", events, tt.wantEvents)
+			}
+		})
 	}
 }
 
@@ -792,6 +837,145 @@ func Test_pushCmd(t *testing.T) {
 		if cmd.Flags().Lookup(flag) == nil {
 			t.Errorf("flag %q not registered", flag)
 		}
+	}
+}
+
+func Test_pushOptions_Validate(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	platform := &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	recursive := func(opts *pushOptions) {
+		opts.Recursive.Recursive = true
+		opts.PathValidationDisabled = true
+		opts.FileRefs = []string{dir}
+	}
+	stdin := func(opts *pushOptions) {
+		opts.hasStdin = true
+		opts.stdinName = "stdin.txt"
+		opts.FileRefs = []string{"-"}
+	}
+	type modify = func(*pushOptions)
+	tests := []struct {
+		name    string
+		modify  []modify
+		wantErr string // empty if the options are valid
+	}{
+		{"files", nil, ""},
+		{"v1.0 with config", []modify{func(o *pushOptions) {
+			o.PackVersion = oras.PackManifestVersion1_0
+			o.manifestConfigRef = "config.json"
+		}}, ""},
+		{"v1.0 with config and artifact type", []modify{func(o *pushOptions) {
+			o.PackVersion = oras.PackManifestVersion1_0
+			o.manifestConfigRef = "config.json"
+			o.artifactType = "test/type"
+		}}, "--artifact-type and --config cannot both be provided for 1.0 OCI image"},
+		{"v1.1 with config and artifact type", []modify{func(o *pushOptions) {
+			o.manifestConfigRef = "config.json"
+			o.artifactType = "test/type"
+		}}, ""},
+
+		// the checks of the embedded option.Recursive
+		{"max blobs too small", []modify{func(o *pushOptions) { o.MaxBlobsPerManifest = 0 }},
+			"--max-blobs-per-manifest must be at least 1"},
+		{"preserve empty dirs without recursive", []modify{func(o *pushOptions) { o.PreserveEmptyDirs = true }},
+			"--preserve-empty-dirs requires --recursive"},
+		{"max blobs without recursive", []modify{func(o *pushOptions) { o.hasMaxBlobsPerManifest = true }},
+			"--max-blobs-per-manifest requires --recursive"},
+
+		{"stdin", []modify{stdin}, ""},
+		{"stdin with media type", []modify{stdin, func(o *pushOptions) {
+			o.hasStdinMediaType = true
+			o.stdinMediaType = "application/json"
+		}}, ""},
+		{"stdin name without stdin", []modify{func(o *pushOptions) { o.hasStdinName = true }},
+			`--stdin-name requires "-" as a file argument`},
+		{"stdin media type without stdin", []modify{func(o *pushOptions) { o.hasStdinMediaType = true }},
+			`--stdin-media-type requires "-" as a file argument`},
+		{"stdin without name", []modify{stdin, func(o *pushOptions) { o.stdinName = "" }},
+			`stdin input ("-") requires a name`},
+		{"stdin with absolute name", []modify{stdin, func(o *pushOptions) { o.stdinName = file }},
+			"absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: " + file},
+		{"stdin with absolute name allowed", []modify{stdin, func(o *pushOptions) {
+			o.stdinName = file
+			o.PathValidationDisabled = true
+		}}, ""},
+		{"stdin with parent name", []modify{stdin, func(o *pushOptions) { o.stdinName = "../a.txt" }},
+			option.ErrParentPathValidation.Error() + ": ../a.txt"},
+		{"stdin with the name of a file", []modify{stdin, func(o *pushOptions) { o.FileRefs = []string{"-", "./stdin.txt"} }},
+			`stdin name "stdin.txt" duplicates the name of file "./stdin.txt"`},
+		{"stdin with the title of a file", []modify{stdin, func(o *pushOptions) {
+			o.FileRefs = []string{"-", "a.txt"}
+			o.Annotations = map[string]map[string]string{"a.txt": {ocispec.AnnotationTitle: "stdin.txt"}}
+		}}, `stdin name "stdin.txt" duplicates the name of file "a.txt"`},
+		{"stdin with invalid media type", []modify{stdin, func(o *pushOptions) { o.stdinMediaType = "invalid" }},
+			"invalid --stdin-media-type: "},
+
+		{"recursive", []modify{recursive, func(o *pushOptions) { o.hasMaxBlobsPerManifest = true }}, ""},
+		{"recursive with stdin", []modify{recursive, stdin}, `stdin ("-") cannot be used with --recursive`},
+		{"recursive with config", []modify{recursive, func(o *pushOptions) { o.manifestConfigRef = "config.json" }},
+			"--config cannot be used with --recursive"},
+		{"recursive with platform", []modify{recursive, func(o *pushOptions) { o.Platform.Platform = platform }},
+			"--artifact-platform cannot be used with --recursive"},
+		{"recursive with v1.0", []modify{recursive, func(o *pushOptions) { o.Flag = option.ImageSpecV1_0 }},
+			"--image-spec v1.0 cannot be used with --recursive: hierarchical manifests require OCI image-spec v1.1"},
+		{"recursive with invalid artifact type", []modify{recursive, func(o *pushOptions) { o.artifactType = "invalid" }},
+			"invalid artifact type: "},
+		{"recursive with two arguments", []modify{recursive, func(o *pushOptions) { o.FileRefs = []string{dir, dir} }},
+			"--recursive requires exactly one directory argument"},
+		{"recursive with a file", []modify{recursive, func(o *pushOptions) { o.FileRefs = []string{file} }},
+			fmt.Sprintf("%q is not a directory; --recursive requires a directory", file)},
+		{"recursive with a missing directory", []modify{recursive, func(o *pushOptions) { o.FileRefs = []string{file + "x"} }},
+			fmt.Sprintf("cannot access %q: ", file+"x")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &pushOptions{}
+			opts.PackVersion = oras.PackManifestVersion1_1
+			opts.MaxBlobsPerManifest = 1000
+			opts.FileRefs = []string{"a.txt"}
+			for _, modify := range tt.modify {
+				modify(opts)
+			}
+			err := opts.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+				t.Fatalf("Validate() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func Test_pushOptions_completeStdinName(t *testing.T) {
+	annotations := map[string]map[string]string{"-": {ocispec.AnnotationTitle: "./title.txt"}}
+	tests := []struct {
+		name        string
+		stdinName   string
+		annotations map[string]map[string]string
+		want        string
+	}{
+		{"flag", "./dir/../a.txt", nil, "a.txt"},
+		{"annotation", "", annotations, "title.txt"},
+		{"flag wins", "a.txt", annotations, "a.txt"},
+		{"none", "", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &pushOptions{stdinName: tt.stdinName}
+			opts.Annotations = tt.annotations
+			opts.completeStdinName()
+			if opts.stdinName != tt.want {
+				t.Errorf("stdinName = %q, want %q", opts.stdinName, tt.want)
+			}
+		})
 	}
 }
 
@@ -1430,6 +1614,76 @@ func Test_runPushRecursive_configAnnotations(t *testing.T) {
 	}
 }
 
+func Test_runPushRecursive_configTitleCollision(t *testing.T) {
+	tests := []struct {
+		name        string
+		file        string
+		annotations string
+		wantErr     string
+	}{
+		{
+			name:        "file name",
+			file:        "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "annotated nested file",
+			file:        "sub/input.txt",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"sub/input.txt":{"org.opencontainers.image.title":"config.json"}}`,
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "aliased config title",
+			file:        "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "aliased layer title",
+			file:        "sub/input.txt",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"sub/input.txt":{"org.opencontainers.image.title":"./config.json"}}`,
+			wantErr:     `layer "./config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "file nested under config title",
+			file:        "sub/input.txt",
+			annotations: `{"$config":{"org.opencontainers.image.title":"sub"}}`,
+			wantErr:     "sub/input.txt: overlaps sub: duplicate name",
+		},
+		{
+			name:        "distinct titles",
+			file:        "sub/input.txt",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srcDir := t.TempDir()
+			path := filepath.Join(srcDir, filepath.FromSlash(tt.file))
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("content"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			annotationFile := filepath.Join(t.TempDir(), "annotations.json")
+			if err := os.WriteFile(annotationFile, []byte(tt.annotations), 0600); err != nil {
+				t.Fatal(err)
+			}
+			layoutDir := filepath.Join(t.TempDir(), "layout")
+			err := runPushCmd(t, "--oci-layout", "--recursive", "--annotation-file", annotationFile, "--disable-path-validation", layoutDir+":v1", srcDir)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("push: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("push error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 // Test_runPushRecursive_reproducible verifies that SOURCE_DATE_EPOCH pins the
 // org.opencontainers.image.created annotation on manifests built by a
 // recursive push, matching the ordinary push path: without it, PackManifest
@@ -1847,6 +2101,19 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 	}
 }
 
+func Test_pushCmd_stdin_aliasedAnnotationTitle(t *testing.T) {
+	annoFile := filepath.Join(t.TempDir(), "annotations.json")
+	if err := os.WriteFile(annoFile, []byte(`{"other.txt":{"org.opencontainers.image.title":"./dup.txt"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("data"),
+		"--stdin-name", "dup.txt", "--annotation-file", annoFile,
+		"localhost:5000/test:v1", "other.txt", "-")
+	if err == nil || !strings.Contains(err.Error(), `stdin name "dup.txt" duplicates the name of file "other.txt"`) {
+		t.Fatalf("got error %v, want duplicate stdin name error", err)
+	}
+}
+
 func Test_pushCmd_stdin_duplicateAnnotationTitle(t *testing.T) {
 	tempDir := t.TempDir()
 	annoFile := filepath.Join(tempDir, "annotations.json")
@@ -2047,7 +2314,7 @@ func Test_doPushCommand_stdin_tty_liveProgress(t *testing.T) {
 					store,
 					memoryStore,
 					union,
-					status.NewTTYPushHandler(device, union),
+					status.NewTTYPushHandler(console.NewFileTerminal(device), union),
 					&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
 					func() (oras.GraphTarget, error) {
 						return dst, nil
@@ -2157,7 +2424,7 @@ func Test_doPushCommand_stdin_tty_alreadyExists(t *testing.T) {
 		store,
 		memoryStore,
 		union,
-		status.NewTTYPushHandler(device, union),
+		status.NewTTYPushHandler(console.NewFileTerminal(device), union),
 		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
 		func() (oras.GraphTarget, error) {
 			return dst, nil
@@ -2217,7 +2484,7 @@ func Test_doPushCommand_stdin_force_tty_unsupportedTarget(t *testing.T) {
 		store,
 		memoryStore,
 		union,
-		status.NewTTYPushHandler(device, union),
+		status.NewTTYPushHandler(console.NewFileTerminal(device), union),
 		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
 		func() (oras.GraphTarget, error) {
 			return nonUnsafeTarget{GraphTarget: memory.New()}, nil
@@ -2302,10 +2569,75 @@ func Test_runPush_configTitle(t *testing.T) {
 			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
 		},
 		{
+			name:        "generated config with a title",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			wantTitle:   "config.json",
+			wantConfig:  `{}`,
+		},
+		{
+			name:        "generated config title inside a directory",
+			annotations: `{"$config":{"org.opencontainers.image.title":"other/settings.json"}}`,
+			layers:      []string{"other"},
+			wantErr:     "other/settings.json: overlaps other: duplicate name",
+		},
+		{
+			name:        "generated config title same as a layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "generated config title same as an annotated layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"hi.txt":{"org.opencontainers.image.title":"config.json"}}`,
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "generated config title aliases a layer name",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			layers:      []string{"config.json"},
+			wantErr:     `layer "config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "annotated layer title aliases config title",
+			annotations: `{"$config":{"org.opencontainers.image.title":"config.json"},"hi.txt":{"org.opencontainers.image.title":"x/../config.json"}}`,
+			wantErr:     `layer "x/../config.json" has the same name as the "$config" title`,
+		},
+		{
+			name:        "config title alias for same file",
+			args:        []string{"--config", "config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"./config.json"}}`,
+			layers:      []string{"config.json", "hi.txt"},
+			wantTitle:   "./config.json",
+			wantConfig:  `{"foo":"bar"}`,
+		},
+		{
+			name:        "distinct titles preserve annotations",
+			annotations: `{"$config":{"org.opencontainers.image.title":"./settings.json"},"hi.txt":{"org.opencontainers.image.title":"./hello.txt"}}`,
+			wantTitle:   "./settings.json",
+			wantConfig:  `{}`,
+			wantLayers:  []string{"./hello.txt"},
+		},
+		{
 			name:        "platform config title same as a layer name",
 			args:        []string{"--artifact-platform", "linux/amd64"},
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
 			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,
+		},
+		{
+			name:        "config file titled $config also pushed as a layer",
+			args:        []string{"--config", "./$config"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"$config"}}`,
+			layers:      []string{"./$config", "hi.txt"},
+			wantTitle:   "$config",
+			wantConfig:  `{"foo":"bar"}`,
+			wantLayers:  []string{"$config", "hi.txt"},
+		},
+		{
+			name:        "different file with literal $config title",
+			args:        []string{"--config", "other/config.json"},
+			annotations: `{"$config":{"org.opencontainers.image.title":"$config"}}`,
+			layers:      []string{"./$config"},
+			wantErr:     `layer "$config" has the same name as the "$config" title`,
 		},
 	}
 	for _, tt := range tests {
@@ -2319,6 +2651,7 @@ func Test_runPush_configTitle(t *testing.T) {
 			for name, data := range map[string]string{
 				"hi.txt":            "hello world",
 				"config.json":       `{"foo":"bar"}`,
+				"$config":           `{"foo":"bar"}`,
 				"other/config.json": `{"other":true}`,
 				"annotations.json":  tt.annotations,
 			} {
@@ -2522,5 +2855,111 @@ func Test_runPush_annotationFileKeyMatchesCleanedPath(t *testing.T) {
 		if annos["key"] != want.key {
 			t.Errorf("layer[%d] key = %q, want %q", i, annos["key"], want.key)
 		}
+	}
+}
+
+func Test_pushCmd_repeatedExtraTagListedOnce(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	layoutDir := filepath.Join(tempDir, "layout")
+
+	cmd := pushCmd()
+	var out strings.Builder
+	cmd.SetArgs([]string{"--oci-layout", "--format", "json", "--disable-path-validation", layoutDir + ":v1,v2,v2,v1", filePath})
+	cmd.SetOut(&out)
+	cmd.SetErr(&strings.Builder{})
+	cmd.SetContext(context.Background())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var doc struct {
+		ReferenceAsTags []string `json:"referenceAsTags"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+	}
+	want := []string{layoutDir + ":v1", layoutDir + ":v2"}
+	got := doc.ReferenceAsTags
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("referenceAsTags = %q, want %q", got, want)
+	}
+}
+
+func Test_pushCmd_repeatedExtraTagListedOnceWithLayoutPath(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "hi.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := pushCmd()
+	var out strings.Builder
+	cmd.SetArgs([]string{"--oci-layout-path", filepath.Join(tempDir, "layout"), "--format", "json", "--disable-path-validation", "example.com/foo:v1,v1", filePath})
+	cmd.SetOut(&out)
+	cmd.SetErr(&strings.Builder{})
+	cmd.SetContext(context.Background())
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	var doc struct {
+		ReferenceAsTags []string `json:"referenceAsTags"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+	}
+	if len(doc.ReferenceAsTags) != 1 {
+		t.Errorf("referenceAsTags = %q, want one entry", doc.ReferenceAsTags)
+	}
+}
+
+func Test_runPush_stdin_generatedConfigTitle(t *testing.T) {
+	dir := t.TempDir()
+	annotationFile := filepath.Join(dir, "annotations.json")
+	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"config.json"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("hello"),
+		"--oci-layout", "--annotation-file", annotationFile, "--stdin-name", "config.json",
+		filepath.Join(dir, "layout")+":v1", "-")
+	if err == nil || !strings.Contains(err.Error(), `layer "config.json" has the same name as the "$config" title`) {
+		t.Fatalf("got error %v, want a duplicate config title error", err)
+	}
+}
+
+func Test_runPush_stdin_aliasedConfigTitle(t *testing.T) {
+	dir := t.TempDir()
+	annotationFile := filepath.Join(dir, "annotations.json")
+	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"./config.json"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("hello"),
+		"--oci-layout", "--annotation-file", annotationFile, "--stdin-name", "config.json",
+		filepath.Join(dir, "layout")+":v1", "-")
+	if err == nil || !strings.Contains(err.Error(), `layer "config.json" has the same name as the "$config" title`) {
+		t.Fatalf("got error %v, want a duplicate config title error", err)
+	}
+}
+
+func Test_runPush_stdin_literalDollarConfigTitle(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configFile, []byte(`{"foo":"bar"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	annotationFile := filepath.Join(dir, "annotations.json")
+	if err := os.WriteFile(annotationFile, []byte(`{"$config":{"org.opencontainers.image.title":"$config"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPushCmdWithStdin(t, strings.NewReader("hello"),
+		"--oci-layout", "--config", configFile, "--annotation-file", annotationFile, "--stdin-name", "$config",
+		filepath.Join(dir, "layout")+":v1", "-")
+	if err == nil || !strings.Contains(err.Error(), `layer "$config" has the same name as the "$config" title`) {
+		t.Fatalf("got error %v, want a duplicate config title error", err)
 	}
 }

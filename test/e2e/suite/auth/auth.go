@@ -186,12 +186,13 @@ var _ = Describe("Common registry user", func() {
 	})
 
 	When("using legacy config", func() {
-		var LegacyConfigPath = filepath.Join(TestDataRoot, LegacyConfigName)
 		It("should succeed to copy", func() {
+			// a legacy config stores the registry as a URL
+			legacyConfigPath := writeRegistryConfig("http://" + ZOTHost + "/")
 			src := RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag)
 			dst := RegistryRef(ZOTHost, fmt.Sprintf("command/auth/%d/copy", GinkgoRandomSeed()), foobar.Tag)
 			foobarStates := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(oras.MediaTypeUnknownConfig))
-			ORAS("cp", src, dst, "--from-registry-config", LegacyConfigPath, "--to-registry-config", LegacyConfigPath).MatchStatus(foobarStates, true, len(foobarStates)).Exec()
+			ORAS("cp", src, dst, "--from-registry-config", legacyConfigPath, "--to-registry-config", legacyConfigPath).MatchStatus(foobarStates, true, len(foobarStates)).Exec()
 		})
 	})
 })
