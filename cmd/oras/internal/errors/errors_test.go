@@ -575,8 +575,8 @@ func TestUsage(t *testing.T) {
 	t.Run("marks an existing error", func(t *testing.T) {
 		existing := &Error{Err: errors.New("bad flag")}
 		got := Usage(existing)
-		gotErr, ok := got.(*Error)
-		if !ok || gotErr != existing {
+		var gotErr *Error
+		if !errors.As(got, &gotErr) || gotErr != existing {
 			t.Fatalf("Usage() = %v, want the original *Error", got)
 		}
 		if existing.Code != ExitCodeUsage {
