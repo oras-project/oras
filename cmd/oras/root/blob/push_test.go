@@ -70,6 +70,47 @@ func Test_pushBlobOptions_doPush(t *testing.T) {
 	}
 }
 
+// failingStatusHandler returns uploadingErr before the blob is uploaded and
+// stopErr when tracking stops.
+type failingStatusHandler struct {
+	status.DiscardHandler
+	uploadingErr error
+	stopErr      error
+}
+
+func (h *failingStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	return gt, func() error { return h.stopErr }, nil
+}
+
+func (h *failingStatusHandler) OnBlobUploading() error {
+	return h.uploadingErr
+}
+
+func Test_doPush_stopTrackingError(t *testing.T) {
+	content := []byte("test")
+	desc := ocispec.Descriptor{
+		MediaType: "application/octet-stream",
+		Digest:    digest.FromBytes(content),
+		Size:      int64(len(content)),
+	}
+	uploadingErr, stopErr := errors.New("uploading failed"), errors.New("stop failed")
+	for _, tt := range []struct {
+		name    string
+		handler *failingStatusHandler
+		wantErr error
+	}{
+		{"stop fails", &failingStatusHandler{stopErr: stopErr}, stopErr},
+		{"push and stop fail", &failingStatusHandler{uploadingErr: uploadingErr, stopErr: stopErr}, uploadingErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := doPush(context.Background(), tt.handler, memory.New(), desc, bytes.NewReader(content))
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("doPush() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func Test_doUnsafePush(t *testing.T) {
 	ctx := context.Background()
 	content := []byte("streamed from stdin")

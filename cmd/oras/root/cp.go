@@ -385,12 +385,12 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		// has been populated from a single platform).
 		dst = &contentutil.TraversingTarget{GraphTarget: dst}
 	}
-	dst, err = copyHandler.StartTracking(dst)
+	dst, stopTrack, err := copyHandler.TrackTarget(dst)
 	if err != nil {
 		return desc, summary, err
 	}
 	defer func() {
-		stopErr := copyHandler.StopTracking()
+		stopErr := stopTrack()
 		if err == nil {
 			err = stopErr
 		}

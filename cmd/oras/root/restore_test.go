@@ -116,10 +116,10 @@ func Test_doRestore_handlerCalls(t *testing.T) {
 	if len(calls) < 6 {
 		t.Fatalf("handler calls = %v, want at least 6", calls)
 	}
-	if got, want := calls[:3], []string{"OnTarLoaded", "OnTagsFound", "StartTracking"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[:3], []string{"OnTarLoaded", "OnTagsFound", "TrackTarget"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("first handler calls = %v, want %v", got, want)
 	}
-	if got, want := calls[len(calls)-3:], []string{"StopTracking", "OnArtifactPushed", "OnRestoreCompleted"}; !reflect.DeepEqual(got, want) {
+	if got, want := calls[len(calls)-3:], []string{"StopTrackTarget", "OnArtifactPushed", "OnRestoreCompleted"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("last handler calls = %v, want %v", got, want)
 	}
 }
