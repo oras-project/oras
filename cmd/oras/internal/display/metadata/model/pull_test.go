@@ -52,7 +52,7 @@ func TestNewPull_files(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			content, err := json.Marshal(NewPull("localhost:5000/test@sha256:abc", tt.files))
+			content, err := json.Marshal(NewPull(NewDigestReference("localhost:5000/test", "sha256:abc"), tt.files))
 			if err != nil {
 				t.Fatalf("json.Marshal(NewPull()) error = %v", err)
 			}

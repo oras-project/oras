@@ -1,0 +1,13 @@
+{
+  "reference": "localhost:5000/test@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "size": 100,
+  "annotations": {
+    "org.opencontainers.image.title": "test.txt"
+  },
+  "artifactType": "application/vnd.example.artifact",
+  "content": {
+    "schemaVersion": 2
+  }
+}

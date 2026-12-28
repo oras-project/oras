@@ -17,14 +17,15 @@ package model
 
 import ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
-type fetched struct {
+// Fetched contains metadata formatted by oras manifest fetch.
+type Fetched struct {
 	Descriptor
 	Content any `json:"content"`
 }
 
 // NewFetched creates a new fetched metadata.
-func NewFetched(path string, desc ocispec.Descriptor, content any) any {
-	return &fetched{
+func NewFetched(path string, desc ocispec.Descriptor, content any) *Fetched {
+	return &Fetched{
 		Descriptor: FromDescriptor(path, desc),
 		Content:    content,
 	}

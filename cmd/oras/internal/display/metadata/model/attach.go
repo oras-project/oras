@@ -17,12 +17,12 @@ package model
 
 import ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
-// attach contains metadata formatted by oras attach.
-type attach struct {
+// Attach contains metadata formatted by oras attach.
+type Attach struct {
 	Descriptor
 }
 
-// NewAttach returns a metadata getter for attach command.
-func NewAttach(desc ocispec.Descriptor, path string) any {
-	return attach{FromDescriptor(path, desc)}
+// NewAttach returns the metadata for the attach command.
+func NewAttach(desc ocispec.Descriptor, path string) Attach {
+	return Attach{FromDescriptor(path, desc)}
 }
