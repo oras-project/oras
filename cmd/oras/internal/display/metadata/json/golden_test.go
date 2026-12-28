@@ -91,7 +91,9 @@ func renderAttachGolden(t *testing.T) string {
 		Digest:    "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
 		Size:      200,
 	}
-	handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, goldenManifestDesc(), subject)
+	if err := handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, goldenManifestDesc(), subject); err != nil {
+		t.Fatalf("OnAttached() error = %v", err)
+	}
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
