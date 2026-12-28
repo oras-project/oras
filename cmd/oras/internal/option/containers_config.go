@@ -258,7 +258,7 @@ func (remo *Remote) insecureDowngraded(registry string) bool {
 // downgradedCredentialError refuses to send credentials or --header values to
 // registry over a plain HTTP connection that --insecure fell back to.
 func (remo *Remote) downgradedCredentialError(registry string) error {
-	return fmt.Errorf("refusing to send credentials to %s over plain HTTP: the registry does not support HTTPS and --%sinsecure fell back to HTTP; add --%splain-http to authenticate over plain HTTP", registry, remo.flagPrefix, remo.flagPrefix)
+	return fmt.Errorf("refusing to send credentials or --%sheader values to %s over plain HTTP: the registry does not support HTTPS and --%sinsecure fell back to HTTP; add --%splain-http to send them over plain HTTP", remo.flagPrefix, registry, remo.flagPrefix, remo.flagPrefix)
 }
 
 // downgradedCredentialGuard refuses stored credentials for the registry that
