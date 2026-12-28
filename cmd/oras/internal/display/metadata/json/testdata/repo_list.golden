@@ -1,0 +1,7 @@
+{
+  "registry": "localhost:5000",
+  "repositories": [
+    "team/app",
+    "team/app/sub"
+  ]
+}

@@ -20,18 +20,18 @@ import (
 )
 
 // push contains metadata formatted by oras push.
-type push struct {
+type Push struct {
 	Descriptor
 	ReferenceAsTags []string `json:"referenceAsTags"`
 }
 
 // NewPush returns a metadata getter for push command.
-func NewPush(desc ocispec.Descriptor, path string, tags []string) any {
+func NewPush(desc ocispec.Descriptor, path string, tags []string) Push {
 	refAsTags := []string{}
 	for _, tag := range tags {
 		refAsTags = append(refAsTags, path+":"+tag)
 	}
-	return push{
+	return Push{
 		Descriptor:      FromDescriptor(path, desc),
 		ReferenceAsTags: refAsTags,
 	}

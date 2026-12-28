@@ -58,5 +58,6 @@ func (ph *PullHandler) OnPulled(_ *option.Target, desc ocispec.Descriptor) {
 
 // Render implements metadata.PullHandler.
 func (ph *PullHandler) Render() error {
-	return output.PrintPrettyJSON(ph.out, model.NewPull(ph.path+"@"+ph.root.Digest.String(), ph.pulled.Files()))
+	reference := model.NewDigestReference(ph.path, ph.root.Digest.String())
+	return output.PrintPrettyJSON(ph.out, model.NewPull(reference.Reference, ph.pulled.Files()))
 }
