@@ -21,14 +21,14 @@ import (
 )
 
 func TestNewRepoTagsHandler(t *testing.T) {
-	if got := NewRepoTagsHandler(&bytes.Buffer{}, "{{.tags}}"); got == nil {
+	if got := NewRepoTagsHandler(&bytes.Buffer{}, "{{.tags}}", "localhost:5000", "team/alpha"); got == nil {
 		t.Fatal("NewRepoTagsHandler() returned nil")
 	}
 }
 
 func TestRepoTagsHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoTagsHandler(buf, "{{range .tags}}{{.}} {{end}}")
+	handler := NewRepoTagsHandler(buf, "{{.registry}}/{{.repository}}: {{range .tags}}{{.}} {{end}}", "localhost:5000", "team/alpha")
 
 	for _, tag := range []string{"v1.0.0", "latest"} {
 		if err := handler.OnTagListed(tag); err != nil {
@@ -39,7 +39,7 @@ func TestRepoTagsHandler_Render(t *testing.T) {
 		t.Fatalf("Render() error = %v, want nil", err)
 	}
 
-	want := "v1.0.0 latest "
+	want := "localhost:5000/team/alpha: v1.0.0 latest "
 	if got := buf.String(); got != want {
 		t.Errorf("Render() = %q, want %q", got, want)
 	}
@@ -47,7 +47,7 @@ func TestRepoTagsHandler_Render(t *testing.T) {
 
 func TestRepoTagsHandler_Render_empty(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoTagsHandler(buf, "{{len .tags}}")
+	handler := NewRepoTagsHandler(buf, "{{len .tags}}", "localhost:5000", "team/alpha")
 
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v, want nil", err)
@@ -58,7 +58,7 @@ func TestRepoTagsHandler_Render_empty(t *testing.T) {
 }
 
 func TestRepoTagsHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewRepoTagsHandler(&bytes.Buffer{}, "{{.tags")
+	handler := NewRepoTagsHandler(&bytes.Buffer{}, "{{.tags", "localhost:5000", "team/alpha")
 	if err := handler.Render(); err == nil {
 		t.Error("Render() error = nil, want an error for an unparsable template")
 	}

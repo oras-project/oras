@@ -24,7 +24,7 @@ import (
 
 func TestRepoTagsHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoTagsHandler(buf)
+	handler := NewRepoTagsHandler(buf, "localhost:5000", "team/alpha")
 	for _, tag := range []string{"v1.0.0", "latest", "v2.0.0"} {
 		if err := handler.OnTagListed(tag); err != nil {
 			t.Fatalf("OnTagListed(%q) error = %v, want nil", tag, err)
@@ -48,7 +48,7 @@ func TestRepoTagsHandler_Render(t *testing.T) {
 
 func TestRepoTagsHandler_Render_empty(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoTagsHandler(buf)
+	handler := NewRepoTagsHandler(buf, "localhost:5000", "team/alpha")
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v, want nil", err)
 	}
