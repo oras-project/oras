@@ -171,15 +171,18 @@ func NewTagHandler(printer *output.Printer, target option.Target) metadata.TagHa
 }
 
 // NewManifestPushHandler returns a manifest push handler.
-func NewManifestPushHandler(printer *output.Printer, outputDescriptor bool, _ bool, desc ocispec.Descriptor, target *option.Target) (status.ManifestPushHandler, metadata.ManifestPushHandler) {
+func NewManifestPushHandler(printer *output.Printer, outputDescriptor, pretty bool, desc ocispec.Descriptor, target *option.Target) (status.ManifestPushHandler, metadata.ManifestPushHandler) {
 	if outputDescriptor {
-		return status.NewDiscardHandler(), metadata.NewDiscardHandler()
+		return status.NewDiscardHandler(), descriptor.NewManifestPushHandler(printer, pretty)
 	}
 	return status.NewTextManifestPushHandler(printer, desc), text.NewManifestPushHandler(printer, target)
 }
 
 // NewManifestDeleteHandler returns a manifest delete handler.
-func NewManifestDeleteHandler(printer *output.Printer, target *option.Target) metadata.ManifestDeleteHandler {
+func NewManifestDeleteHandler(printer *output.Printer, outputDescriptor, pretty bool, target *option.Target) metadata.ManifestDeleteHandler {
+	if outputDescriptor {
+		return descriptor.NewManifestDeleteHandler(printer, pretty)
+	}
 	return text.NewManifestDeleteHandler(printer, target)
 }
 
@@ -247,10 +250,18 @@ func NewRestoreHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fe
 	return status.NewTextRestoreHandler(printer, fetcher), text.NewRestoreHandler(printer, dryRun)
 }
 
-// NewBlobPushHandler returns blob push handlers.
-func NewBlobPushHandler(printer *output.Printer, outputDescriptor bool, _ bool, desc ocispec.Descriptor, tty *os.File) (status.BlobPushHandler, metadata.BlobPushHandler) {
+// NewBlobFetchHandler returns a blob fetch handler.
+func NewBlobFetchHandler(out io.Writer, outputDescriptor, pretty bool) metadata.BlobFetchHandler {
 	if outputDescriptor {
-		return status.NewDiscardHandler(), metadata.NewDiscardHandler()
+		return descriptor.NewBlobFetchHandler(out, pretty)
+	}
+	return metadata.NewDiscardHandler()
+}
+
+// NewBlobPushHandler returns blob push handlers.
+func NewBlobPushHandler(printer *output.Printer, outputDescriptor, pretty bool, desc ocispec.Descriptor, tty *os.File) (status.BlobPushHandler, metadata.BlobPushHandler) {
+	if outputDescriptor {
+		return status.NewDiscardHandler(), descriptor.NewBlobPushHandler(printer, pretty, desc)
 	}
 	if tty != nil {
 		return status.NewTTYBlobPushHandler(tty, desc), text.NewBlobPushHandler(printer, desc)
@@ -264,20 +275,23 @@ func NewResolveHandler(printer *output.Printer, fullRef bool, path string) metad
 }
 
 // NewBlobDeleteHandler returns blob delete handlers.
-func NewBlobDeleteHandler(printer *output.Printer, target *option.Target) metadata.BlobDeleteHandler {
+func NewBlobDeleteHandler(printer *output.Printer, outputDescriptor, pretty bool, target *option.Target) metadata.BlobDeleteHandler {
+	if outputDescriptor {
+		return descriptor.NewBlobDeleteHandler(printer, pretty)
+	}
 	return text.NewBlobDeleteHandler(printer, target)
 }
 
 // NewRepoTagsHandler returns a repo tags handler.
-func NewRepoTagsHandler(out io.Writer, format option.Format) (metadata.RepoTagsHandler, error) {
+func NewRepoTagsHandler(out io.Writer, format option.Format, registry, repository string) (metadata.RepoTagsHandler, error) {
 	var handler metadata.RepoTagsHandler
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		handler = text.NewRepoTagsHandler(out)
 	case option.FormatTypeJSON.Name:
-		handler = json.NewRepoTagsHandler(out)
+		handler = json.NewRepoTagsHandler(out, registry, repository)
 	case option.FormatTypeGoTemplate.Name:
-		handler = template.NewRepoTagsHandler(out, format.Template)
+		handler = template.NewRepoTagsHandler(out, format.Template, registry, repository)
 	default:
 		return nil, errors.UnsupportedFormatTypeError(format.Type)
 	}

@@ -20,6 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -354,7 +357,7 @@ func Test_doShowTags_concurrentPreservesOrder(t *testing.T) {
 		{
 			name:    "json",
 			format:  option.Format{Type: option.FormatTypeJSON.Name},
-			wantOut: "{\n  \"tags\": [\n    \"t1\",\n    \"t3\",\n    \"t4\",\n    \"t5\",\n    \"t6\"\n  ]\n}\n",
+			wantOut: "{\n  \"registry\": \"localhost:5000\",\n  \"repository\": \"hello\",\n  \"tags\": [\n    \"t1\",\n    \"t3\",\n    \"t4\",\n    \"t5\",\n    \"t6\"\n  ]\n}\n",
 		},
 		{
 			name: "go-template",
@@ -396,7 +399,7 @@ func Test_doShowTags_concurrentPreservesOrder(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			handler, err := display.NewRepoTagsHandler(output.NewPrinter(&out, &bytes.Buffer{}), tt.format)
+			handler, err := display.NewRepoTagsHandler(output.NewPrinter(&out, &bytes.Buffer{}), tt.format, "localhost:5000", "hello")
 			if err != nil {
 				t.Fatalf("NewRepoTagsHandler() error = %v", err)
 			}
@@ -832,6 +835,67 @@ func Test_showTags_ociLayoutPathWithLimitGoTemplate(t *testing.T) {
 	}
 	if got, want := out, "v1,"; got != want {
 		t.Errorf("repo tags output = %q, want %q", got, want)
+	}
+}
+
+func Test_showTags_formatRepository(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/team/alpha/tags/list" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"name":"team/alpha","tags":["v1"]}`)
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	root, digest := newScopedTagsTestLayout(t)
+
+	tests := []struct {
+		name       string
+		args       []string
+		registry   string
+		repository string
+	}{
+		{"remote", []string{"--plain-http", host + "/team/alpha"}, host, "team/alpha"},
+		{"layout with repository", []string{"--oci-layout-path", root, "example.com/repo"}, "example.com", "repo"},
+		{"layout with tag", []string{"--oci-layout-path", root, "example.com/repo:v1"}, "example.com", "repo"},
+		{"layout with digest", []string{"--oci-layout-path", root, "example.com/repo@" + digest}, "example.com", "repo"},
+		{"layout without repository", []string{"--oci-layout", root}, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runShowTags(t, append(tt.args, "--format", "json")...)
+			if err != nil {
+				t.Fatalf("repo tags error = %v", err)
+			}
+			var got struct {
+				Registry   *string  `json:"registry"`
+				Repository *string  `json:"repository"`
+				Tags       []string `json:"tags"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("failed to unmarshal JSON: %v", err)
+			}
+			if got.Registry == nil || *got.Registry != tt.registry {
+				t.Errorf("registry in %s, want %q", out, tt.registry)
+			}
+			if got.Repository == nil || *got.Repository != tt.repository {
+				t.Errorf("repository in %s, want %q", out, tt.repository)
+			}
+			if len(got.Tags) == 0 {
+				t.Errorf("no tags in %s", out)
+			}
+
+			out, err = runShowTags(t, append(tt.args, "--format", "go-template", "--template", "{{.registry}}|{{.repository}}")...)
+			if err != nil {
+				t.Fatalf("repo tags error = %v", err)
+			}
+			if want := tt.registry + "|" + tt.repository; out != want {
+				t.Errorf("template output = %q, want %q", out, want)
+			}
+		})
 	}
 }
 

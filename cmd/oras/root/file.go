@@ -27,6 +27,7 @@ import (
 	"slices"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/fileref"
@@ -44,6 +45,38 @@ type titledConfig struct {
 	path string
 	// desc is the descriptor of the config.
 	desc ocispec.Descriptor
+}
+
+// loadConfig adds the config file given with --config to the file store and
+// returns its descriptor with the given annotations. If the annotations have a
+// title, it also returns the titled config to pass to loadFiles.
+func loadConfig(ctx context.Context, store *file.Store, configRef string, annotations map[string]string) (ocispec.Descriptor, *titledConfig, error) {
+	path, mediaType, err := fileref.Parse(configRef, oras.MediaTypeUnknownConfig)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	if mediaType == "" {
+		// "config.json:" names no media type: use the same default as
+		// "config.json", instead of the layer media type that the file
+		// store gives a file pushed without one.
+		mediaType = oras.MediaTypeUnknownConfig
+	}
+	// Add the config under its title, if one is set, so that the file
+	// store can find it by the name in the config descriptor.
+	title := annotations[ocispec.AnnotationTitle]
+	name := option.AnnotationConfig
+	if title != "" {
+		name = title
+	}
+	desc, err := addFile(ctx, store, name, mediaType, path)
+	if err != nil {
+		return ocispec.Descriptor{}, nil, err
+	}
+	desc.Annotations = annotations
+	if title == "" {
+		return desc, nil, nil
+	}
+	return desc, &titledConfig{title: title, path: path, desc: desc}, nil
 }
 
 // loadFiles adds the files to the file store and returns their descriptors.

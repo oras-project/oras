@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -158,15 +157,6 @@ func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 		if err := doPush(ctx, statusHandler, target, desc, rc); err != nil {
 			return err
 		}
-	}
-
-	// outputs blob's descriptor
-	if opts.OutputDescriptor {
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		return opts.Output(os.Stdout, descJSON)
 	}
 
 	if err := metadataHandler.OnBlobPushed(&opts.Target); err != nil {

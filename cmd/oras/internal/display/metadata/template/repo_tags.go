@@ -31,10 +31,10 @@ type repoTagsHandler struct {
 }
 
 // NewRepoTagsHandler creates a new template handler for repo tags command.
-func NewRepoTagsHandler(out io.Writer, tmpl string) metadata.RepoTagsHandler {
+func NewRepoTagsHandler(out io.Writer, tmpl, registry, repository string) metadata.RepoTagsHandler {
 	return &repoTagsHandler{
 		out:      out,
-		model:    model.NewTags(),
+		model:    model.NewTags(registry, repository),
 		template: tmpl,
 	}
 }

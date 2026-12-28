@@ -24,7 +24,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -71,6 +70,10 @@ type pushOptions struct {
 	stdinMediaType    string
 	hasStdin          bool
 	stdin             io.Reader
+	// The following report whether the flag was given, for Validate.
+	hasStdinName           bool
+	hasStdinMediaType      bool
+	hasMaxBlobsPerManifest bool
 	// titledConfig is set by runPush when the config has a title annotation.
 	titledConfig *titledConfig
 	// Deprecated: verbose is deprecated and will be removed in the future.
@@ -214,112 +217,16 @@ func pushCmd() *cobra.Command {
 				return err
 			}
 
-			switch opts.PackVersion {
-			case oras.PackManifestVersion1_0:
-				if opts.manifestConfigRef != "" && opts.artifactType != "" {
-					return errors.New("--artifact-type and --config cannot both be provided for 1.0 OCI image")
-				}
-			case oras.PackManifestVersion1_1:
-				if opts.manifestConfigRef == "" && opts.artifactType == "" {
-					opts.artifactType = oras.MediaTypeUnknownArtifact
-				}
+			if opts.PackVersion == oras.PackManifestVersion1_1 && opts.manifestConfigRef == "" && opts.artifactType == "" {
+				opts.artifactType = oras.MediaTypeUnknownArtifact
 			}
-
-			// Validate recursive options
-			if err := opts.Validate(); err != nil {
-				return err
-			}
-
-			if !opts.Recursive.Recursive && cmd.Flags().Changed("max-blobs-per-manifest") {
-				return errors.New("--max-blobs-per-manifest requires --recursive")
-			}
-
+			opts.hasStdinName = cmd.Flags().Changed("stdin-name")
+			opts.hasStdinMediaType = cmd.Flags().Changed("stdin-media-type")
+			opts.hasMaxBlobsPerManifest = cmd.Flags().Changed("max-blobs-per-manifest")
 			if opts.hasStdin {
-				if opts.Recursive.Recursive {
-					return errors.New(`stdin ("-") cannot be used with --recursive`)
-				}
-				if opts.stdinName == "" {
-					if annos, ok := opts.Annotations["-"]; ok {
-						opts.stdinName = annos[ocispec.AnnotationTitle]
-					}
-				}
-				if opts.stdinName == "" {
-					return &oerrors.Error{
-						Err:            errors.New(`stdin input ("-") requires a name`),
-						Recommendation: `specify a name via --stdin-name or set "org.opencontainers.image.title" for "-" in --annotation-file`,
-					}
-				}
-				opts.stdinName = filepath.Clean(opts.stdinName)
-				if !filepath.IsAbs(opts.stdinName) {
-					opts.stdinName = filepath.ToSlash(opts.stdinName)
-				}
-				if !opts.PathValidationDisabled && option.IsAbsPath(opts.stdinName) {
-					return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
-				}
-				if !opts.PathValidationDisabled && option.IsParentPath(opts.stdinName) {
-					return fmt.Errorf("%w: %s", option.ErrParentPathValidation, opts.stdinName)
-				}
-				for _, ref := range opts.FileRefs {
-					if ref == "-" {
-						continue
-					}
-					filename, _, err := fileref.Parse(ref, "")
-					if err != nil {
-						return err
-					}
-					name := cleanFileName(filename)
-					fileAnnotations, _ := lookupFileAnnotations(opts.Annotations, filename)
-					if title, ok := fileAnnotations[ocispec.AnnotationTitle]; ok {
-						name = title
-					}
-					if sameTitlePath(name, opts.stdinName) {
-						return fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref)
-					}
-				}
-				if opts.stdinMediaType != "" {
-					if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
-						return fmt.Errorf("invalid --stdin-media-type: %w", err)
-					}
-				}
-			} else {
-				if cmd.Flags().Changed("stdin-name") {
-					return errors.New(`--stdin-name requires "-" as a file argument`)
-				}
-				if cmd.Flags().Changed("stdin-media-type") {
-					return errors.New(`--stdin-media-type requires "-" as a file argument`)
-				}
+				opts.completeStdinName()
 			}
-
-			// Recursive push has some restrictions
-			if opts.Recursive.Recursive {
-				if opts.manifestConfigRef != "" {
-					return errors.New("--config cannot be used with --recursive")
-				}
-				if opts.Platform.Platform != nil {
-					return errors.New("--artifact-platform cannot be used with --recursive")
-				}
-				if opts.Flag == option.ImageSpecV1_0 {
-					return errors.New("--image-spec v1.0 cannot be used with --recursive: hierarchical manifests require OCI image-spec v1.1")
-				}
-				if opts.artifactType != "" {
-					if err := manifestutil.ValidateMediaType(opts.artifactType); err != nil {
-						return fmt.Errorf("invalid artifact type: %w", err)
-					}
-				}
-				if len(opts.FileRefs) != 1 {
-					return errors.New("--recursive requires exactly one directory argument")
-				}
-				// Verify the argument is a directory
-				info, err := os.Stat(opts.FileRefs[0])
-				if err != nil {
-					return fmt.Errorf("cannot access %q: %w", opts.FileRefs[0], err)
-				}
-				if !info.IsDir() {
-					return fmt.Errorf("%q is not a directory; --recursive requires a directory", opts.FileRefs[0])
-				}
-			}
-
-			return nil
+			return opts.Validate()
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.Printer.Verbose = opts.verbose
@@ -340,6 +247,120 @@ func pushCmd() *cobra.Command {
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
+}
+
+// completeStdinName takes the name for stdin from the annotation file if
+// --stdin-name is not set, and cleans it.
+func (opts *pushOptions) completeStdinName() {
+	if opts.stdinName == "" {
+		opts.stdinName = opts.Annotations["-"][ocispec.AnnotationTitle]
+	}
+	if opts.stdinName != "" {
+		opts.stdinName = cleanFileName(opts.stdinName)
+	}
+}
+
+// Validate checks the parsed options. It does not change them.
+func (opts *pushOptions) Validate() error {
+	if opts.PackVersion == oras.PackManifestVersion1_0 && opts.manifestConfigRef != "" && opts.artifactType != "" {
+		return errors.New("--artifact-type and --config cannot both be provided for 1.0 OCI image")
+	}
+	// This method hides the one of the embedded option.Recursive.
+	if err := opts.Recursive.Validate(); err != nil {
+		return err
+	}
+	if !opts.Recursive.Recursive && opts.hasMaxBlobsPerManifest {
+		return errors.New("--max-blobs-per-manifest requires --recursive")
+	}
+	if err := opts.validateStdin(); err != nil {
+		return err
+	}
+	if opts.Recursive.Recursive {
+		return opts.validateRecursive()
+	}
+	return nil
+}
+
+// validateStdin checks the options for content read from stdin.
+func (opts *pushOptions) validateStdin() error {
+	if !opts.hasStdin {
+		if opts.hasStdinName {
+			return errors.New(`--stdin-name requires "-" as a file argument`)
+		}
+		if opts.hasStdinMediaType {
+			return errors.New(`--stdin-media-type requires "-" as a file argument`)
+		}
+		return nil
+	}
+
+	if opts.Recursive.Recursive {
+		return errors.New(`stdin ("-") cannot be used with --recursive`)
+	}
+	if opts.stdinName == "" {
+		return &oerrors.Error{
+			Err:            errors.New(`stdin input ("-") requires a name`),
+			Recommendation: `specify a name via --stdin-name or set "org.opencontainers.image.title" for "-" in --annotation-file`,
+		}
+	}
+	if !opts.PathValidationDisabled && option.IsAbsPath(opts.stdinName) {
+		return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
+	}
+	if !opts.PathValidationDisabled && option.IsParentPath(opts.stdinName) {
+		return fmt.Errorf("%w: %s", option.ErrParentPathValidation, opts.stdinName)
+	}
+	for _, ref := range opts.FileRefs {
+		if ref == "-" {
+			continue
+		}
+		filename, _, err := fileref.Parse(ref, "")
+		if err != nil {
+			return err
+		}
+		name := cleanFileName(filename)
+		fileAnnotations, _ := lookupFileAnnotations(opts.Annotations, filename)
+		if title, ok := fileAnnotations[ocispec.AnnotationTitle]; ok {
+			name = title
+		}
+		if sameTitlePath(name, opts.stdinName) {
+			return fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref)
+		}
+	}
+	if opts.stdinMediaType != "" {
+		if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
+			return fmt.Errorf("invalid --stdin-media-type: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateRecursive checks the restrictions of a recursive push.
+func (opts *pushOptions) validateRecursive() error {
+	if opts.manifestConfigRef != "" {
+		return errors.New("--config cannot be used with --recursive")
+	}
+	if opts.Platform.Platform != nil {
+		return errors.New("--artifact-platform cannot be used with --recursive")
+	}
+	if opts.Flag == option.ImageSpecV1_0 {
+		return errors.New("--image-spec v1.0 cannot be used with --recursive: hierarchical manifests require OCI image-spec v1.1")
+	}
+	if opts.artifactType != "" {
+		if err := manifestutil.ValidateMediaType(opts.artifactType); err != nil {
+			return fmt.Errorf("invalid artifact type: %w", err)
+		}
+	}
+	if len(opts.FileRefs) != 1 {
+		return errors.New("--recursive requires exactly one directory argument")
+	}
+	// Verify the argument is a directory
+	info, err := os.Stat(opts.FileRefs[0])
+	if err != nil {
+		return fmt.Errorf("cannot access %q: %w", opts.FileRefs[0], err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%q is not a directory; --recursive requires a directory", opts.FileRefs[0])
+	}
+	return nil
 }
 
 func runPush(cmd *cobra.Command, opts *pushOptions) error {
@@ -368,32 +389,12 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 
 	memoryStore := memory.New()
 	if opts.manifestConfigRef != "" {
-		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
+		desc, titled, err := loadConfig(ctx, store, opts.manifestConfigRef, packOpts.ConfigAnnotations)
 		if err != nil {
 			return err
 		}
-		if cfgMediaType == "" {
-			// "config.json:" names no media type: use the same default as
-			// "config.json", instead of the layer media type that the file
-			// store gives a file pushed without one.
-			cfgMediaType = oras.MediaTypeUnknownConfig
-		}
-		// Add the config under its title, if one is set, so that the file
-		// store can find it by the name in the config descriptor.
-		title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]
-		name := option.AnnotationConfig
-		if title != "" {
-			name = title
-		}
-		desc, err := addFile(ctx, store, name, cfgMediaType, path)
-		if err != nil {
-			return err
-		}
-		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
-		if title != "" {
-			opts.titledConfig = &titledConfig{title: title, path: path, desc: desc}
-		}
+		opts.titledConfig = titled
 	} else if opts.Platform.Platform != nil {
 		blob, err := json.Marshal(opts.Platform.Platform)
 		if err != nil {
@@ -625,7 +626,7 @@ func doPushCommand(
 	}
 
 	// Push
-	root, err := doPush(dst, stopTrack, pack, copyWithScopeHint)
+	root, err := doPush(stopTrack, pack, copyWithScopeHint)
 	if err != nil {
 		return err
 	}
@@ -654,24 +655,19 @@ func doPushCommand(
 	return opts.ExportManifest(ctx, memoryStore, root)
 }
 
-func doPush(dst oras.Target, stopTrack status.StopTrackTargetFunc, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
-	defer func() {
-		_ = stopTrack()
-	}()
-	// Push
-	return pushArtifact(dst, pack, copyFunc)
-}
-
 type packFunc func() (ocispec.Descriptor, error)
 type copyFunc func(desc ocispec.Descriptor) error
 
-func pushArtifact(_ oras.Target, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
+// doPush packs the manifest and copies it with its content to the destination.
+// It calls stopTrack before it returns.
+func doPush(stopTrack status.StopTrackTargetFunc, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
+	defer func() {
+		_ = stopTrack()
+	}()
 	root, err := pack()
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-
-	// push
 	if err = copyFunc(root); err != nil {
 		return ocispec.Descriptor{}, err
 	}

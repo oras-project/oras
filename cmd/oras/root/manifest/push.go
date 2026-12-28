@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -210,19 +209,6 @@ func doPushManifest(
 	tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
 	extraTagTarget := opts.ExtraTagTarget(target)
 
-	// outputs manifest's descriptor
-	if opts.OutputDescriptor {
-		if len(opts.extraRefs) != 0 {
-			if _, err = oras.TagBytesN(ctx, extraTagTarget, mediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
-				return err
-			}
-		}
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		return opts.Output(os.Stdout, descJSON)
-	}
 	if err := metadataHandler.OnManifestPushed(desc); err != nil {
 		return err
 	}
