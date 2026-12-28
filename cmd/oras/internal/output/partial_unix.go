@@ -39,7 +39,7 @@ func checkPrivateDir(info fs.FileInfo, uid int) error {
 		return errors.New("it belongs to another user")
 	}
 	if info.Mode().Perm()&0022 != 0 {
-		return errors.New("it is writable by other users")
+		return ErrPartialDirShared
 	}
 	return nil
 }

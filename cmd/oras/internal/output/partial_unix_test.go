@@ -43,7 +43,7 @@ func TestOpenPartial_sharedDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	dgst := digest.FromString("new")
-	if err := os.Symlink(victim, filepath.Join(dir, "sha256-"+dgst.Encoded())); err != nil {
+	if err := os.Symlink(victim, filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial")); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := OpenPartial(dgst); err == nil {
@@ -68,7 +68,7 @@ func TestOpenPartial_linkOutOfDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	dgst := digest.FromString("new")
-	if err := os.Symlink(victim, filepath.Join(dir, "sha256-"+dgst.Encoded())); err != nil {
+	if err := os.Symlink(victim, filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial")); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := OpenPartial(dgst); err == nil {
@@ -99,8 +99,8 @@ func Test_checkPrivateDir(t *testing.T) {
 		if err := os.Chmod(dir, mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkPrivateDir(stat(), os.Geteuid()); err == nil {
-			t.Errorf("checkPrivateDir() accepted mode %v", mode)
+		if err := checkPrivateDir(stat(), os.Geteuid()); !errors.Is(err, ErrPartialDirShared) {
+			t.Errorf("checkPrivateDir() error = %v for mode %v, want %v", err, mode, ErrPartialDirShared)
 		}
 	}
 	file := filepath.Join(dir, "file")

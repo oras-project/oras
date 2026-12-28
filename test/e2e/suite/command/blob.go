@@ -46,7 +46,7 @@ func partialBlobPath(dgst string) (env string, path string) {
 	dir := filepath.Join(GinkgoT().TempDir(), "partial")
 	gomega.Expect(os.MkdirAll(dir, 0o700)).To(gomega.Succeed())
 	d := digest.Digest(dgst)
-	path = filepath.Join(dir, d.Algorithm().String()+"-"+d.Encoded())
+	path = filepath.Join(dir, d.Algorithm().String()+"-"+d.Encoded()+".partial")
 	return "ORAS_EXPERIMENTAL_PARTIAL_DIR=" + dir, path
 }
 

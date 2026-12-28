@@ -15,6 +15,7 @@ limitations under the License.
 package output
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -35,7 +36,7 @@ func TestOpenPartial_location(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
-	want := filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded())
+	want := filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded()+".partial")
 	if p.Name() != want {
 		t.Errorf("partial file = %s, want %s", p.Name(), want)
 	}
@@ -60,7 +61,7 @@ func TestOpenPartial_envDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
-	if want := filepath.Join(dir, "sha256-"+dgst.Encoded()); p.Name() != want {
+	if want := filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial"); p.Name() != want {
 		t.Errorf("partial file = %s, want %s", p.Name(), want)
 	}
 }
@@ -103,7 +104,7 @@ func TestOpenPartial_prunesOld(t *testing.T) {
 	}
 	name := func(content string) string {
 		d := digest.FromString(content)
-		return d.Algorithm().String() + "-" + d.Encoded()
+		return partialName(d)
 	}
 	// a run is still using an old partial file
 	inUse, err := OpenPartial(digest.FromString("in use"))
@@ -118,6 +119,9 @@ func TestOpenPartial_prunesOld(t *testing.T) {
 	fresh := create(name("fresh"), time.Now())
 	other := create("notes.txt", old)
 	resumed := create(name("resumed"), old)
+	// a finished blob saved under its digest in the same directory
+	finishedDigest := digest.FromString("finished")
+	finished := create(finishedDigest.Algorithm().String()+"-"+finishedDigest.Encoded(), old)
 
 	p, err := OpenPartial(digest.FromString("resumed"))
 	if err != nil {
@@ -130,7 +134,7 @@ func TestOpenPartial_prunesOld(t *testing.T) {
 	if _, err := os.Stat(stale); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("stale partial file was kept: %v", err)
 	}
-	for _, path := range []string{fresh, other, resumed, inUse.Name()} {
+	for _, path := range []string{fresh, other, resumed, finished, inUse.Name()} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("%s was removed: %v", filepath.Base(path), err)
 		}
@@ -169,7 +173,7 @@ func TestPartialFile_Commit(t *testing.T) {
 	if _, err := p.WriteString("new"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit(link); err != nil {
+	if err := p.Commit(context.Background(), link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(p.Name()); !errors.Is(err, fs.ErrNotExist) {
@@ -197,10 +201,54 @@ func TestPartialFile_Commit_failed(t *testing.T) {
 	if _, err := p.WriteString("new"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Commit(filepath.Join(t.TempDir(), "missing", "out")); err == nil {
+	if err := p.Commit(context.Background(), filepath.Join(t.TempDir(), "missing", "out")); err == nil {
 		t.Fatal("Commit() succeeded with a missing output directory")
 	}
 	// the content is kept for the next run
+	if got, err := os.ReadFile(p.Name()); err != nil || string(got) != "new" {
+		t.Fatalf("partial file = %q, %v, want %q", got, err, "new")
+	}
+}
+
+// Committing to the partial file itself would replace it with the output and
+// then remove the output.
+func TestPartialFile_Commit_toPartial(t *testing.T) {
+	testutils.SetUserCacheDir(t)
+	p, err := OpenPartial(digest.FromString("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+	if _, err := p.WriteString("new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(context.Background(), p.Name()); err == nil {
+		t.Fatal("Commit() succeeded with the partial file as output")
+	}
+	if got, err := os.ReadFile(p.Name()); err != nil || string(got) != "new" {
+		t.Fatalf("partial file = %q, %v, want %q", got, err, "new")
+	}
+}
+
+func TestPartialFile_Commit_cancelled(t *testing.T) {
+	testutils.SetUserCacheDir(t)
+	p, err := OpenPartial(digest.FromString("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+	if _, err := p.WriteString("new"); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := p.Commit(ctx, out); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Commit() error = %v, want %v", err, context.Canceled)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("output was written: %v", err)
+	}
 	if got, err := os.ReadFile(p.Name()); err != nil || string(got) != "new" {
 		t.Fatalf("partial file = %q, %v, want %q", got, err, "new")
 	}
@@ -271,7 +319,7 @@ func Test_lockPartialFile_removed(t *testing.T) {
 	if err := lockPartialFile(late, first.Name()); !errors.Is(err, ErrPartialInUse) {
 		t.Fatalf("lockPartialFile() error = %v before the commit, want %v", err, ErrPartialInUse)
 	}
-	if err := first.Commit(filepath.Join(t.TempDir(), "out")); err != nil {
+	if err := first.Commit(context.Background(), filepath.Join(t.TempDir(), "out")); err != nil {
 		t.Fatal(err)
 	}
 	if err := lockPartialFile(late, first.Name()); !errors.Is(err, errPartialMoved) {

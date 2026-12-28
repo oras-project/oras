@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,7 +132,7 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 	dgst := digest.FromBytes(server.blob)
 	f := &resumeFixture{server: server, origin: repo, output: filepath.Join(t.TempDir(), "blob")}
 	f.logger, f.logs = logrustest.NewNullLogger()
-	f.partial = filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded())
+	f.partial = filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded()+".partial")
 	f.opts.Reference = dgst.String()
 	f.opts.outputPath = f.output
 	f.opts.resume = true
@@ -440,5 +441,45 @@ func Test_doResumableFetch_partialDirUnusable(t *testing.T) {
 	}
 	if !errors.Is(err, output.ErrPartialDirUnusable) {
 		t.Errorf("fetch() error = %v, want %v", err, output.ErrPartialDirUnusable)
+	}
+}
+
+// A blob saved under its digest in the directory for partial downloads is not
+// mistaken for its partial file.
+func Test_doResumableFetch_outputInPartialDir(t *testing.T) {
+	f := newResumeFixture(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(output.PartialDirEnv, dir)
+	dgst := digest.FromBytes(f.server.blob)
+	f.partial = filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial")
+	f.output = filepath.Join(dir, "sha256-"+dgst.Encoded())
+	f.opts.outputPath = f.output
+	if err := f.fetch(t); err != nil {
+		t.Fatal(err)
+	}
+	f.checkFetched(t)
+}
+
+func Test_doResumableFetch_partialDirShared(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the directory is not checked on Windows")
+	}
+	f := newResumeFixture(t)
+	dir := filepath.Join(t.TempDir(), "partial")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// e.g. after Kubernetes applied the fsGroup of a pod to the volume
+	if err := os.Chmod(dir, 0770); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(output.PartialDirEnv, dir)
+	err := f.fetch(t)
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "fsGroupChangePolicy") {
+		t.Fatalf("fetch() error = %v, want a recommendation about fsGroupChangePolicy", err)
 	}
 }

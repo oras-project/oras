@@ -16,6 +16,7 @@ limitations under the License.
 package output
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +40,19 @@ var errPartialMoved = errors.New("partial file was removed or replaced")
 // ErrPartialDirUnusable is returned when the directory for partial downloads
 // cannot be found, created or trusted.
 var ErrPartialDirUnusable = errors.New("cannot keep partial downloads")
+
+// ErrPartialDirShared is returned, along with [ErrPartialDirUnusable], when
+// other users can write to the directory for partial downloads.
+var ErrPartialDirShared = errors.New("it is writable by other users")
+
+// partialSuffix ends the name of every partial file, so that a partial file is
+// never mistaken for a finished blob, e.g. one saved to the same directory
+// under its digest.
+const partialSuffix = ".partial"
+
+// commitChunkSize is how much [PartialFile.Commit] copies between checks for
+// cancellation.
+const commitChunkSize = 64 << 20
 
 // PartialDirEnv is the environment variable that selects the directory for
 // partial downloads, e.g. when the user cache directory is missing, too small
@@ -81,7 +95,8 @@ type PartialFile struct {
 }
 
 // OpenPartial opens the partial file of the content identified by dgst,
-// creating it if it does not exist. Its name is derived from the digest only,
+// creating it if it does not exist. Its name is derived from the digest only
+// (<algorithm>-<encoded digest>.partial),
 // so content of a different blob is never picked up, and a download can be
 // continued whatever the output path is.
 //
@@ -113,7 +128,7 @@ func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 	if err := checkPrivateDir(info, os.Geteuid()); err != nil {
 		return nil, fmt.Errorf("%w in %s: %w", ErrPartialDirUnusable, dir, err)
 	}
-	base := dgst.Algorithm().String() + "-" + dgst.Encoded()
+	base := partialName(dgst)
 	prunePartials(root, dir, base, time.Now().Add(-PartialMaxAge))
 	name := filepath.Join(dir, base)
 	for range 3 {
@@ -176,9 +191,19 @@ func prunePartials(root *os.Root, dir, keep string, cutoff time.Time) {
 	}
 }
 
+// partialName returns the name of the partial file of the content identified
+// by dgst.
+func partialName(dgst digest.Digest) string {
+	return dgst.Algorithm().String() + "-" + dgst.Encoded() + partialSuffix
+}
+
 // isPartialName reports whether name is the name of a partial file, i.e.
-// <algorithm>-<encoded digest>.
+// <algorithm>-<encoded digest>.partial.
 func isPartialName(name string) bool {
+	name, ok := strings.CutSuffix(name, partialSuffix)
+	if !ok {
+		return false
+	}
 	alg, encoded, ok := strings.Cut(name, "-")
 	return ok && digest.NewDigestFromEncoded(digest.Algorithm(alg), encoded).Validate() == nil
 }
@@ -224,19 +249,54 @@ func (p *PartialFile) Size() int64 {
 
 // Commit writes the content to the output path with [WriteFile], so the output
 // is handled the same as without a partial file, and then removes the partial
-// file. The caller must have verified the content.
-func (p *PartialFile) Commit(path string) error {
+// file. The caller must have verified the content. If ctx is cancelled before
+// the copy is done, the output is left as it was and the partial file is kept.
+func (p *PartialFile) Commit(ctx context.Context, path string) error {
+	if err := p.checkNotOutput(path); err != nil {
+		return err
+	}
 	if _, err := p.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	if err := WriteFile(path, func(w io.Writer) error {
-		_, err := io.Copy(w, p.File)
-		return err
+		// copy in chunks to notice cancellation, e.g. Ctrl-C, during a
+		// long copy; io.CopyN keeps the fast path of copying between files
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := io.CopyN(w, p.File, commitChunkSize); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+		}
 	}); err != nil {
 		return err
 	}
 	if err := p.Discard(); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%s was written, but the partial file could not be removed: %w", path, err)
+	}
+	return nil
+}
+
+// checkNotOutput ensures that path is not the partial file itself, since
+// committing would then replace the partial file with the output and remove it.
+func (p *PartialFile) checkNotOutput(path string) error {
+	opened, err := p.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if os.SameFile(opened, current) {
+		return fmt.Errorf("output %s is the partial file of the download", path)
 	}
 	return nil
 }

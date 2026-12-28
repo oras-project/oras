@@ -59,7 +59,9 @@ the user cache directory, or in the directory whose absolute path is set by
 ` + output.PartialDirEnv + `, and is removed after 7 days without being
 resumed. On Unix, that directory must belong to you and must not be writable by
 other users. This is not checked on Windows, so do not choose a folder that is
-shared with other users.`,
+shared with other users. On a Kubernetes volume with fsGroup, set
+fsGroupChangePolicy: OnRootMismatch, so that the directory stays private when
+the next pod mounts the volume.`,
 		Example: `  # Fetch a blob from registry and save it to a local file
   oras blob fetch --output blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
