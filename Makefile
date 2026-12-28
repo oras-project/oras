@@ -165,8 +165,8 @@ tidy:  ## go mod tidy
 
 .PHONY: tidy-check
 tidy-check:  ## check that go.mod and go.sum are tidy, without changing them
-	$(GO_EXE) mod tidy -diff
-	$(GO_EXE) -C test/e2e mod tidy -diff
+	GO111MODULE=on $(GO_EXE) mod tidy -diff
+	GO111MODULE=on $(GO_EXE) -C test/e2e mod tidy -diff
 
 .PHONY: vendor
 vendor:  ## go mod vendor
