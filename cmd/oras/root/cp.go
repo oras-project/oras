@@ -148,11 +148,14 @@ func copyCmd() *cobra.Command {
 			return runCopy(cmd, &opts)
 		},
 	}
-	cmd.Flags().BoolVar(&opts.recursive, "include-referrers", false, "[Preview] copy the artifact and its referrers (e.g., attestations, SBOMs)")
+	cmd.Flags().BoolVar(&opts.recursive, "include-referrers", false, "copy the artifact and its referrers (e.g., attestations, SBOMs)")
+	option.MarkPreview(cmd.Flags(), "include-referrers")
 	cmd.Flags().BoolVarP(&opts.recursive, "recursive", "r", false, "copy the artifact and its referrer artifacts")
 	_ = cmd.Flags().MarkDeprecated("recursive", "use --include-referrers instead")
-	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "[Preview] copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
-	cmd.Flags().StringVar(&opts.artifactType, "artifact-type", "", "[Preview] copy only referrers of this artifact type; requires --referrers-only")
+	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
+	option.MarkPreview(cmd.Flags(), "referrers-only")
+	cmd.Flags().StringVar(&opts.artifactType, "artifact-type", "", "copy only referrers of this artifact type; requires --referrers-only")
+	option.MarkPreview(cmd.Flags(), "artifact-type")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")

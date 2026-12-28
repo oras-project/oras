@@ -98,8 +98,8 @@ func backupCmd() *cobra.Command {
 	var opts backupOptions
 	cmd := &cobra.Command{
 		Use:   "backup [flags] --output <path> <registry>/<repository>[:<ref1>[,<ref2>...]] [...]",
-		Short: "[Experimental] Back up artifacts from a registry into an OCI image layout",
-		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
+		Short: "Back up artifacts from a registry into an OCI image layout",
+		Long: `Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
 Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d. A host marked insecure = true in registries.conf tries unverified HTTPS first and falls back to plain HTTP.
@@ -173,6 +173,7 @@ When a repository fails, the run stops and that repository is restored to the ta
 			return runBackup(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 
 	// required flags
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "path to the target output, either a tar archive (*.tar) or a directory")

@@ -54,8 +54,8 @@ func discoverCmd() *cobra.Command {
 	var opts discoverOptions
 	cmd := &cobra.Command{
 		Use:   "discover [flags] <name>{:<tag>|@<digest>}",
-		Short: "[Preview] Discover referrers of a manifest in a registry or an OCI image layout",
-		Long: `[Preview] Discover referrers of a manifest in a registry or an OCI image layout
+		Short: "Discover referrers of a manifest in a registry or an OCI image layout",
+		Long: `Discover referrers of a manifest in a registry or an OCI image layout
 
 ** This command is in preview and under development. **`,
 		Example: `  # Discover referrers of manifest 'hello:v1' in registry 'localhost:5000', displayed in a tree view
@@ -115,11 +115,13 @@ func discoverCmd() *cobra.Command {
 			return runDiscover(cmd, &opts)
 		},
 	}
+	option.MarkCommandPreview(cmd)
 
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().StringVarP(&opts.FormatFlag, "output", "o", "tree", "[Deprecated] format in which to display referrers (table, json, or tree).")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "display full metadata of referrers")
-	cmd.Flags().IntVarP(&opts.depth, "depth", "", 0, "[Experimental] level of referrers to display, if unused shows referrers of all levels")
+	cmd.Flags().IntVarP(&opts.depth, "depth", "", 0, "level of referrers to display, if unused shows referrers of all levels")
+	option.MarkExperimental(cmd.Flags(), "depth")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.SetTypes(
 		option.FormatTypeTree,
@@ -129,7 +131,8 @@ func discoverCmd() *cobra.Command {
 	)
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
-	cmd.Flags().Lookup(option.NoTTYFlag).Usage = "[Preview] disable colors"
+	cmd.Flags().Lookup(option.NoTTYFlag).Usage = "disable colors"
+	option.MarkPreview(cmd.Flags(), option.NoTTYFlag)
 	return oerrors.Command(cmd, &opts.Target)
 }
 

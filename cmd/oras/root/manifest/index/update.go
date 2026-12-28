@@ -55,8 +55,8 @@ func updateCmd() *cobra.Command {
 	var opts updateOptions
 	cmd := &cobra.Command{
 		Use:   "update <index>{:<tag>|@<digest>} [{--add|--merge|--remove} <manifest>{<tag>|<digest>}] [...]",
-		Short: "[Experimental] Update and push an image index",
-		Long: `[Experimental] Update and push an image index. All manifests should be in the same repository
+		Short: "Update and push an image index",
+		Long: `Update and push an image index. All manifests should be in the same repository
 
 Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Use --remove-annotation to remove annotations by key. Annotations are only supported on OCI image indexes
 
@@ -115,6 +115,7 @@ When using --merge, only the manifests of the merged index are added. Its annota
 			return updateIndex(cmd, opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 	option.ApplyFlags(&opts, cmd.Flags())
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "new artifact type for overall index")
 	cmd.Flags().StringArrayVarP(&opts.addArguments, "add", "", nil, "manifests to add to the index")

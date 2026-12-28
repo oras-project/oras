@@ -68,8 +68,8 @@ func restoreCmd() *cobra.Command {
 	var opts restoreOptions
 	cmd := &cobra.Command{
 		Use:   "restore [flags] --input <path> {<registry>[/<namespace>]|--rules <file>}",
-		Short: "[Experimental] Restore artifacts to a registry from an OCI image layout",
-		Long: `[Experimental] Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
+		Short: "Restore artifacts to a registry from an OCI image layout",
+		Long: `Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
 
 Each artifact is restored to <registry>[/<namespace>]/<repository>, where <repository> is the repository path
 recorded in the backup. The source registry is dropped unless --preserve-source-registry is used.
@@ -187,6 +187,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 			return runRestore(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 
 	// required flag
 	cmd.Flags().StringVar(&opts.input, "input", "", "path to the OCI layout, either a tar archive (*.tar) or a directory")
