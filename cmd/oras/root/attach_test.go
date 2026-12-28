@@ -87,6 +87,34 @@ func Test_runAttach_errType(t *testing.T) {
 	}
 }
 
+func Test_attachOptions_Validate(t *testing.T) {
+	manifestAnnotations := map[string]map[string]string{option.AnnotationManifest: {"key": "value"}}
+	configAnnotations := map[string]map[string]string{option.AnnotationConfig: {"key": "value"}}
+	tests := []struct {
+		name        string
+		fileRefs    []string
+		configRef   string
+		annotations map[string]map[string]string
+		wantErr     bool
+	}{
+		{"file", []string{"a.txt"}, "", nil, false},
+		{"config", nil, "config.json", nil, false},
+		{"manifest annotation", nil, "", manifestAnnotations, false},
+		{"config annotation only", nil, "", configAnnotations, true},
+		{"nothing", nil, "", nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &attachOptions{manifestConfigRef: tt.configRef}
+			opts.FileRefs = tt.fileRefs
+			opts.Annotations = tt.annotations
+			if err := opts.Validate(); (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func Test_attachCmd_configAnnotationsWiredToPackOpts(t *testing.T) {
 	// Regression for #2022: config annotations from an annotation file must
 	// flow through to oras.PackManifestOptions.ConfigAnnotations.
