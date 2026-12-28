@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -30,6 +31,8 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/descriptor"
 )
 
 // titledConfig is a config that has a title annotation.
@@ -107,18 +110,58 @@ func cleanFileName(filename string) string {
 // sameTitlePath compares the destination paths used by the file store.
 // Keep the original titles in descriptors even when their paths are aliases.
 func sameTitlePath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	absA, err := filepath.Abs(a)
+	return a != "" && b != "" && titlePath(a) == titlePath(b)
+}
+
+func titlePath(name string) string {
+	path, err := filepath.Abs(name)
 	if err != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
+		return filepath.Clean(name)
 	}
-	absB, err := filepath.Abs(b)
-	if err != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
+	return path
+}
+
+// validateTitlePaths checks the paths that pull will write. The file store
+// checks exact names on Add, but only checks nested paths on extraction.
+// Two unpacked directory layers may overlap.
+func validateTitlePaths(layers iter.Seq[ocispec.Descriptor], config *ocispec.Descriptor, configAnnotations map[string]string) error {
+	type entry struct {
+		name   string
+		unpack bool
 	}
-	return absA == absB
+	paths := make(map[string]entry)
+	add := func(desc ocispec.Descriptor) {
+		name := desc.Annotations[ocispec.AnnotationTitle]
+		// Pull skips foreign layers and doesn't write manifests as files.
+		if name == "" || descriptor.IsForeignLayer(desc) || contentutil.IsManifestMediaType(desc.MediaType) {
+			return
+		}
+		paths[titlePath(name)] = entry{name, descriptor.IsUnpacked(desc.Annotations)}
+	}
+	if config != nil {
+		add(*config)
+	} else {
+		add(ocispec.Descriptor{Annotations: configAnnotations})
+	}
+	for layer := range layers {
+		add(layer)
+	}
+
+	// Look up ancestors after collecting all titles so argument order
+	// doesn't matter and we don't need to compare every pair of layers.
+	for path, child := range paths {
+		for {
+			parent := filepath.Dir(path)
+			if parent == path {
+				break
+			}
+			if ancestor, ok := paths[parent]; ok && (!ancestor.unpack || !child.unpack) {
+				return fmt.Errorf("%s: overlaps %s: %w", child.name, ancestor.name, file.ErrDuplicateName)
+			}
+			path = parent
+		}
+	}
+	return nil
 }
 
 // lookupFileAnnotations returns the annotations given for a file in the

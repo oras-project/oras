@@ -393,6 +393,13 @@ func Test_attachCmd_configTitle(t *testing.T) {
 			wantConfig:  `{}`,
 		},
 		{
+			name:        "config title inside a directory",
+			config:      "config.json",
+			annotations: `{"$config":{"org.opencontainers.image.title":"other/settings.json"}}`,
+			layers:      []string{"other"},
+			wantErr:     "other/settings.json: overlaps other: duplicate name",
+		},
+		{
 			name:        "empty config title same as a layer name",
 			annotations: `{"$config":{"org.opencontainers.image.title":"hi.txt"}}`,
 			wantErr:     `layer "hi.txt" has the same name as the "$config" title`,

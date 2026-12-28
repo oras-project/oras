@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -258,6 +259,10 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 				return ocispec.Descriptor{}, fmt.Errorf("layer %q has the same name as the %q title", name, option.AnnotationConfig)
 			}
 		}
+	}
+
+	if err := validateTitlePaths(slices.Values(descs), configDesc, opts.Annotations[option.AnnotationConfig]); err != nil {
+		return ocispec.Descriptor{}, err
 	}
 
 	// prepare push
