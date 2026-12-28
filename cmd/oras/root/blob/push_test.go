@@ -372,3 +372,43 @@ func Test_pushCmd_invalidMediaType(t *testing.T) {
 		t.Fatalf("Execute() error = %v, want an invalid --media-type error", err)
 	}
 }
+
+// stopErrorStatusHandler is a status handler that fails to report the upload
+// with uploadingErr and fails to stop tracking with stopErr.
+type stopErrorStatusHandler struct {
+	status.DiscardHandler
+	uploadingErr error
+	stopErr      error
+}
+
+func (h *stopErrorStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	return gt, func() error { return h.stopErr }, nil
+}
+
+func (h *stopErrorStatusHandler) OnBlobUploading() error {
+	return h.uploadingErr
+}
+
+func Test_doPush_stopTrackingError(t *testing.T) {
+	blob := []byte("blob")
+	desc := ocispec.Descriptor{
+		MediaType: "application/octet-stream",
+		Digest:    digest.FromBytes(blob),
+		Size:      int64(len(blob)),
+	}
+	uploadingErr, stopErr := errors.New("uploading failed"), errors.New("stop failed")
+	for _, tt := range []struct {
+		name    string
+		handler *stopErrorStatusHandler
+		wantErr error
+	}{
+		{name: "stopping fails", handler: &stopErrorStatusHandler{stopErr: stopErr}, wantErr: stopErr},
+		{name: "push and stopping fail", handler: &stopErrorStatusHandler{uploadingErr: uploadingErr, stopErr: stopErr}, wantErr: uploadingErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := doPush(context.Background(), tt.handler, memory.New(), desc, bytes.NewReader(blob)); !errors.Is(err, tt.wantErr) {
+				t.Errorf("doPush() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}

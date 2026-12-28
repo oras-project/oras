@@ -1195,3 +1195,16 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 		}
 	})
 }
+
+func Test_doRestore_stopTrackingError(t *testing.T) {
+	for _, tt := range stopErrorTests() {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &restoreOptions{input: newRestoreTestTar(t), target: "localhost:5000/example"}
+			newTarget, _ := newRestoreTestTargets()
+			metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}}
+			if err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), tt.handler, metadataHandler); !errors.Is(err, tt.wantErr) {
+				t.Errorf("doRestore() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}

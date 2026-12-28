@@ -351,6 +351,13 @@ func TestTTYPullHandler_OnNodeRestoredAndSkipped(t *testing.T) {
 	}
 }
 
+func TestTTYCopyHandler_TrackTarget_invalidTTY(t *testing.T) {
+	ch := NewTTYCopyHandler(nil, nil)
+	if _, _, err := ch.TrackTarget(memory.New()); err == nil {
+		t.Error("TrackTarget() should return an error for nil tty")
+	}
+}
+
 func TestTTYBlobPushHandler_TrackTarget_invalidTTY(t *testing.T) {
 	bh := NewTTYBlobPushHandler(nil, mockFetcher.OciImage)
 	if _, _, err := bh.TrackTarget(memory.New()); err == nil {

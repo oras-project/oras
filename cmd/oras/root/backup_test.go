@@ -3505,3 +3505,20 @@ func Test_doBackup_failedRepositoryDropsReferrerLists(t *testing.T) {
 		t.Error("failed repository left a referrer list in the backup")
 	}
 }
+
+func Test_doBackup_stopTrackingError(t *testing.T) {
+	for _, tt := range stopErrorTests() {
+		t.Run(tt.name, func(t *testing.T) {
+			dstRoot := t.TempDir()
+			dst, err := oci.New(dstRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "example", tags: []string{"v1"}}}}
+			metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}}
+			if err := doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), tt.handler, metadataHandler); !errors.Is(err, tt.wantErr) {
+				t.Errorf("doBackup() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}

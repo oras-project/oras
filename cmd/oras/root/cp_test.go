@@ -3142,3 +3142,53 @@ func Test_copyCmd_artifactTypeRequiresReferrersOnly(t *testing.T) {
 		t.Fatalf("copy command error = %v, want %q", err, wantErr)
 	}
 }
+
+// stopErrorStatusHandler is a status handler whose PreCopy fails with
+// preCopyErr and whose tracking fails to stop with stopErr.
+type stopErrorStatusHandler struct {
+	status.DiscardHandler
+	preCopyErr error
+	stopErr    error
+}
+
+func (h *stopErrorStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	return gt, func() error { return h.stopErr }, nil
+}
+
+func (h *stopErrorStatusHandler) PreCopy(context.Context, ocispec.Descriptor) error {
+	return h.preCopyErr
+}
+
+func (h *stopErrorStatusHandler) OnMounted(context.Context, ocispec.Descriptor) error {
+	return nil
+}
+
+// stopErrorTests returns the cases checking that an error stopping the
+// tracking is returned, unless the copy has already failed.
+func stopErrorTests() []struct {
+	name    string
+	handler *stopErrorStatusHandler
+	wantErr error
+} {
+	preCopyErr, stopErr := errors.New("pre-copy failed"), errors.New("stop failed")
+	return []struct {
+		name    string
+		handler *stopErrorStatusHandler
+		wantErr error
+	}{
+		{name: "stopping fails", handler: &stopErrorStatusHandler{stopErr: stopErr}, wantErr: stopErr},
+		{name: "copy and stopping fail", handler: &stopErrorStatusHandler{preCopyErr: preCopyErr, stopErr: stopErr}, wantErr: preCopyErr},
+	}
+}
+
+func Test_doCopy_stopTrackingError(t *testing.T) {
+	for _, tt := range stopErrorTests() {
+		t.Run(tt.name, func(t *testing.T) {
+			var opts copyOptions
+			opts.From.Reference = memDesc.Digest.String()
+			if _, _, err := doCopy(context.Background(), tt.handler, memStore, memory.New(), &opts); !errors.Is(err, tt.wantErr) {
+				t.Errorf("doCopy() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
