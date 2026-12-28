@@ -16,9 +16,11 @@ limitations under the License.
 package display
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -75,7 +77,7 @@ func TestNewPushHandler(t *testing.T) {
 		{
 			name:           "JSON",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
-			wantStatusType: reflect.TypeOf(status.DiscardHandler{}),
+			wantStatusType: reflect.TypeOf(&status.TextPushHandler{}),
 			wantMetaType:   reflect.TypeOf(&json.PushHandler{}),
 		},
 		{
@@ -88,7 +90,7 @@ func TestNewPushHandler(t *testing.T) {
 		{
 			name:           "Go template",
 			format:         option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.name}}"},
-			wantStatusType: reflect.TypeOf(status.DiscardHandler{}),
+			wantStatusType: reflect.TypeOf(&status.TextPushHandler{}),
 			wantMetaType:   reflect.TypeOf(&template.PushHandler{}),
 		},
 		{
@@ -155,13 +157,13 @@ func TestNewAttachHandler(t *testing.T) {
 		{
 			name:           "json",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
-			wantStatusType: reflect.TypeOf(status.DiscardHandler{}),
+			wantStatusType: reflect.TypeOf((*status.TextPushHandler)(nil)),
 			wantMetaType:   reflect.TypeOf(json.NewAttachHandler(printer)),
 		},
 		{
 			name:           "template",
 			format:         option.Format{Type: option.FormatTypeGoTemplate.Name},
-			wantStatusType: reflect.TypeOf(status.DiscardHandler{}),
+			wantStatusType: reflect.TypeOf((*status.TextPushHandler)(nil)),
 			wantMetaType:   reflect.TypeOf(template.NewAttachHandler(printer, "")),
 		},
 		{
@@ -226,13 +228,13 @@ func TestNewPullHandler(t *testing.T) {
 		{
 			name:           "json",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
-			wantStatusType: reflect.TypeOf(status.DiscardHandler{}),
+			wantStatusType: reflect.TypeOf((*status.TextPullHandler)(nil)),
 			wantMetaType:   reflect.TypeOf(json.NewPullHandler(printer, "")),
 		},
 		{
 			name:           "template",
 			format:         option.Format{Type: option.FormatTypeGoTemplate.Name},
-			wantStatusType: reflect.TypeOf(status.DiscardHandler{}),
+			wantStatusType: reflect.TypeOf((*status.TextPullHandler)(nil)),
 			wantMetaType:   reflect.TypeOf(template.NewPullHandler(printer, "", "")),
 		},
 		{
@@ -267,6 +269,48 @@ func TestNewPullHandler(t *testing.T) {
 				t.Errorf("metadata handler type = %v, want %v", got, tt.wantMetaType)
 			}
 		})
+	}
+}
+
+func TestNewPushHandler_statusStreams(t *testing.T) {
+	var out, errOut bytes.Buffer
+	printer := output.NewPrinter(&out, &errOut)
+	mockFetcher := testutils.NewMockFetcher()
+	statusHandler, metadataHandler, err := NewPushHandler(
+		printer, option.Format{Type: option.FormatTypeJSON.Name}, nil, mockFetcher.Fetcher,
+	)
+	if err != nil {
+		t.Fatalf("NewPushHandler() error = %v", err)
+	}
+
+	if err := statusHandler.OnEmptyArtifact(); err != nil {
+		t.Fatalf("OnEmptyArtifact() error = %v", err)
+	}
+	if got := out.String(); got != "" {
+		t.Errorf("status wrote %q to stdout, want nothing", got)
+	}
+	if got := errOut.String(); !strings.Contains(got, "Uploading empty artifact") {
+		t.Errorf("status wrote %q to stderr, want the empty artifact notice", got)
+	}
+
+	if err := metadataHandler.OnCopied(&option.Target{Reference: "v1"}, ocispec.Descriptor{}); err != nil {
+		t.Fatalf("OnCopied() error = %v", err)
+	}
+	if err := metadataHandler.Render(); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if got := out.String(); !strings.Contains(got, "{") {
+		t.Errorf("metadata wrote %q to stdout, want JSON", got)
+	}
+}
+
+func TestNewCheckStatusHandler(t *testing.T) {
+	printer := output.NewPrinter(io.Discard, io.Discard)
+	if got, want := reflect.TypeOf(NewCheckStatusHandler(printer, nil)), reflect.TypeOf((*status.TextCheckHandler)(nil)); got != want {
+		t.Errorf("status handler type = %v, want %v", got, want)
+	}
+	if got, want := reflect.TypeOf(NewCheckStatusHandler(printer, testTerminal{io.Discard})), reflect.TypeOf((*status.TTYCheckHandler)(nil)); got != want {
+		t.Errorf("status handler type = %v, want %v", got, want)
 	}
 }
 

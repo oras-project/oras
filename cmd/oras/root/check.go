@@ -191,7 +191,7 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	if err != nil {
 		return err
 	}
-	out := checkOutput{handler: handler, status: display.NewCheckStatusHandler(opts.Printer, opts.TTY, opts.Format)}
+	out := checkOutput{handler: handler, status: display.NewCheckStatusHandler(opts.Printer, opts.TTY)}
 	isLayout := opts.Target.Type == option.TargetTypeOCILayout
 	if isLayout && opts.Reference == "" && (!opts.IsOCILayout || opts.Path == opts.RawReference) {
 		if opts.includeReferrers {

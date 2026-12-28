@@ -25,18 +25,30 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
-// Printer prints for status handlers.
+// Printer prints for status and metadata handlers.
 type Printer struct {
 	Verbose bool
 
 	out  io.Writer
 	err  io.Writer
-	lock sync.Mutex
+	lock *sync.Mutex
 }
 
 // NewPrinter creates a new Printer.
 func NewPrinter(out io.Writer, err io.Writer) *Printer {
-	return &Printer{out: out, err: err}
+	return &Printer{out: out, err: err, lock: &sync.Mutex{}}
+}
+
+// Status returns a printer for progress and status output. It writes to the
+// error stream, keeping stdout for metadata and content. Both printers share a
+// lock so their writes stay serialized when the two streams meet.
+func (p *Printer) Status() *Printer {
+	return &Printer{
+		Verbose: p.Verbose,
+		out:     p.err,
+		err:     p.err,
+		lock:    p.lock,
+	}
 }
 
 // Write implements the io.Writer interface.

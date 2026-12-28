@@ -186,9 +186,9 @@ func (opts *ExecOption) MatchTrimmedContent(content string) *ExecOption {
 	return opts
 }
 
-// MatchStatus adds status matching to the execution option.
+// MatchStatus adds status matching to the command's stderr.
 func (opts *ExecOption) MatchStatus(keys []match.StateKey, verbose bool, successCount int) *ExecOption {
-	opts.stdout = append(opts.stdout, match.NewStatusMatcher(keys, opts.args, verbose, successCount))
+	opts.stderr = append(opts.stderr, match.NewStatusMatcher(keys, opts.args, verbose, successCount))
 	return opts
 }
 

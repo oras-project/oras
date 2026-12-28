@@ -535,8 +535,7 @@ var _ = Describe("OCI spec 1.0 registry users:", func() {
 			repo := cpTestRepo("1.0-mount")
 			src := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
 			dst := RegistryRef(FallbackHost, repo, "")
-			out := ORAS("cp", src, dst).Exec()
-			Expect(out).Should(gbytes.Say("Mounted fcde2b2edba5 bar"))
+			ORAS("cp", src, dst).MatchErrKeyWords("Mounted fcde2b2edba5 bar").Exec()
 			CompareRef(src, RegistryRef(FallbackHost, repo, foobar.Digest))
 		})
 

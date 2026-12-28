@@ -103,10 +103,9 @@ var _ = Describe("OCI image layout users:", func() {
 		It("should verify an intact artifact and print a line for each node", func() {
 			root := PrepareTempOCI(ArtifactRepo)
 			ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag)).
-				MatchKeyWords(
-					"Verified", foobar.ManifestStateKey.Digest, foobar.FileBarStateKey.Digest,
-					"Checked 4 nodes: 4 verified, 0 failed",
-				).Exec()
+				MatchKeyWords("Checked 4 nodes: 4 verified, 0 failed").
+				MatchErrKeyWords("Verified", foobar.ManifestStateKey.Digest, foobar.FileBarStateKey.Digest).
+				Exec()
 		})
 
 		It("should print the result in JSON", func() {
@@ -224,9 +223,9 @@ var _ = Describe("OCI image layout users:", func() {
 		It("should verify a whole OCI image layout directory with --oci-layout and --oci-layout-path", func() {
 			root := PrepareTempOCI(ArtifactRepo)
 			ORAS("check", Flags.Layout, root).
-				MatchKeyWords("Verified", "0 failed").Exec()
+				MatchKeyWords("0 failed").MatchErrKeyWords("Verified").Exec()
 			ORAS("check", ociLayoutPath, root).
-				MatchKeyWords("Verified", "0 failed").Exec()
+				MatchKeyWords("0 failed").MatchErrKeyWords("Verified").Exec()
 		})
 
 		It("should fail when --platform is used with a whole OCI image layout", func() {
@@ -252,9 +251,10 @@ var _ = Describe("OCI image layout users:", func() {
 			replaceBlob(root, foobar.BarBlobDigest, []byte("baz")) // same size as "bar"
 			ORAS("check", Flags.Layout, LayoutRef(root, foobar.Tag)).ExpectFailure().
 				MatchKeyWords(
-					"Failed", "Checked 4 nodes: 3 verified, 1 failed",
+					"Checked 4 nodes: 3 verified, 1 failed",
 					"Corrupt:", foobar.BarBlobDigest,
 				).
+				MatchErrKeyWords("Failed").
 				MatchErrKeyWords("Error:", "check failed: 1 of 4 nodes did not pass").Exec()
 		})
 
@@ -380,7 +380,8 @@ var _ = Describe("Common registry users:", func() {
 			// The referrer of the selected manifest is checked. The two referrers of
 			// the index are not, and the note says so without failing the check.
 			out := ORAS("check", Flags.IncludeReferrers, "--platform", "linux/amd64", srcRef).
-				MatchKeyWords("Referrers: 1", "0 failed", note, ma.LinuxAMD64ReferrerStateKey.Digest).Exec().Out.Contents()
+				MatchKeyWords("Referrers: 1", "0 failed", note).
+				MatchErrKeyWords(ma.LinuxAMD64ReferrerStateKey.Digest).Exec().Out.Contents()
 			Expect(string(out)).NotTo(ContainSubstring(ma.IndexZOTReferrerStateKey.Digest))
 
 			// The note is about the index, so a manifest without referrers gets it too.
@@ -389,7 +390,8 @@ var _ = Describe("Common registry users:", func() {
 
 			// Without --platform the index is checked as a whole, so there is no gap.
 			out = ORAS("check", Flags.IncludeReferrers, srcRef).
-				MatchKeyWords("Referrers: 3", "0 failed", ma.IndexZOTReferrerStateKey.Digest).Exec().Out.Contents()
+				MatchKeyWords("Referrers: 3", "0 failed").
+				MatchErrKeyWords(ma.IndexZOTReferrerStateKey.Digest).Exec().Out.Contents()
 			Expect(string(out)).NotTo(ContainSubstring("Note:"))
 		})
 
