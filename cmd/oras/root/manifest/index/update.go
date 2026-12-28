@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -42,6 +43,7 @@ type updateOptions struct {
 	option.Target
 	option.Pretty
 	option.AnnotationUpdate
+	option.SourcePlatform
 
 	artifactType    string
 	addArguments    []string
@@ -67,6 +69,9 @@ When using --merge, only the manifests of the merged index are added. Its annota
 
   # Create a new index by updating an existing index specified by its digest
   oras manifest index update localhost:5000/hello@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-amd64 --remove sha256:fd6ed2f36b5465244d5dc86cb4e7df0ab8a9d24adc57825099f522fe009a22bb
+
+  # Add a manifest to an index and set its platform
+  oras manifest index update localhost:5000/hello:v1 --add darwin-arm64 --artifact-platform darwin-arm64=darwin/arm64
 
   # Merge manifests from the index 'v2-windows' to the index 'v2'
   oras manifest index update localhost:5000/hello:v2 --merge v2-windows
@@ -106,6 +111,9 @@ When using --merge, only the manifests of the merged index are added. Its annota
 				}
 			}
 			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			if err := opts.ValidateSources(opts.addArguments); err != nil {
 				return err
 			}
 			opts.tags = opts.UniqueExtraTags(opts.tags)
@@ -169,7 +177,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		return err
 	}
 	sources := opts.SourceTagTarget(target)
-	manifests, err = addManifests(ctx, displayStatus, manifests, sources, opts.addArguments)
+	manifests, err = addManifests(ctx, displayStatus, manifests, sources, opts.addArguments, opts.SourcePlatforms)
 	if err != nil {
 		return err
 	}
@@ -294,7 +302,8 @@ func updateAnnotations(index *ocispec.Index, opts *option.AnnotationUpdate) erro
 	return nil
 }
 
-func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []indexEntry, target oras.ReadOnlyTarget, addArguments []string) ([]indexEntry, error) {
+func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateHandler, manifests []indexEntry, target oras.ReadOnlyTarget, addArguments []string, sourcePlatforms map[string]*ocispec.Platform) ([]indexEntry, error) {
+	platforms := newPlatformResolver(sourcePlatforms)
 	for _, manifestRef := range addArguments {
 		if err := displayStatus.OnFetching(manifestRef); err != nil {
 			return nil, err
@@ -309,11 +318,18 @@ func addManifests(ctx context.Context, displayStatus status.ManifestIndexUpdateH
 		if err := displayStatus.OnFetched(manifestRef, desc); err != nil {
 			return nil, err
 		}
-		if containsEntry(manifests, desc.Digest) {
+		platform, err := platforms.resolve(manifestRef, desc.Digest)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(manifests, func(e indexEntry) bool { return e.Digest == desc.Digest }); i >= 0 {
 			// the manifest is already in the index
+			if err := setEntryPlatform(&manifests[i], manifestRef, platform); err != nil {
+				return nil, err
+			}
 			continue
 		}
-		if desc, err = enrichDescriptor(ctx, target, desc, content); err != nil {
+		if desc, err = enrichDescriptor(ctx, target, desc, content, platform); err != nil {
 			return nil, err
 		}
 		manifests = append(manifests, indexEntry{Descriptor: desc})

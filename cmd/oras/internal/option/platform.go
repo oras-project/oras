@@ -17,7 +17,9 @@ package option
 
 import (
 	"fmt"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -133,4 +135,50 @@ func (opts *ArtifactPlatform) ApplyFlags(fs *pflag.FlagSet) {
 	opts.FlagDescription = "set artifact platform"
 	fs.StringVarP(&opts.platform, "artifact-platform", "", "", opts.FlagDescription+" in the form of `os[/arch][/variant][:os_version]`")
 	MarkExperimental(fs, "artifact-platform")
+}
+
+// SourcePlatform is the option of the index commands that sets the platforms
+// of the manifests they add to an index.
+type SourcePlatform struct {
+	sourcePlatforms []string
+	// SourcePlatforms maps a source, as given on the command line, to its
+	// platform.
+	SourcePlatforms map[string]*ocispec.Platform
+}
+
+// ApplyFlags applies flags to a command flag set.
+func (opts *SourcePlatform) ApplyFlags(fs *pflag.FlagSet) {
+	fs.StringArrayVarP(&opts.sourcePlatforms, "artifact-platform", "", nil, "set the platform of a manifest added to the index in the form of `<source>=os[/arch][/variant][:os_version]`, repeatable")
+}
+
+// Parse parses the input platform flags to OCI platform types.
+func (opts *SourcePlatform) Parse(*cobra.Command) error {
+	opts.SourcePlatforms = make(map[string]*ocispec.Platform, len(opts.sourcePlatforms))
+	for _, value := range opts.sourcePlatforms {
+		// neither a tag nor a digest can contain "="
+		source, platformStr, ok := strings.Cut(value, "=")
+		if !ok || source == "" {
+			return fmt.Errorf("invalid --artifact-platform %q: expected format <source>=os[/arch][/variant][:os_version]", value)
+		}
+		platform, err := parsePlatform(platformStr)
+		if err != nil {
+			return fmt.Errorf("invalid --artifact-platform %q: %w", value, err)
+		}
+		if existing, ok := opts.SourcePlatforms[source]; ok && !reflect.DeepEqual(existing, platform) {
+			return fmt.Errorf("--artifact-platform sets more than one platform for %s", source)
+		}
+		opts.SourcePlatforms[source] = platform
+	}
+	return nil
+}
+
+// ValidateSources checks that every platform is for one of the sources.
+func (opts *SourcePlatform) ValidateSources(sources []string) error {
+	for _, value := range opts.sourcePlatforms {
+		source, _, _ := strings.Cut(value, "=")
+		if !slices.Contains(sources, source) {
+			return fmt.Errorf("invalid --artifact-platform %q: %s is not one of the manifests to add to the index", value, source)
+		}
+	}
+	return nil
 }

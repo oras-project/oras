@@ -22,7 +22,6 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
@@ -52,6 +51,7 @@ type createOptions struct {
 	option.Target
 	option.Pretty
 	option.Annotation
+	option.SourcePlatform
 
 	artifactType string
 	sources      []string
@@ -83,6 +83,9 @@ func createCmd() *cobra.Command {
   # Create an index with a specified artifact type
   oras manifest index create --artifact-type="application/vnd.example+type" localhost:5000/hello linux-amd64
 
+  # Create an index and set the platforms of its manifests
+  oras manifest index create localhost:5000/hello:v1 linux-amd64 linux-arm64 --artifact-platform linux-amd64=linux/amd64 --artifact-platform linux-arm64=linux/arm64
+
   # Create an index and push to an OCI image layout folder 'layout-dir' and tag with 'v1'
   oras manifest index create layout-dir:v1 linux-amd64 sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --oci-layout
 
@@ -97,6 +100,9 @@ func createCmd() *cobra.Command {
 			opts.sources = args[1:]
 
 			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			if err := opts.ValidateSources(opts.sources); err != nil {
 				return err
 			}
 			if opts.outputPath == "" {
@@ -137,7 +143,7 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexCreateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	manifests, err := fetchSourceManifests(ctx, displayStatus, opts.SourceTagTarget(target), opts.sources)
+	manifests, err := fetchSourceManifests(ctx, displayStatus, opts.SourceTagTarget(target), opts.sources, opts.SourcePlatforms)
 	if err != nil {
 		return err
 	}
@@ -178,7 +184,8 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 	return displayMetadata.Render()
 }
 
-func fetchSourceManifests(ctx context.Context, displayStatus status.ManifestIndexCreateHandler, target oras.ReadOnlyTarget, sources []string) ([]ocispec.Descriptor, error) {
+func fetchSourceManifests(ctx context.Context, displayStatus status.ManifestIndexCreateHandler, target oras.ReadOnlyTarget, sources []string, sourcePlatforms map[string]*ocispec.Platform) ([]ocispec.Descriptor, error) {
+	platforms := newPlatformResolver(sourcePlatforms)
 	resolved := []ocispec.Descriptor{}
 	for _, source := range sources {
 		if err := displayStatus.OnFetching(source); err != nil {
@@ -194,23 +201,23 @@ func fetchSourceManifests(ctx context.Context, displayStatus status.ManifestInde
 		if err := displayStatus.OnFetched(source, desc); err != nil {
 			return nil, err
 		}
-		if containsManifest(resolved, desc.Digest) {
+		platform, err := platforms.resolve(source, desc.Digest)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.IndexFunc(resolved, func(m ocispec.Descriptor) bool { return m.Digest == desc.Digest }); i >= 0 {
 			// a manifest given more than once is listed once
+			if platform != nil {
+				resolved[i].Platform = platform
+			}
 			continue
 		}
-		if desc, err = enrichDescriptor(ctx, target, desc, content); err != nil {
+		if desc, err = enrichDescriptor(ctx, target, desc, content, platform); err != nil {
 			return nil, err
 		}
 		resolved = append(resolved, desc)
 	}
 	return resolved, nil
-}
-
-// containsManifest reports whether manifests already lists the digest.
-func containsManifest(manifests []ocispec.Descriptor, dgst digest.Digest) bool {
-	return slices.ContainsFunc(manifests, func(m ocispec.Descriptor) bool {
-		return m.Digest == dgst
-	})
 }
 
 func getPlatform(ctx context.Context, target oras.ReadOnlyTarget, manifest *ocispec.Manifest) (*ocispec.Platform, error) {
@@ -250,17 +257,22 @@ func pushIndex(ctx context.Context, displayStatus status.ManifestIndexCreateHand
 	return common.TagManifest(ctx, taggedHandler, target, desc, content, opts, extraRefs)
 }
 
-func enrichDescriptor(ctx context.Context, target oras.ReadOnlyTarget, desc ocispec.Descriptor, manifestBytes []byte) (ocispec.Descriptor, error) {
+// enrichDescriptor returns the index entry of a manifest. The platform is read
+// from the config of the manifest unless one is given.
+func enrichDescriptor(ctx context.Context, target oras.ReadOnlyTarget, desc ocispec.Descriptor, manifestBytes []byte, platform *ocispec.Platform) (ocispec.Descriptor, error) {
 	desc = descriptor.Plain(desc)
+	desc.Platform = platform
 	if descriptor.IsImageManifest(desc) {
 		var err error
 		var manifest ocispec.Manifest
 		if err = json.Unmarshal(manifestBytes, &manifest); err != nil {
 			return ocispec.Descriptor{}, err
 		}
-		desc.Platform, err = getPlatform(ctx, target, &manifest)
-		if err != nil {
-			return ocispec.Descriptor{}, err
+		if platform == nil {
+			desc.Platform, err = getPlatform(ctx, target, &manifest)
+			if err != nil {
+				return ocispec.Descriptor{}, err
+			}
 		}
 		desc.ArtifactType = manifest.ArtifactType
 		if desc.ArtifactType == "" {

@@ -173,6 +173,28 @@ var _ = Describe("1.1 registry users:", func() {
 			Expect(manifest.Annotations[key]).To(Equal(value))
 		})
 
+		It("should create index with platforms set by --artifact-platform", func() {
+			testRepo := indexTestRepo("create", "artifact-platform")
+			for _, tag := range []string{"tool-amd64", "tool-arm64"} {
+				ORAS("push", RegistryRef(ZOTHost, testRepo, tag), "--artifact-type", "application/vnd.test.tool", "--annotation", "tag="+tag).Exec()
+			}
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "v1"), "tool-amd64", "tool-arm64",
+				"--artifact-platform", "tool-amd64=linux/amd64", "--artifact-platform", "tool-arm64=linux/arm64/v8").Exec()
+			// verify
+			for tag, platform := range map[string]string{"tool-amd64": "linux/amd64", "tool-arm64": "linux/arm64/v8"} {
+				want := strings.TrimSpace(string(ORAS("resolve", RegistryRef(ZOTHost, testRepo, tag)).Exec().Out.Contents()))
+				ORAS("resolve", RegistryRef(ZOTHost, testRepo, "v1"), "--platform", platform).MatchKeyWords(want).Exec()
+			}
+		})
+
+		It("should fail if --artifact-platform is given for a manifest that is not a source", func() {
+			testRepo := indexTestRepo("create", "artifact-platform-unknown")
+			CopyZOTRepo(ImageRepo, testRepo)
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "v1"), "linux-amd64",
+				"--artifact-platform", "linux-arm64=linux/arm64").ExpectFailure().
+				MatchErrKeyWords("Error:", "linux-arm64 is not one of the manifests to add").Exec()
+		})
+
 		It("should create index with artifactType", func() {
 			testRepo := indexTestRepo("create", "with-artifact-type")
 			artifactType := "application/vnd.test-example"
@@ -295,6 +317,28 @@ var _ = Describe("1.1 registry users:", func() {
 			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "index01")).Exec().Out.Contents()
 			expectedManifests := []ocispec.Descriptor{multi_arch.LinuxARMV7, multi_arch.LinuxARM64}
 			ValidateIndex(content, expectedManifests)
+		})
+
+		It("should set the platform of an added manifest by --artifact-platform", func() {
+			testRepo := indexTestRepo("update", "artifact-platform")
+			CopyZOTRepo(ImageRepo, testRepo)
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "v1"), "linux-amd64").Exec()
+			ORAS("push", RegistryRef(ZOTHost, testRepo, "tool"), "--artifact-type", "application/vnd.test.tool").Exec()
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "v1"), "--add", "tool",
+				"--artifact-platform", "tool=darwin/arm64").Exec()
+			// verify
+			want := strings.TrimSpace(string(ORAS("resolve", RegistryRef(ZOTHost, testRepo, "tool")).Exec().Out.Contents()))
+			ORAS("resolve", RegistryRef(ZOTHost, testRepo, "v1"), "--platform", "darwin/arm64").MatchKeyWords(want).Exec()
+			ORAS("resolve", RegistryRef(ZOTHost, testRepo, "v1"), "--platform", "linux/amd64").MatchKeyWords(string(multi_arch.LinuxAMD64.Digest)).Exec()
+		})
+
+		It("should fail to set the platform of a manifest that is already in the index", func() {
+			testRepo := indexTestRepo("update", "artifact-platform-listed")
+			CopyZOTRepo(ImageRepo, testRepo)
+			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "v1"), "linux-amd64").Exec()
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "v1"), "--add", "linux-amd64",
+				"--artifact-platform", "linux-amd64=darwin/amd64").ExpectFailure().
+				MatchErrKeyWords("Error:", "already in the index", "--remove").Exec()
 		})
 
 		It("should update artifactType", func() {

@@ -256,6 +256,9 @@ oras manifest index create localhost:5000/hello:v1 linux-amd64 --annotation "key
 # Create an index with a specified artifact type:
 oras manifest index create --artifact-type="application/vnd.example+type" localhost:5000/hello linux-amd64
 
+# Create an index and set the platforms of its manifests:
+oras manifest index create localhost:5000/hello:v1 linux-amd64 linux-arm64 --artifact-platform linux-amd64=linux/amd64 --artifact-platform linux-arm64=linux/arm64
+
 # Create an index and push to an OCI image layout folder 'layout-dir' and tag with 'v1':
 oras manifest index create layout-dir:v1 linux-amd64 sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --oci-layout
 
@@ -267,6 +270,13 @@ oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty
 
 ```
 
+The `--artifact-platform <source>=os[/arch][/variant][:os_version]` option sets the `platform` of a manifest in the index. It can be repeated, and `oras manifest index update` supports it for the manifests given by `--add`:
+
+- `<source>` is the tag or digest exactly as given on the command line. An error is returned if it is not one of the manifests to add.
+- The given platform overrides the platform found in the config of the manifest. A manifest without the option gets its platform from its config, if there is one.
+- An error is returned if different platforms are given for the same manifest, even if one is given by tag and the other by digest.
+- `oras manifest index update` returns an error if the manifest is already in the index with a different platform or without one. Use `--remove` together with `--add` to replace the entry.
+
 ### Update a multi-platform artifact
 
 ```bash
@@ -275,6 +285,9 @@ oras manifest index update localhost:5000/hello:v1 --add linux-amd64 --add linux
 
 # Create a new index by updating an existing index specified by its digest:
 oras manifest index update localhost:5000/hello@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-amd64 --remove sha256:fd6ed2f36b5465244d5dc86cb4e7df0ab8a9d24adc57825099f522fe009a22bb
+
+# Add a manifest to an index and set its platform:
+oras manifest index update localhost:5000/hello:v1 --add darwin-arm64 --artifact-platform darwin-arm64=darwin/arm64
 
 # Merge manifests from the index 'v2-windows' to the index 'v2':
 oras manifest index update localhost:5000/hello:v2 --merge v2-windows
@@ -337,9 +350,9 @@ The image index properties defined in that specification are populated as follow
       If the associated manifest was also created using ORAS, this property would've been set using the `--artifact-type` option when running an earlier command such as `oras push`.
     - `digest`: set to a blob digest of the associated manifest.
     - `size`: set to the size of the blob containing the associated manifest, in bytes.
-    - `platform`: describes a specific platform specified in the associated manifest.
+    - `platform`: set to the platform given by the `--artifact-platform` option for the associated manifest. Without the option, it is read from the config of the associated manifest if that is an image config, or omitted otherwise.
 
-      If the associated manifest was also created using ORAS, the information used to populate this property would've been set using the `--artifact-platform` option when running an earlier command such as `oras push`.
+      If the associated manifest was also created using ORAS, the platform in its config would've been set using the `--artifact-platform` option when running an earlier command such as `oras push`.
 
       `oras push` currently uses the experimental approach of storing the target platform information in the configuration blob associated with the image manifest. Alternative approaches are currently under discussion in [opencontainers/image-spec#1216](https://github.com/opencontainers/image-spec/issues/1216) and may be adopted in a later version of this proposal.
 
