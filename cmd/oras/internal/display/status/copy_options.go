@@ -22,13 +22,6 @@ import (
 	"github.com/oras-project/oras-go/v3"
 )
 
-// CopyGraphHandler handles status output for the nodes of a copied graph.
-type CopyGraphHandler interface {
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
-}
-
 // ApplyTo sets the callbacks of the handler on the copy options. OnMounted is
 // set only if the handler implements it.
 func ApplyTo(handler CopyGraphHandler, opts *oras.CopyGraphOptions) {
