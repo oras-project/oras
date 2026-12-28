@@ -54,21 +54,20 @@ func newFile(name string, outputDir string, desc ocispec.Descriptor, descPath st
 	}, nil
 }
 
-type pull struct {
+// Pull contains metadata formatted by oras pull.
+type Pull struct {
 	DigestReference
 	Files []File `json:"files"`
 }
 
 // NewPull creates a new metadata struct for pull command.
-func NewPull(digestReference string, files []File) any {
+func NewPull(digestReference DigestReference, files []File) Pull {
 	if files == nil {
 		files = []File{}
 	}
-	return pull{
-		DigestReference: DigestReference{
-			Reference: digestReference,
-		},
-		Files: files,
+	return Pull{
+		DigestReference: digestReference,
+		Files:           files,
 	}
 }
 
