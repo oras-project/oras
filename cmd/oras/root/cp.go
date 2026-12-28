@@ -55,14 +55,13 @@ type copyOptions struct {
 	option.BinaryTarget
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
 	recursive     bool
 	referrersOnly bool
 	artifactType  string
 	force         bool
 	extraRefs     []string
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func copyCmd() *cobra.Command {
@@ -144,7 +143,7 @@ func copyCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runCopy(cmd, &opts)
 		},
 	}
@@ -154,8 +153,6 @@ func copyCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "[Preview] copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
 	cmd.Flags().StringVar(&opts.artifactType, "artifact-type", "", "[Preview] copy only referrers of this artifact type; requires --referrers-only")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.BinaryTarget)

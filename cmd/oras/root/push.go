@@ -61,6 +61,7 @@ type pushOptions struct {
 	option.Terminal
 	option.Concurrency
 	option.Recursive
+	option.DeprecatedVerbose
 
 	extraRefs         []string
 	manifestConfigRef string
@@ -76,8 +77,6 @@ type pushOptions struct {
 	hasMaxBlobsPerManifest bool
 	// titledConfig is set by runPush when the config has a title annotation.
 	titledConfig *titledConfig
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pushCmd() *cobra.Command {
@@ -229,7 +228,7 @@ func pushCmd() *cobra.Command {
 			return opts.Validate()
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			if opts.Recursive.Recursive {
 				return runPushRecursive(cmd, &opts)
 			}
@@ -241,8 +240,6 @@ func pushCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().StringVar(&opts.stdinName, "stdin-name", "", `name (org.opencontainers.image.title) for content read from stdin ("-")`)
 	cmd.Flags().StringVar(&opts.stdinMediaType, "stdin-media-type", "", `media type for content read from stdin ("-") (default "application/vnd.oci.image.layer.v1.tar")`)
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.Concurrency.Concurrency = 5
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())

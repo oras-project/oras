@@ -53,6 +53,7 @@ type pullOptions struct {
 	option.Format
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
 	keepOldFiles      bool
 	includeSubject    bool
@@ -64,8 +65,6 @@ type pullOptions struct {
 	// maxUnpackSize is maxUnpackSizeRaw in bytes. Zero means no limit, and the
 	// limit applies to each unpacked layer.
 	maxUnpackSize int64
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pullCmd() *cobra.Command {
@@ -129,7 +128,7 @@ func pullCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runPull(cmd, &opts)
 		},
 	}
@@ -140,8 +139,6 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&opts.includeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
 	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory")
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "output manifest config file")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
