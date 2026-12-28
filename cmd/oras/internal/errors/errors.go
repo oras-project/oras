@@ -16,6 +16,7 @@ limitations under the License.
 package errors
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,6 +26,14 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+)
+
+// Exit codes returned by the CLI.
+const (
+	ExitCodeOK       = 0
+	ExitCodeError    = 1
+	ExitCodeUsage    = 2
+	ExitCodeCanceled = 130
 )
 
 // OperationType stands for certain type of operations.
@@ -53,6 +62,8 @@ type Error struct {
 	Err            error
 	Usage          string
 	Recommendation string
+	// Code is the process exit code for this error. Zero means ExitCodeError.
+	Code int
 }
 
 // Unwrap implements the errors.Wrapper interface.
@@ -72,6 +83,48 @@ func (o *Error) Error() string {
 	return ret
 }
 
+// Usage marks err as a command usage error, giving it exit code
+// ExitCodeUsage. An existing *Error keeps its type and message and has its
+// code set; any other error is wrapped in an *Error.
+func Usage(err error) error {
+	if err == nil {
+		return nil
+	}
+	var oerr *Error
+	if errors.As(err, &oerr) {
+		oerr.Code = ExitCodeUsage
+		return err
+	}
+	return &Error{
+		Err:  err,
+		Code: ExitCodeUsage,
+	}
+}
+
+// ExitCode maps an error returned by a command to the process exit code.
+//
+// Cancellation is 130 and command usage errors are 2; every other error is 1.
+// A usage error is an *Error with Code set or with a Usage line, or any error
+// that a parser marked with Usage.
+func ExitCode(err error) int {
+	if err == nil {
+		return ExitCodeOK
+	}
+	if errors.Is(err, context.Canceled) {
+		return ExitCodeCanceled
+	}
+	var oerr *Error
+	if errors.As(err, &oerr) {
+		if oerr.Code != 0 {
+			return oerr.Code
+		}
+		if oerr.Usage != "" {
+			return ExitCodeUsage
+		}
+	}
+	return ExitCodeError
+}
+
 // CheckArgs checks the args with the checker function.
 func CheckArgs(checker func(args []string) (bool, string), Usage string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
@@ -80,6 +133,7 @@ func CheckArgs(checker func(args []string) (bool, string), Usage string) cobra.P
 				Err:            fmt.Errorf(`%q requires %s but got %d`, cmd.CommandPath(), text, len(args)),
 				Usage:          fmt.Sprintf("%s %s", cmd.Parent().CommandPath(), cmd.Use),
 				Recommendation: fmt.Sprintf(`Please specify %s as %s. Run "%s -h" for more options and examples`, text, Usage, cmd.CommandPath()),
+				Code:           ExitCodeUsage,
 			}
 		}
 		return nil
@@ -212,6 +266,7 @@ func NewErrEmptyTagOrDigest(ref string, cmd *cobra.Command, needsTag bool) error
 		Err:            fmt.Errorf(`"%s": %s`, ref, errMsg),
 		Usage:          fmt.Sprintf("%s %s", cmd.Parent().CommandPath(), cmd.Use),
 		Recommendation: fmt.Sprintf(`Please specify a reference in the form of %s. Run "%s -h" for more options and examples`, form, cmd.CommandPath()),
+		Code:           ExitCodeUsage,
 	}
 }
 

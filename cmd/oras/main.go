@@ -19,18 +19,27 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"syscall"
 
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/root"
 )
 
-func run() error {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	return root.New().ExecuteContext(ctx)
+func run() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Restore the default signal behaviour once the first signal arrives, so a
+	// second Ctrl-C terminates the process instead of being caught and ignored.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	if err := root.New().ExecuteContext(ctx); err != nil {
+		return oerrors.ExitCode(err)
+	}
+	return oerrors.ExitCodeOK
 }
 
 func main() {
-	if err := run(); err != nil {
-		os.Exit(1)
-	}
+	os.Exit(run())
 }

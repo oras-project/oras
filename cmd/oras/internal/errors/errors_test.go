@@ -504,3 +504,54 @@ func TestCommand_modifiesErrorsOfEveryStage(t *testing.T) {
 		})
 	}
 }
+
+func TestExitCode(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"nil", nil, ExitCodeOK},
+		{"generic error", errors.New("failed"), ExitCodeError},
+		{"usage code", &Error{Err: errors.New("bad flag"), Code: ExitCodeUsage}, ExitCodeUsage},
+		{"usage line", &Error{Err: errors.New("bad args"), Usage: "oras cp <from> <to>"}, ExitCodeUsage},
+		{"wrapped usage code", fmt.Errorf("run: %w", &Error{Code: ExitCodeUsage}), ExitCodeUsage},
+		{"explicit error code", &Error{Code: ExitCodeError}, ExitCodeError},
+		{"canceled", context.Canceled, ExitCodeCanceled},
+		{"wrapped canceled", fmt.Errorf("run: %w", context.Canceled), ExitCodeCanceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ExitCode(tt.err); got != tt.want {
+				t.Errorf("ExitCode(%v) = %d, want %d", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUsage(t *testing.T) {
+	t.Run("wraps a plain error", func(t *testing.T) {
+		err := Usage(errors.New("invalid value"))
+		var cliErr *Error
+		if !errors.As(err, &cliErr) {
+			t.Fatalf("Usage() = %v, want *Error", err)
+		}
+		if cliErr.Code != ExitCodeUsage {
+			t.Errorf("Code = %d, want %d", cliErr.Code, ExitCodeUsage)
+		}
+		if got, want := err.Error(), "invalid value"; got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("marks an existing error", func(t *testing.T) {
+		existing := &Error{Err: errors.New("bad flag")}
+		got := Usage(existing)
+		if got != existing {
+			t.Fatalf("Usage() = %v, want the original *Error", got)
+		}
+		if existing.Code != ExitCodeUsage {
+			t.Errorf("Code = %d, want %d", existing.Code, ExitCodeUsage)
+		}
+	})
+}

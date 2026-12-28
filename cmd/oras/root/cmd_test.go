@@ -16,11 +16,13 @@ limitations under the License.
 package root
 
 import (
+	"io"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 // TestCommandExamples guards the help text layout that the generated CLI
@@ -62,4 +64,30 @@ func TestCommandExamples(t *testing.T) {
 		})
 	}
 	walk(New())
+}
+
+func TestUsageErrorsExitWithCode2(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"unknown flag", []string{"push", "--no-such-flag"}},
+		{"missing arguments", []string{"cp"}},
+		{"invalid option value", []string{"pull", "--format", "bogus", "localhost:5000/test:v1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := New()
+			cmd.SetArgs(tt.args)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("Execute() error = nil, want a usage error")
+			}
+			if got := oerrors.ExitCode(err); got != oerrors.ExitCodeUsage {
+				t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeUsage)
+			}
+		})
+	}
 }

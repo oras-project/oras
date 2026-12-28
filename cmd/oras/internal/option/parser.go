@@ -20,6 +20,7 @@ import (
 	"reflect"
 
 	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 // FlagParser parses flags in an option.
@@ -45,7 +46,7 @@ type FlagParser interface {
 func Parse(cmd *cobra.Command, optsPtr any) error {
 	for parser := range fields[FlagParser](optsPtr) {
 		if err := parser.Parse(cmd); err != nil {
-			return err
+			return oerrors.Usage(err)
 		}
 	}
 	return nil
