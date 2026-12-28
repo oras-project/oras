@@ -17,7 +17,6 @@ package scenario
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,12 +44,12 @@ var _ = Describe("Registry that does not support HTTPS", func() {
 	var emptyConfig string
 
 	BeforeEach(func() {
-		// In-cluster registries serve plain HTTP on a host name that is not
-		// localhost, so only --insecure can select HTTP for them. Localhost
-		// already defaults to plain HTTP and would not exercise the fallback.
+		// Only --insecure can select HTTP for a plain HTTP registry whose host
+		// is not localhost. Localhost already defaults to plain HTTP and would
+		// not exercise the fallback. A loopback IP address does not.
 		regHost, _, _ := strings.Cut(Host, ":")
-		if os.Getenv("ORAS_E2E_PLAIN_HTTP") != "true" || regHost == "localhost" || net.ParseIP(regHost).IsLoopback() {
-			Skip("needs a plain HTTP registry on a host name other than localhost")
+		if os.Getenv("ORAS_E2E_PLAIN_HTTP") != "true" || regHost == "localhost" {
+			Skip("needs a plain HTTP registry on a host other than localhost")
 		}
 		emptyConfig = filepath.Join(GinkgoT().TempDir(), "empty.config.json")
 	})

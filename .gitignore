@@ -60,5 +60,8 @@ test/e2e/testdata/zot/
 !test/e2e/testdata/zot/cache.db
 
 test/e2e/go.work.sum
+
+# Work directory of test/e2e/scripts/run-local.sh
+test/e2e/.local/
 # Local build output
 /oras
