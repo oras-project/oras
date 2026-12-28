@@ -839,6 +839,145 @@ func Test_pushCmd(t *testing.T) {
 	}
 }
 
+func Test_pushOptions_Validate(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	platform := &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	recursive := func(opts *pushOptions) {
+		opts.Recursive.Recursive = true
+		opts.PathValidationDisabled = true
+		opts.FileRefs = []string{dir}
+	}
+	stdin := func(opts *pushOptions) {
+		opts.hasStdin = true
+		opts.stdinName = "stdin.txt"
+		opts.FileRefs = []string{"-"}
+	}
+	type modify = func(*pushOptions)
+	tests := []struct {
+		name    string
+		modify  []modify
+		wantErr string // empty if the options are valid
+	}{
+		{"files", nil, ""},
+		{"v1.0 with config", []modify{func(o *pushOptions) {
+			o.PackVersion = oras.PackManifestVersion1_0
+			o.manifestConfigRef = "config.json"
+		}}, ""},
+		{"v1.0 with config and artifact type", []modify{func(o *pushOptions) {
+			o.PackVersion = oras.PackManifestVersion1_0
+			o.manifestConfigRef = "config.json"
+			o.artifactType = "test/type"
+		}}, "--artifact-type and --config cannot both be provided for 1.0 OCI image"},
+		{"v1.1 with config and artifact type", []modify{func(o *pushOptions) {
+			o.manifestConfigRef = "config.json"
+			o.artifactType = "test/type"
+		}}, ""},
+
+		// the checks of the embedded option.Recursive
+		{"max blobs too small", []modify{func(o *pushOptions) { o.MaxBlobsPerManifest = 0 }},
+			"--max-blobs-per-manifest must be at least 1"},
+		{"preserve empty dirs without recursive", []modify{func(o *pushOptions) { o.PreserveEmptyDirs = true }},
+			"--preserve-empty-dirs requires --recursive"},
+		{"max blobs without recursive", []modify{func(o *pushOptions) { o.hasMaxBlobsPerManifest = true }},
+			"--max-blobs-per-manifest requires --recursive"},
+
+		{"stdin", []modify{stdin}, ""},
+		{"stdin with media type", []modify{stdin, func(o *pushOptions) {
+			o.hasStdinMediaType = true
+			o.stdinMediaType = "application/json"
+		}}, ""},
+		{"stdin name without stdin", []modify{func(o *pushOptions) { o.hasStdinName = true }},
+			`--stdin-name requires "-" as a file argument`},
+		{"stdin media type without stdin", []modify{func(o *pushOptions) { o.hasStdinMediaType = true }},
+			`--stdin-media-type requires "-" as a file argument`},
+		{"stdin without name", []modify{stdin, func(o *pushOptions) { o.stdinName = "" }},
+			`stdin input ("-") requires a name`},
+		{"stdin with absolute name", []modify{stdin, func(o *pushOptions) { o.stdinName = file }},
+			"absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: " + file},
+		{"stdin with absolute name allowed", []modify{stdin, func(o *pushOptions) {
+			o.stdinName = file
+			o.PathValidationDisabled = true
+		}}, ""},
+		{"stdin with parent name", []modify{stdin, func(o *pushOptions) { o.stdinName = "../a.txt" }},
+			option.ErrParentPathValidation.Error() + ": ../a.txt"},
+		{"stdin with the name of a file", []modify{stdin, func(o *pushOptions) { o.FileRefs = []string{"-", "./stdin.txt"} }},
+			`stdin name "stdin.txt" duplicates the name of file "./stdin.txt"`},
+		{"stdin with the title of a file", []modify{stdin, func(o *pushOptions) {
+			o.FileRefs = []string{"-", "a.txt"}
+			o.Annotations = map[string]map[string]string{"a.txt": {ocispec.AnnotationTitle: "stdin.txt"}}
+		}}, `stdin name "stdin.txt" duplicates the name of file "a.txt"`},
+		{"stdin with invalid media type", []modify{stdin, func(o *pushOptions) { o.stdinMediaType = "invalid" }},
+			"invalid --stdin-media-type: "},
+
+		{"recursive", []modify{recursive, func(o *pushOptions) { o.hasMaxBlobsPerManifest = true }}, ""},
+		{"recursive with stdin", []modify{recursive, stdin}, `stdin ("-") cannot be used with --recursive`},
+		{"recursive with config", []modify{recursive, func(o *pushOptions) { o.manifestConfigRef = "config.json" }},
+			"--config cannot be used with --recursive"},
+		{"recursive with platform", []modify{recursive, func(o *pushOptions) { o.Platform.Platform = platform }},
+			"--artifact-platform cannot be used with --recursive"},
+		{"recursive with v1.0", []modify{recursive, func(o *pushOptions) { o.Flag = option.ImageSpecV1_0 }},
+			"--image-spec v1.0 cannot be used with --recursive: hierarchical manifests require OCI image-spec v1.1"},
+		{"recursive with invalid artifact type", []modify{recursive, func(o *pushOptions) { o.artifactType = "invalid" }},
+			"invalid artifact type: "},
+		{"recursive with two arguments", []modify{recursive, func(o *pushOptions) { o.FileRefs = []string{dir, dir} }},
+			"--recursive requires exactly one directory argument"},
+		{"recursive with a file", []modify{recursive, func(o *pushOptions) { o.FileRefs = []string{file} }},
+			fmt.Sprintf("%q is not a directory; --recursive requires a directory", file)},
+		{"recursive with a missing directory", []modify{recursive, func(o *pushOptions) { o.FileRefs = []string{file + "x"} }},
+			fmt.Sprintf("cannot access %q: ", file+"x")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &pushOptions{}
+			opts.PackVersion = oras.PackManifestVersion1_1
+			opts.MaxBlobsPerManifest = 1000
+			opts.FileRefs = []string{"a.txt"}
+			for _, modify := range tt.modify {
+				modify(opts)
+			}
+			err := opts.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+				t.Fatalf("Validate() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func Test_pushOptions_completeStdinName(t *testing.T) {
+	annotations := map[string]map[string]string{"-": {ocispec.AnnotationTitle: "./title.txt"}}
+	tests := []struct {
+		name        string
+		stdinName   string
+		annotations map[string]map[string]string
+		want        string
+	}{
+		{"flag", "./dir/../a.txt", nil, "a.txt"},
+		{"annotation", "", annotations, "title.txt"},
+		{"flag wins", "a.txt", annotations, "a.txt"},
+		{"none", "", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := &pushOptions{stdinName: tt.stdinName}
+			opts.Annotations = tt.annotations
+			opts.completeStdinName()
+			if opts.stdinName != tt.want {
+				t.Errorf("stdinName = %q, want %q", opts.stdinName, tt.want)
+			}
+		})
+	}
+}
+
 func Test_pushCmd_PreRunE_recursiveValidation(t *testing.T) {
 	tests := []struct {
 		name    string
