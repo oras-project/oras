@@ -227,7 +227,7 @@ func renderRepoListGolden(t *testing.T) string {
 func renderRepoTagsGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewRepoTagsHandler(&buf)
+	handler := NewRepoTagsHandler(&buf, "localhost:5000", "team/app")
 	for _, tag := range []string{"v1.0.0", "latest"} {
 		if err := handler.OnTagListed(tag); err != nil {
 			t.Fatalf("OnTagListed(%q) error = %v", tag, err)
