@@ -66,7 +66,7 @@ func TestJSONHandlers_Golden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("os.ReadFile() error = %v; run with -update to create it", err)
 			}
-			if got != string(want) {
+			if got != strings.ReplaceAll(string(want), "\r\n", "\n") {
 				t.Errorf("JSON output differs from %s:\ngot:\n%s\nwant:\n%s\nRun with -update to regenerate it.", goldenPath, got, want)
 			}
 		})
@@ -83,6 +83,7 @@ func goldenManifestDesc() ocispec.Descriptor {
 }
 
 func renderAttachGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewAttachHandler(&buf)
 	subject := ocispec.Descriptor{
@@ -98,6 +99,7 @@ func renderAttachGolden(t *testing.T) string {
 }
 
 func renderManifestFetchGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewManifestFetchHandler(&buf, logrus.New())
 	if err := handler.OnFetched(
@@ -111,6 +113,7 @@ func renderManifestFetchGolden(t *testing.T) string {
 }
 
 func renderPullGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewPullHandler(&buf, "localhost:5000/test")
 	outputDir := t.TempDir()
@@ -141,6 +144,7 @@ func renderPullGolden(t *testing.T) string {
 }
 
 func renderPushGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewPushHandler(&buf)
 	opts := &option.Target{
@@ -158,6 +162,7 @@ func renderPushGolden(t *testing.T) string {
 }
 
 func renderCheckGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewCheckHandler(&buf)
 	result := &model.Check{OK: true, Complete: true, Artifacts: []model.CheckedArtifact{{
@@ -176,6 +181,7 @@ func renderCheckGolden(t *testing.T) string {
 }
 
 func renderDiscoverGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	subject := goldenManifestDesc()
 	signature := ocispec.Descriptor{
@@ -204,6 +210,7 @@ func renderDiscoverGolden(t *testing.T) string {
 }
 
 func renderRepoListGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewRepoListHandler(&buf, "localhost:5000")
 	for _, repo := range []string{"team/app", "team/app/sub"} {
@@ -218,6 +225,7 @@ func renderRepoListGolden(t *testing.T) string {
 }
 
 func renderRepoTagsGolden(t *testing.T) string {
+	t.Helper()
 	var buf bytes.Buffer
 	handler := NewRepoTagsHandler(&buf)
 	for _, tag := range []string{"v1.0.0", "latest"} {

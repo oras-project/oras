@@ -17,6 +17,7 @@ package model
 
 import ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+// Fetched contains metadata formatted by oras manifest fetch.
 type Fetched struct {
 	Descriptor
 	Content any `json:"content"`

@@ -17,7 +17,7 @@ package model
 
 import ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
-// attach contains metadata formatted by oras attach.
+// Attach contains metadata formatted by oras attach.
 type Attach struct {
 	Descriptor
 }

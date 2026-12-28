@@ -54,6 +54,7 @@ func newFile(name string, outputDir string, desc ocispec.Descriptor, descPath st
 	}, nil
 }
 
+// Pull contains metadata formatted by oras pull.
 type Pull struct {
 	DigestReference
 	Files []File `json:"files"`

@@ -19,7 +19,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
-// push contains metadata formatted by oras push.
+// Push contains metadata formatted by oras push.
 type Push struct {
 	Descriptor
 	ReferenceAsTags []string `json:"referenceAsTags"`
