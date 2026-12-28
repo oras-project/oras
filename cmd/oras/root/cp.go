@@ -17,7 +17,6 @@ package root
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -42,11 +41,11 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/copyutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 	"oras.land/oras/internal/listener"
-	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/registryutil"
 )
 
@@ -309,73 +308,46 @@ func copyMultiplePlatforms(ctx context.Context, logger logrus.FieldLogger, statu
 		return err
 	}
 
-	// If filtering retained every index entry, preserve the original root so
-	// that its digest, referrers, and all entries are kept.
-	if len(kept) == len(index.Manifests) {
+	selection := copyutil.PlatformSelection{Content: indexContent, Index: index, Kept: kept}
+	switch mode, platform := selection.Mode(); mode {
+	case copyutil.CopyRoot:
+		// Preserve the original root so that its digest, referrers, and all
+		// entries are kept.
 		return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
-	}
-
-	// Equivalent platform selectors can resolve to a single manifest. Keep the
-	// established single-platform result instead of wrapping it in a one-entry
-	// index merely because the request used more than one spelling.
-	if len(kept) == 1 && index.Manifests[kept[0]].Platform != nil {
+	case copyutil.CopySinglePlatform:
 		singleOpts := *opts
-		singleOpts.Platforms.Platforms = []*ocispec.Platform{index.Manifests[kept[0]].Platform}
+		singleOpts.Platforms.Platforms = []*ocispec.Platform{platform}
 		return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, &singleOpts, true)
+	default:
+		// Perform multiple copies
+		return doMultipleCopy(ctx, logger, statusHandler, metadataHandler, src, dst, opts, root, indexContent, kept)
 	}
-
-	// Perform multiple copies
-	return doMultipleCopy(ctx, logger, statusHandler, metadataHandler, src, dst, opts, root, indexContent, kept)
 }
 
 // filterManifestByPlatform returns the raw index bytes, the parsed index, and
-// the positions of the entries that survive filtering. Positions rather than
-// descriptors, because an index may list the same manifest under more than one
-// platform and descriptors carry no way to tell those entries apart.
+// the positions of the entries that survive filtering.
 func filterManifestByPlatform(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, opts *copyOptions) ([]byte, ocispec.Index, []int, error) {
-	// For indexes/lists, fetch the index content
-	indexContent, err := content.FetchAll(ctx, src, root)
-	if err != nil {
-		return nil, ocispec.Index{}, nil, &oras.CopyError{
-			Origin: oras.CopyErrorOriginSource,
-			Err:    fmt.Errorf("failed to fetch index: %w", err),
-		}
-	}
-
-	var index ocispec.Index
-	if err = json.Unmarshal(indexContent, &index); err != nil {
-		return nil, ocispec.Index{}, nil, &oras.CopyError{
-			Origin: oras.CopyErrorOriginSource,
-			Err:    fmt.Errorf("failed to parse index: %w", err),
-		}
-	}
-
-	kept, unmatched := manifestutil.FilterIndex(index, opts.Platforms.Platforms)
-	if len(unmatched) > 0 {
+	selection, err := copyutil.SelectPlatforms(ctx, src, root, opts.Platforms.Platforms)
+	var unmatched *copyutil.UnmatchedPlatformsError
+	if errors.As(err, &unmatched) {
 		return nil, ocispec.Index{}, nil, &oerrors.Error{
-			Err:            fmt.Errorf("unmatched platforms: [%s]", strings.Join(unmatched, ", ")),
-			Recommendation: fmt.Sprintf("available platforms in index: [%s]", strings.Join(manifestutil.AvailablePlatforms(index), ", ")),
+			Err:            unmatched,
+			Recommendation: fmt.Sprintf("available platforms in index: [%s]", strings.Join(unmatched.Available, ", ")),
 		}
 	}
-	return indexContent, index, kept, nil
+	if err != nil {
+		return nil, ocispec.Index{}, nil, err
+	}
+	return selection.Content, selection.Index, selection.Kept, nil
 }
 
 func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, root ocispec.Descriptor, originalIndexContent []byte, kept []int) error {
-	indexContent, err := manifestutil.FilterIndexContent(originalIndexContent, kept)
+	// The user-facing source reference is unchanged: only the reference used to
+	// copy the subset index differs when the source was named by digest.
+	filteredSource, reference, err := copyutil.SubsetSource(src, root, originalIndexContent, kept, opts.From.Reference)
 	if err != nil {
-		return fmt.Errorf("failed to filter index: %w", err)
+		return err
 	}
-
-	filteredSource := manifestutil.NewFilteredIndexSource(src)
-	filteredDesc := content.NewDescriptorFromBytes(root.MediaType, indexContent)
-	// oras-go rejects a digest reference that resolves to a different digest.
-	// A subset index has a new digest, so copy it by that digest. A tag still
-	// names the filtered index, and the user-facing source reference is unchanged.
-	reference := opts.From.Reference
-	if _, err := digest.Parse(reference); err == nil {
-		reference = filteredDesc.Digest.String()
-	}
-	filteredSource.Add(reference, filteredDesc, indexContent)
 	if reference != opts.From.Reference {
 		copied := *opts
 		copied.From.Reference = reference
@@ -387,7 +359,7 @@ func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandle
 			logger.Warn("referrers of the source index are not copied because selecting a subset of platforms produces a new index digest")
 		}
 	}
-	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource.Target(), dst, opts, false)
+	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource, dst, opts, false)
 }
 
 func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
