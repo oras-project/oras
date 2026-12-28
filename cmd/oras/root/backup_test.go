@@ -47,6 +47,7 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
+	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/manifestutil"
@@ -1678,14 +1679,12 @@ type mockBackupHandler struct {
 	tagsFoundResult    error
 }
 
-func (m *mockBackupHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	m.calls = append(m.calls, "StartTracking")
-	return gt, nil
-}
-
-func (m *mockBackupHandler) StopTracking() error {
-	m.calls = append(m.calls, "StopTracking")
-	return nil
+func (m *mockBackupHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	m.calls = append(m.calls, "TrackTarget")
+	return gt, func() error {
+		m.calls = append(m.calls, "StopTrackTarget")
+		return nil
+	}, nil
 }
 
 func (m *mockBackupHandler) OnCopySkipped(context.Context, ocispec.Descriptor) error {
@@ -2109,7 +2108,7 @@ func Test_doBackup_dryRun(t *testing.T) {
 		if want := imageSize + signature.Size; handler.size != want {
 			t.Errorf("estimated size = %d, want %d", handler.size, want)
 		}
-		if slices.Contains(calls, "StartTracking") || slices.Contains(calls, "OnTarExporting") {
+		if slices.Contains(calls, "TrackTarget") || slices.Contains(calls, "OnTarExporting") {
 			t.Errorf("handler calls = %v, want nothing copied", calls)
 		}
 		if got, want := calls[len(calls)-2:], []string{"OnBackupSizeEstimated", "OnBackupCompleted"}; !reflect.DeepEqual(got, want) {

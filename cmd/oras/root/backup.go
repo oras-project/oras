@@ -281,7 +281,7 @@ func doBackup(
 	dstOCI oras.GraphTarget,
 	dstRoot string,
 	startTime time.Time,
-	statusHandler status.BackupHandler,
+	statusHandler status.GraphCopyHandler,
 	metadataHandler metadata.BackupHandler,
 ) error {
 	// Resolve every repository before copying so a missing tag fails before
@@ -437,7 +437,7 @@ func backupOneTag(
 	ctx context.Context,
 	opts *backupOptions,
 	logger logrus.FieldLogger,
-	statusHandler status.BackupHandler,
+	statusHandler status.GraphCopyHandler,
 	dstOCI oras.GraphTarget,
 	dstRoot string,
 	set backupSet,
@@ -456,12 +456,12 @@ func backupOneTag(
 	var referrerCount int
 	var seen *referrerSeen
 	if err := func() (retErr error) {
-		trackedDst, err := statusHandler.StartTracking(newBackupTarget(dstOCI, set.src))
+		trackedDst, stopTrack, err := statusHandler.TrackTarget(newBackupTarget(dstOCI, set.src))
 		if err != nil {
 			return err
 		}
 		defer func() {
-			stopErr := statusHandler.StopTracking()
+			stopErr := stopTrack()
 			if retErr == nil {
 				retErr = stopErr
 			}

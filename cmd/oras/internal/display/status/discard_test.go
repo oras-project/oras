@@ -128,10 +128,7 @@ func TestDiscardHandler_AllMethods(t *testing.T) {
 	if err := testDiscard.OnBlobUploaded(); err != nil {
 		t.Errorf("OnBlobUploaded() error = %v, wantErr nil", err)
 	}
-	if got, err := testDiscard.StartTracking(nil); err != nil || got != nil {
-		t.Errorf("StartTracking() = (%v, %v), want (nil, nil)", got, err)
-	}
-	if err := testDiscard.StopTracking(); err != nil {
-		t.Errorf("StopTracking() error = %v, wantErr nil", err)
+	if got, stop, err := testDiscard.TrackTarget(nil); err != nil || got != nil || stop() != nil {
+		t.Errorf("TrackTarget() = (%v, %v), want (nil, nil)", got, err)
 	}
 }

@@ -30,11 +30,19 @@ type StopTrackTargetFunc func() error
 // StopTrackSourceFunc is the function type to stop tracking a source.
 type StopTrackSourceFunc func() error
 
+// Tracker tracks the progress of copying content to a target.
+type Tracker interface {
+	// TrackTarget returns a tracked target and a function to stop tracking
+	// it, which must be called once the copy ends.
+	// If no TTY is available, it may return the original target.
+	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
+}
+
 // PushHandler handles status output for push command.
 type PushHandler interface {
+	Tracker
 	OnFileLoading(name string) error
 	OnEmptyArtifact() error
-	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
 	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
 	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
 	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
@@ -45,9 +53,7 @@ type AttachHandler PushHandler
 
 // PullHandler handles status output for pull command.
 type PullHandler interface {
-	// TrackTarget returns a tracked target.
-	// If no TTY is available, it returns the original target.
-	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
+	Tracker
 	// OnNodeProcessing is called when processing a manifest.
 	OnNodeProcessing(desc ocispec.Descriptor) error
 	// OnNodeDownloading is called before downloading a node.
@@ -60,32 +66,19 @@ type PullHandler interface {
 	OnNodeSkipped(desc ocispec.Descriptor) error
 }
 
+// GraphCopyHandler handles status output for copying a graph to a tracked
+// target, as backup and restore commands do.
+type GraphCopyHandler interface {
+	Tracker
+	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
+	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
+	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
+}
+
 // CopyHandler handles status output for cp command.
 type CopyHandler interface {
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
+	GraphCopyHandler
 	OnMounted(ctx context.Context, desc ocispec.Descriptor) error
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-}
-
-// BackupHandler handles status output for backup command.
-type BackupHandler interface {
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
-}
-
-// RestoreHandler handles status output for restore command.
-type RestoreHandler interface {
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
 }
 
 // ManifestPushHandler handles status output for manifest push command.
@@ -113,11 +106,10 @@ type ManifestIndexUpdateHandler interface {
 
 // BlobPushHandler handles status output for blob push command.
 type BlobPushHandler interface {
+	Tracker
 	OnBlobExists() error
 	OnBlobUploading() error
 	OnBlobUploaded() error
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
 }
 
 // CheckHandler handles status output for check command.

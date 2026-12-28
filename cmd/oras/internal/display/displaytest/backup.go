@@ -32,14 +32,12 @@ type RecordingBackupStatusHandler struct {
 	PreCopyErr error
 }
 
-func (h *RecordingBackupStatusHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	h.Recorder.Record("StartTracking")
-	return gt, nil
-}
-
-func (h *RecordingBackupStatusHandler) StopTracking() error {
-	h.Recorder.Record("StopTracking")
-	return nil
+func (h *RecordingBackupStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	h.Recorder.Record("TrackTarget")
+	return gt, func() error {
+		h.Recorder.Record("StopTrackTarget")
+		return nil
+	}, nil
 }
 
 func (h *RecordingBackupStatusHandler) OnCopySkipped(context.Context, ocispec.Descriptor) error {
@@ -121,5 +119,5 @@ func (h *RecordingBackupMetadataHandler) OnBackupCompleted(int, int64, string, t
 	return h.CompletedErr
 }
 
-var _ status.BackupHandler = (*RecordingBackupStatusHandler)(nil)
+var _ status.GraphCopyHandler = (*RecordingBackupStatusHandler)(nil)
 var _ metadata.BackupHandler = (*RecordingBackupMetadataHandler)(nil)

@@ -225,7 +225,7 @@ func doRestore(
 	logger logrus.FieldLogger,
 	newTarget func(repo string) (oras.GraphTarget, error),
 	startTime time.Time,
-	statusHandler status.RestoreHandler,
+	statusHandler status.GraphCopyHandler,
 	metadataHandler metadata.RestoreHandler,
 ) error {
 	// prepare the source OCI store
@@ -370,12 +370,12 @@ func doRestore(
 			continue
 		}
 		if err := func() (retErr error) {
-			trackedDst, err := statusHandler.StartTracking(dstRepo)
+			trackedDst, stopTrack, err := statusHandler.TrackTarget(dstRepo)
 			if err != nil {
 				return err
 			}
 			defer func() {
-				stopErr := statusHandler.StopTracking()
+				stopErr := stopTrack()
 				if retErr == nil {
 					retErr = stopErr
 				}
