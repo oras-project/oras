@@ -370,32 +370,12 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 
 	memoryStore := memory.New()
 	if opts.manifestConfigRef != "" {
-		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
+		desc, titled, err := loadConfig(ctx, store, opts.manifestConfigRef, packOpts.ConfigAnnotations)
 		if err != nil {
 			return err
 		}
-		if cfgMediaType == "" {
-			// "config.json:" names no media type: use the same default as
-			// "config.json", instead of the layer media type that the file
-			// store gives a file pushed without one.
-			cfgMediaType = oras.MediaTypeUnknownConfig
-		}
-		// Add the config under its title, if one is set, so that the file
-		// store can find it by the name in the config descriptor.
-		title := packOpts.ConfigAnnotations[ocispec.AnnotationTitle]
-		name := option.AnnotationConfig
-		if title != "" {
-			name = title
-		}
-		desc, err := addFile(ctx, store, name, cfgMediaType, path)
-		if err != nil {
-			return err
-		}
-		desc.Annotations = packOpts.ConfigAnnotations
 		packOpts.ConfigDescriptor = &desc
-		if title != "" {
-			opts.titledConfig = &titledConfig{title: title, path: path, desc: desc}
-		}
+		opts.titledConfig = titled
 	} else if opts.Platform.Platform != nil {
 		blob, err := json.Marshal(opts.Platform.Platform)
 		if err != nil {
@@ -627,7 +607,7 @@ func doPushCommand(
 	}
 
 	// Push
-	root, err := doPush(dst, stopTrack, pack, copyWithScopeHint)
+	root, err := doPush(stopTrack, pack, copyWithScopeHint)
 	if err != nil {
 		return err
 	}
@@ -656,24 +636,19 @@ func doPushCommand(
 	return opts.ExportManifest(ctx, memoryStore, root)
 }
 
-func doPush(dst oras.Target, stopTrack status.StopTrackTargetFunc, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
-	defer func() {
-		_ = stopTrack()
-	}()
-	// Push
-	return pushArtifact(dst, pack, copyFunc)
-}
-
 type packFunc func() (ocispec.Descriptor, error)
 type copyFunc func(desc ocispec.Descriptor) error
 
-func pushArtifact(_ oras.Target, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
+// doPush packs the manifest and copies it with its content to the destination.
+// It calls stopTrack before it returns.
+func doPush(stopTrack status.StopTrackTargetFunc, pack packFunc, copyFunc copyFunc) (ocispec.Descriptor, error) {
+	defer func() {
+		_ = stopTrack()
+	}()
 	root, err := pack()
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-
-	// push
 	if err = copyFunc(root); err != nil {
 		return ocispec.Descriptor{}, err
 	}

@@ -754,65 +754,55 @@ func Test_runPushRecursive_walkError(t *testing.T) {
 	}
 }
 
-func Test_pushArtifact_packError(t *testing.T) {
-	packErr := stderrors.New("pack error")
-	pack := func() (ocispec.Descriptor, error) {
-		return ocispec.Descriptor{}, packErr
-	}
-	copyFn := func(_ ocispec.Descriptor) error {
-		return nil
-	}
-
-	_, err := pushArtifact(nil, pack, copyFn)
-	if err == nil {
-		t.Fatal("expected error from pack")
-	}
-	if !stderrors.Is(err, packErr) {
-		t.Fatalf("got error %v, want %v", err, packErr)
-	}
-}
-
-func Test_pushArtifact_copyError(t *testing.T) {
-	copyErr := stderrors.New("copy error")
-	pack := func() (ocispec.Descriptor, error) {
-		return ocispec.Descriptor{
-			MediaType: "application/vnd.oci.image.manifest.v1+json",
-			Digest:    "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-			Size:      100,
-		}, nil
-	}
-	copyFn := func(_ ocispec.Descriptor) error {
-		return copyErr
-	}
-
-	_, err := pushArtifact(nil, pack, copyFn)
-	if err == nil {
-		t.Fatal("expected error from copy")
-	}
-	if !stderrors.Is(err, copyErr) {
-		t.Fatalf("got error %v, want %v", err, copyErr)
-	}
-}
-
-func Test_pushArtifact_success(t *testing.T) {
-	expectedDesc := ocispec.Descriptor{
+func Test_doPush(t *testing.T) {
+	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
 		Digest:    "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
 		Size:      100,
 	}
-	pack := func() (ocispec.Descriptor, error) {
-		return expectedDesc, nil
+	packErr := stderrors.New("pack error")
+	copyErr := stderrors.New("copy error")
+	tests := []struct {
+		name       string
+		packErr    error
+		copyErr    error
+		wantErr    error
+		wantEvents []string
+	}{
+		{name: "success", wantEvents: []string{"pack", "copy", "stop"}},
+		{name: "pack error", packErr: packErr, wantErr: packErr, wantEvents: []string{"pack", "stop"}},
+		{name: "copy error", copyErr: copyErr, wantErr: copyErr, wantEvents: []string{"pack", "copy", "stop"}},
 	}
-	copyFn := func(_ ocispec.Descriptor) error {
-		return nil
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var events []string
+			stopTrack := func() error {
+				events = append(events, "stop")
+				return nil
+			}
+			pack := func() (ocispec.Descriptor, error) {
+				events = append(events, "pack")
+				return desc, tt.packErr
+			}
+			copyFn := func(got ocispec.Descriptor) error {
+				events = append(events, "copy")
+				if !reflect.DeepEqual(got, desc) {
+					t.Errorf("copied %v, want %v", got, desc)
+				}
+				return tt.copyErr
+			}
 
-	desc, err := pushArtifact(nil, pack, copyFn)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if desc.Digest != expectedDesc.Digest {
-		t.Fatalf("got digest %v, want %v", desc.Digest, expectedDesc.Digest)
+			got, err := doPush(stopTrack, pack, copyFn)
+			if !stderrors.Is(err, tt.wantErr) {
+				t.Fatalf("doPush() error = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil && !reflect.DeepEqual(got, desc) {
+				t.Errorf("doPush() = %v, want %v", got, desc)
+			}
+			if !reflect.DeepEqual(events, tt.wantEvents) {
+				t.Errorf("events = %v, want %v", events, tt.wantEvents)
+			}
+		})
 	}
 }
 

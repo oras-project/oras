@@ -34,7 +34,6 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
-	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
@@ -217,33 +216,12 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 	var configDesc *ocispec.Descriptor
 	var config *titledConfig
 	if opts.manifestConfigRef != "" {
-		path, cfgMediaType, err := fileref.Parse(opts.manifestConfigRef, oras.MediaTypeUnknownConfig)
+		desc, titled, err := loadConfig(ctx, store, opts.manifestConfigRef, opts.Annotations[option.AnnotationConfig])
 		if err != nil {
 			return ocispec.Descriptor{}, err
 		}
-		if cfgMediaType == "" {
-			// "config.json:" names no media type: use the same default as
-			// "config.json", instead of the layer media type that the file
-			// store gives a file pushed without one.
-			cfgMediaType = oras.MediaTypeUnknownConfig
-		}
-		// Add the config under its title, if one is set, so that the file
-		// store can find it by the name in the config descriptor.
-		configAnnotations := opts.Annotations[option.AnnotationConfig]
-		title := configAnnotations[ocispec.AnnotationTitle]
-		name := option.AnnotationConfig
-		if title != "" {
-			name = title
-		}
-		desc, err := addFile(ctx, store, name, cfgMediaType, path)
-		if err != nil {
-			return ocispec.Descriptor{}, err
-		}
-		desc.Annotations = configAnnotations
 		configDesc = &desc
-		if title != "" {
-			config = &titledConfig{title: title, path: path, desc: desc}
-		}
+		config = titled
 	}
 
 	descs, err := loadFiles(ctx, store, opts.Annotations, opts.FileRefs, statusHandler, config)
@@ -303,7 +281,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 	}
 
 	// Attach
-	root, err := doPush(dst, stopTrack, pack, copyFunc)
+	root, err := doPush(stopTrack, pack, copyFunc)
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
