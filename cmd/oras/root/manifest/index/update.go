@@ -164,11 +164,12 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err != nil {
 		return err
 	}
-	manifests, err = addManifests(ctx, displayStatus, manifests, target, opts.addArguments)
+	sources := opts.SourceTagTarget(target)
+	manifests, err = addManifests(ctx, displayStatus, manifests, sources, opts.addArguments)
 	if err != nil {
 		return err
 	}
-	manifests, err = mergeIndexes(ctx, displayStatus, manifests, target, opts.mergeArguments)
+	manifests, err = mergeIndexes(ctx, displayStatus, manifests, sources, opts.mergeArguments)
 	if err != nil {
 		return err
 	}
