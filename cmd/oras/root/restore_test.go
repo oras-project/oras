@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -34,11 +35,11 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
-	"github.com/sirupsen/logrus"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/docker"
 	orasio "oras.land/oras/internal/io"
+	"oras.land/oras/internal/logutil"
 )
 
 func newRestoreTestTar(t *testing.T) string {
@@ -108,7 +109,7 @@ func Test_doRestore_handlerCalls(t *testing.T) {
 	metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 
 	newTarget, _ := newRestoreTestTargets()
-	if err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -131,7 +132,7 @@ func Test_doRestore_dryRun(t *testing.T) {
 	metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 
 	newTarget, _ := newRestoreTestTargets()
-	if err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,9 +154,7 @@ func Test_doRestore_dryRunWarnsWhenReplacingIndex(t *testing.T) {
 	}
 
 	var logs bytes.Buffer
-	logger := logrus.New()
-	logger.SetOutput(&logs)
-	logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+	logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelInfo))
 	opts := &restoreOptions{input: newRestoreTestTar(t), target: "localhost:5000/example", dryRun: true}
 	newTarget := func(string) (oras.GraphTarget, error) { return store, nil }
 	recorder := &displaytest.CallRecorder{}
@@ -165,7 +164,7 @@ func Test_doRestore_dryRunWarnsWhenReplacingIndex(t *testing.T) {
 	if err := doRestore(ctx, opts, logger, newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
-	if got := logs.String(); !strings.Contains(got, "level=warning") || !strings.Contains(got, `tag \"v1\" currently points to multi-platform index`) {
+	if got := logs.String(); !strings.Contains(got, "[WARNING]: ") || !strings.Contains(got, `tag "v1" currently points to multi-platform index`) {
 		t.Fatalf("logs = %q, want index replacement warning", got)
 	}
 	got, err := store.Resolve(ctx, "v1")
@@ -210,12 +209,10 @@ func Test_warnIfReplacingIndex(t *testing.T) {
 			}
 
 			var logs bytes.Buffer
-			logger := logrus.New()
-			logger.SetOutput(&logs)
-			logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+			logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelInfo))
 			warnIfReplacingIndex(ctx, target, "v1", root, "restoring", logger)
 
-			gotWarning := strings.Contains(logs.String(), "level=warning")
+			gotWarning := strings.Contains(logs.String(), "[WARNING]: ")
 			if gotWarning != tt.wantWarning {
 				t.Errorf("logs = %q, wantWarning %v", logs.String(), tt.wantWarning)
 			}
@@ -252,10 +249,7 @@ func Test_doRestore_continuesWhenReplacementCheckFails(t *testing.T) {
 	store := &resolveOnceFailingTarget{Store: memory.New(), err: wantErr}
 	newTarget := func(string) (oras.GraphTarget, error) { return store, nil }
 	var logs bytes.Buffer
-	logger := logrus.New()
-	logger.SetLevel(logrus.DebugLevel)
-	logger.SetOutput(&logs)
-	logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+	logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelDebug))
 	opts := &restoreOptions{input: newRestoreTestTar(t), target: "localhost:5000/example"}
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
@@ -267,7 +261,7 @@ func Test_doRestore_continuesWhenReplacementCheckFails(t *testing.T) {
 	if _, err := store.Store.Resolve(ctx, "v1"); err != nil {
 		t.Fatalf("tag v1 was not restored: %v", err)
 	}
-	if got := logs.String(); !strings.Contains(got, "level=debug") || !strings.Contains(got, wantErr.Error()) {
+	if got := logs.String(); !strings.Contains(got, "[DEBUG]: ") || !strings.Contains(got, wantErr.Error()) {
 		t.Errorf("logs = %q, want debug message for resolve failure", got)
 	}
 }
@@ -280,7 +274,7 @@ func Test_doRestore_artifactPushedError(t *testing.T) {
 	metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder, ArtifactPushedErr: wantErr}
 
 	newTarget, _ := newRestoreTestTargets()
-	err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+	err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("doRestore() error = %v, want %v", err, wantErr)
 	}
@@ -337,7 +331,7 @@ func Test_doRestore_fullReferenceBackup(t *testing.T) {
 			metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 			newTarget, stores := newRestoreTestTargets()
 
-			if err := doRestore(ctx, opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+			if err := doRestore(ctx, opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
 				t.Fatal(err)
 			}
 
@@ -376,7 +370,7 @@ func Test_doRestore_layoutDirectory(t *testing.T) {
 	metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 	newTarget, stores := newRestoreTestTargets()
 
-	if err := doRestore(ctx, opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doRestore(ctx, opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 	store, ok := stores["localhost:5000/example"]
@@ -400,7 +394,7 @@ func Test_doRestore_nonLayoutDirectory(t *testing.T) {
 		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 		newTarget, stores := newRestoreTestTargets()
 
-		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler)
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("dryRun=%v: doRestore() error = %v, want error wrapping fs.ErrNotExist", dryRun, err)
 		}
@@ -428,7 +422,7 @@ func Test_doRestore_emptyLayoutDirectory(t *testing.T) {
 		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 		newTarget, stores := newRestoreTestTargets()
 
-		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler)
 		var oerr *oerrors.Error
 		if !errors.As(err, &oerr) || !strings.Contains(oerr.Error(), "no tags found") {
 			t.Fatalf("dryRun=%v: doRestore() error = %v, want a no tags found error", dryRun, err)
@@ -456,7 +450,7 @@ func Test_doRestore_collision(t *testing.T) {
 		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 		newTarget, stores := newRestoreTestTargets()
 
-		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler)
 		var oerr *oerrors.Error
 		if !errors.As(err, &oerr) || !errors.Is(err, errRepositoryCollision) {
 			t.Fatalf("dryRun=%v: doRestore() error = %v, want a collision", dryRun, err)
@@ -1010,7 +1004,7 @@ func Test_doRestore_include(t *testing.T) {
 		statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
 		metadataHandler := &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}
 		newTarget, stores := newRestoreTestTargets()
-		err = doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), statusHandler, metadataHandler)
+		err = doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), statusHandler, metadataHandler)
 		return stores, recorder.Snapshot(), err
 	}
 
@@ -1059,7 +1053,7 @@ func Test_doRestore_include(t *testing.T) {
 		} {
 			opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), target: "registry.example.com", includePatterns: includePatterns}
 			newTarget, stores := newRestoreTestTargets()
-			err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
+			err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
 			if !errors.Is(err, wantErr) {
 				t.Errorf("doRestore() error = %v, want %v", err, wantErr)
 			}
@@ -1115,9 +1109,7 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			logger := logrus.New()
-			logger.SetOutput(&logs)
-			logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+			logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelInfo))
 			opts := &restoreOptions{input: tarPath, target: "registry.example.com", dryRun: tc.dryRun}
 			recorder := &displaytest.CallRecorder{}
 			statusHandler := &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}
@@ -1127,7 +1119,7 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 			if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), statusHandler, metadataHandler); err != nil {
 				t.Fatalf("doRestore() error = %v, want nil", err)
 			}
-			if got := logs.String(); !strings.Contains(got, "level=warning") || !strings.Contains(got, `skipping tag-only entry \"v1\"`) {
+			if got := logs.String(); !strings.Contains(got, "[WARNING]: ") || !strings.Contains(got, `skipping tag-only entry "v1"`) {
 				t.Errorf("logs = %q, want warning skipping tag-only entry v1", got)
 			}
 			if !tc.dryRun {
@@ -1150,9 +1142,7 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 
 	t.Run("repository target restores tag-only entry alongside full refs", func(t *testing.T) {
 		var logs bytes.Buffer
-		logger := logrus.New()
-		logger.SetOutput(&logs)
-		logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+		logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelInfo))
 		opts := &restoreOptions{input: tarPath, target: "registry.example.com/ns"}
 		recorder := &displaytest.CallRecorder{}
 		newTarget, stores := newRestoreTestTargets()
@@ -1184,7 +1174,7 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 		opts := &restoreOptions{input: newRestoreTestTar(t), target: "registry.example.com"}
 		recorder := &displaytest.CallRecorder{}
 		newTarget, stores := newRestoreTestTargets()
-		err := doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(),
+		err := doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(),
 			&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
 			&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
 		if err == nil || !strings.Contains(err.Error(), `tag "v1" in the backup has no repository`) {

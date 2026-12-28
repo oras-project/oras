@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,7 +41,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -249,7 +249,7 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 		}
 		defer func() {
 			if err := os.RemoveAll(tempDir); err != nil {
-				logger.Debugf("failed to remove temporary directory %s: %v", tempDir, err)
+				logger.Debug(fmt.Sprintf("failed to remove temporary directory %s: %v", tempDir, err))
 			}
 		}()
 		dstRoot = tempDir
@@ -278,7 +278,7 @@ type backupSet struct {
 func doBackup(
 	ctx context.Context,
 	opts *backupOptions,
-	logger logrus.FieldLogger,
+	logger *slog.Logger,
 	newSource func(repo string) (oras.ReadOnlyGraphTarget, error),
 	dstOCI oras.GraphTarget,
 	dstRoot string,
@@ -436,7 +436,7 @@ func doBackup(
 func backupOneTag(
 	ctx context.Context,
 	opts *backupOptions,
-	logger logrus.FieldLogger,
+	logger *slog.Logger,
 	statusHandler status.CopyStatusHandler,
 	dstOCI oras.GraphTarget,
 	dstRoot string,
@@ -573,7 +573,7 @@ func recordedReferrerDescriptors(ctx context.Context, fetcher content.Fetcher, r
 func reportPartialBackup(
 	dstRoot string,
 	opts *backupOptions,
-	logger logrus.FieldLogger,
+	logger *slog.Logger,
 	metadataHandler metadata.BackupHandler,
 	results []metadata.BackupRepositoryResult,
 	failedRepo string,
@@ -590,7 +590,7 @@ func reportPartialBackup(
 		if opts.outputFormat == outputFormatTar && opts.outputExisted {
 			// Keep the previous archive. The partial layout lives in a temporary
 			// directory that is removed when the command returns.
-			logger.Debugf("keeping the existing tar archive %s after a partial backup", opts.output)
+			logger.Debug(fmt.Sprintf("keeping the existing tar archive %s after a partial backup", opts.output))
 		} else {
 			printErr, finalizeErr := finalizeBackupOutput(dstRoot, opts, logger, metadataHandler)
 			if finalizeErr != nil {
@@ -598,14 +598,14 @@ func reportPartialBackup(
 			}
 			if printErr != nil {
 				// the archive is written, so err remains what to report
-				logger.Debugf("failed to report the tar export: %v", printErr)
+				logger.Debug(fmt.Sprintf("failed to report the tar export: %v", printErr))
 			}
 			written = true
 		}
 	}
 	if !opts.dryRun && len(results) > 1 {
 		if reportErr := metadataHandler.OnBackupPartial(results, written); reportErr != nil {
-			logger.Debugf("failed to report the partial backup: %v", reportErr)
+			logger.Debug(fmt.Sprintf("failed to report the partial backup: %v", reportErr))
 		}
 	}
 	if rec := backupFailureRecommendation(failedRepo, opts.Configs, err); rec != "" {
@@ -893,7 +893,7 @@ func errTarOutputIsDirectory(output string) error {
 }
 
 // resolveBackupSet resolves the tags to back up from the repository of source.
-func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.FieldLogger, newSource func(repo string) (oras.ReadOnlyGraphTarget, error), source backupSource) (backupSet, error) {
+func resolveBackupSet(ctx context.Context, opts *backupOptions, logger *slog.Logger, newSource func(repo string) (oras.ReadOnlyGraphTarget, error), source backupSource) (backupSet, error) {
 	srcRepo, err := newSource(source.repository)
 	if err != nil {
 		return backupSet{}, fmt.Errorf("failed to prepare repository %s for backup: %w", source.repository, err)
@@ -1019,7 +1019,7 @@ func (t *backupTarget) Exists(ctx context.Context, target ocispec.Descriptor) (b
 // single-source backup into a layout with no entries from other repositories.
 // Backups created by earlier versions store only the tag, so backing up into
 // such an output would otherwise leave two entries that restore to the same tag.
-func untagLegacyRef(ctx context.Context, logger logrus.FieldLogger, dst oras.GraphTarget, repository, tag string, root ocispec.Descriptor, multiple bool) error {
+func untagLegacyRef(ctx context.Context, logger *slog.Logger, dst oras.GraphTarget, repository, tag string, root ocispec.Descriptor, multiple bool) error {
 	untagger, ok := dst.(interface {
 		Untag(ctx context.Context, reference string) error
 	})
@@ -1044,7 +1044,7 @@ func untagLegacyRef(ctx context.Context, logger logrus.FieldLogger, dst oras.Gra
 		}
 		if keep {
 			if logger != nil {
-				logger.Warnf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository)
+				logger.Warn(fmt.Sprintf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository))
 			}
 			return nil
 		}
@@ -1093,11 +1093,11 @@ func backupTag(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Graph
 // finalizeBackupOutput finalizes the backup output by removing temporary directories and exporting to a tar archive if needed.
 // A failed print does not affect the output, so it is returned as printErr,
 // separately from the error of writing the output.
-func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.FieldLogger, metadataHandler metadata.BackupHandler) (printErr, returnErr error) {
+func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger *slog.Logger, metadataHandler metadata.BackupHandler) (printErr, returnErr error) {
 	// Remove ingest dir for a cleaner output
 	ingestDir := filepath.Join(dstRoot, "ingest")
 	if err := os.RemoveAll(ingestDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		logger.Debugf("failed to remove ingest directory: %v", err)
+		logger.Debug(fmt.Sprintf("failed to remove ingest directory: %v", err))
 	}
 	if opts.outputFormat != outputFormatTar {
 		// If output format is not a tar, we are done
@@ -1125,13 +1125,13 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 }
 
 // removeEmptyFile removes the file at path if it exists and is empty.
-func removeEmptyFile(path string, logger logrus.FieldLogger) {
+func removeEmptyFile(path string, logger *slog.Logger) {
 	fi, err := os.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
 		return
 	}
 	if err := os.Remove(path); err != nil {
-		logger.Debugf("failed to remove empty output file %s: %v", path, err)
+		logger.Debug(fmt.Sprintf("failed to remove empty output file %s: %v", path, err))
 	}
 }
 
@@ -1141,13 +1141,13 @@ var errPlatformMismatch = fmt.Errorf("%w: no manifest for the requested platform
 // selectPlatformRoots replaces each root with its manifest for platform. A listed tag
 // that is built only for other platforms is skipped with a warning; a named one fails.
 // replaced maps each tag whose index was replaced by a manifest to that index.
-func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags []string, roots []ocispec.Descriptor, platform *ocispec.Platform, named bool, logger logrus.FieldLogger) (keptTags []string, keptRoots []ocispec.Descriptor, replaced map[string]ocispec.Descriptor, skipped int, err error) {
+func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags []string, roots []ocispec.Descriptor, platform *ocispec.Platform, named bool, logger *slog.Logger) (keptTags []string, keptRoots []ocispec.Descriptor, replaced map[string]ocispec.Descriptor, skipped int, err error) {
 	replaced = make(map[string]ocispec.Descriptor)
 	for i, tag := range tags {
 		root, err := selectPlatform(ctx, src, roots[i], platform)
 		if err != nil {
 			if errors.Is(err, errPlatformMismatch) && !named {
-				logger.Warnf("skipping tag %q: %v", tag, err)
+				logger.Warn(fmt.Sprintf("skipping tag %q: %v", tag, err))
 				skipped++
 				continue
 			}
@@ -1164,24 +1164,24 @@ func selectPlatformRoots(ctx context.Context, src content.ReadOnlyStorage, tags 
 
 // selectPlatformsRoots is selectPlatformRoots for more than one platform. A tag that
 // matches only some of them is backed up with a warning if named, else a debug message.
-func selectPlatformsRoots(ctx context.Context, src *manifestutil.FilteredIndexSource, tags []string, roots []ocispec.Descriptor, platforms []*ocispec.Platform, named bool, logger logrus.FieldLogger) (keptTags []string, keptRoots []ocispec.Descriptor, replaced map[string]ocispec.Descriptor, skipped int, err error) {
+func selectPlatformsRoots(ctx context.Context, src *manifestutil.FilteredIndexSource, tags []string, roots []ocispec.Descriptor, platforms []*ocispec.Platform, named bool, logger *slog.Logger) (keptTags []string, keptRoots []ocispec.Descriptor, replaced map[string]ocispec.Descriptor, skipped int, err error) {
 	replaced = make(map[string]ocispec.Descriptor)
 	for i, tag := range tags {
 		root, unmatched, err := selectPlatforms(ctx, src, roots[i], platforms)
 		if err != nil {
 			if errors.Is(err, errPlatformMismatch) && !named {
-				logger.Warnf("skipping tag %q: %v", tag, err)
+				logger.Warn(fmt.Sprintf("skipping tag %q: %v", tag, err))
 				skipped++
 				continue
 			}
 			return nil, nil, nil, 0, fmt.Errorf("failed to select the platforms for tag %q: %w", tag, err)
 		}
 		if len(unmatched) > 0 {
-			logf := logger.Debugf
+			level := slog.LevelDebug
 			if named {
-				logf = logger.Warnf
+				level = slog.LevelWarn
 			}
-			logf("tag %q has no manifest for platform(s) [%s]; backing up the matching ones", tag, strings.Join(unmatched, ", "))
+			logger.Log(ctx, level, fmt.Sprintf("tag %q has no manifest for platform(s) [%s]; backing up the matching ones", tag, strings.Join(unmatched, ", ")))
 		}
 		if root.Digest != roots[i].Digest {
 			replaced[tag] = roots[i]
@@ -1246,11 +1246,11 @@ const attestationManifestType = "attestation-manifest"
 // warnDroppedIndexReferrers warns that the referrers of index and the attestation manifests
 // inside it are not backed up, as the backup tags selected in place of index. A failed
 // lookup is logged at debug level, because a warning must never fail a backup.
-func warnDroppedIndexReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, logger logrus.FieldLogger, tag string, index, selected ocispec.Descriptor) {
+func warnDroppedIndexReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, logger *slog.Logger, tag string, index, selected ocispec.Descriptor) {
 	var dropped []string
 	referrers, err := registry.Referrers(ctx, src, index, "")
 	if err != nil {
-		logger.Debugf("failed to list the referrers of the multi-platform index for tag %q: %v", tag, err)
+		logger.Debug(fmt.Sprintf("failed to list the referrers of the multi-platform index for tag %q: %v", tag, err))
 	} else if len(referrers) > 0 {
 		dropped = append(dropped, fmt.Sprintf("%d referrer(s)", len(referrers)))
 	}
@@ -1258,7 +1258,7 @@ func warnDroppedIndexReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget
 	if !descriptor.IsIndex(selected) {
 		var manifests ocispec.Index
 		if err := fetchJSON(ctx, src, index, &manifests); err != nil {
-			logger.Debugf("failed to read the multi-platform index for tag %q: %v", tag, err)
+			logger.Debug(fmt.Sprintf("failed to read the multi-platform index for tag %q: %v", tag, err))
 		} else if n := countAttestationManifests(manifests); n > 0 {
 			dropped = append(dropped, fmt.Sprintf("%d attestation manifest(s)", n))
 		}
@@ -1266,7 +1266,7 @@ func warnDroppedIndexReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget
 	if len(dropped) == 0 {
 		return
 	}
-	logger.Warnf("tag %q: %s of the multi-platform index are not backed up with --platform; the backup tags %s", tag, strings.Join(dropped, " and "), selected.Digest)
+	logger.Warn(fmt.Sprintf("tag %q: %s of the multi-platform index are not backed up with --platform; the backup tags %s", tag, strings.Join(dropped, " and "), selected.Digest))
 }
 
 // countAttestationManifests counts the attestation manifests listed in index.

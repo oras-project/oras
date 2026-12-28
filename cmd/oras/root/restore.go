@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"slices"
@@ -30,7 +31,6 @@ import (
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -223,7 +223,7 @@ func runRestore(cmd *cobra.Command, opts *restoreOptions) error {
 func doRestore(
 	ctx context.Context,
 	opts *restoreOptions,
-	logger logrus.FieldLogger,
+	logger *slog.Logger,
 	newTarget func(repo string) (oras.GraphTarget, error),
 	startTime time.Time,
 	statusHandler status.CopyStatusHandler,
@@ -438,17 +438,17 @@ func restoreStopped(metadataHandler metadata.RestoreHandler, dstRepos []string, 
 // warnIfReplacingIndex warns when pushing a single manifest would narrow an
 // existing multi-platform tag. action names the command's operation in the
 // warning, such as "restoring". Resolving the destination is advisory only.
-func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag string, root ocispec.Descriptor, action string, logger logrus.FieldLogger) {
+func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag string, root ocispec.Descriptor, action string, logger *slog.Logger) {
 	existing, err := dst.Resolve(ctx, tag)
 	if errors.Is(err, errdef.ErrNotFound) {
 		return
 	}
 	if err != nil {
-		logger.Debugf("failed to resolve destination tag %q: %v", tag, err)
+		logger.Debug(fmt.Sprintf("failed to resolve destination tag %q: %v", tag, err))
 		return
 	}
 	if existing.Digest != root.Digest && descriptor.IsIndex(existing) && !descriptor.IsIndex(root) {
-		logger.Warnf("tag %q currently points to multi-platform index %s; %s replaces it with a single-platform manifest", tag, existing.Digest, action)
+		logger.Warn(fmt.Sprintf("tag %q currently points to multi-platform index %s; %s replaces it with a single-platform manifest", tag, existing.Digest, action))
 	}
 }
 
@@ -457,7 +457,7 @@ func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag stri
 // excludeReferrers is set. When the layout holds referrers of root that no
 // list names, those referrers are skipped and a warning recommends creating
 // the backup again.
-func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, excludeReferrers bool, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
+func restoreReferrerPlan(ctx context.Context, logger *slog.Logger, excludeReferrers bool, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
 	if excludeReferrers {
 		return 0, false, nil
 	}
@@ -472,11 +472,11 @@ func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, exclude
 	if _, hasList := lists.direct(repository, root.Digest); unnamed && hasList {
 		// This repository has a list, so the unnamed referrers were added after
 		// the backup rather than missing from an old one.
-		logger.Warnf("skipping referrers of %s: %s", srcRef, unnamedReferrersWarning)
+		logger.Warn(fmt.Sprintf("skipping referrers of %s: %s", srcRef, unnamedReferrersWarning))
 		unnamed = false
 	}
 	if unnamed {
-		logger.Warnf("skipping referrers of %s: %s", srcRef, skippedReferrersWarning)
+		logger.Warn(fmt.Sprintf("skipping referrers of %s: %s", srcRef, skippedReferrersWarning))
 	}
 	if count > 0 {
 		return count, true, nil
@@ -787,14 +787,14 @@ func hasFullRestoreRef(srcRefs []string) bool {
 // contains full repository references, logging a warning for each skipped tag.
 // Earlier versions wrote tag-only entries without a source repository, so when
 // a layout also holds full references they cannot be mapped to a repository.
-func skipTagOnlyRestoreRefs(logger logrus.FieldLogger, srcRefs, tags []string, roots []ocispec.Descriptor) ([]string, []string, []ocispec.Descriptor) {
+func skipTagOnlyRestoreRefs(logger *slog.Logger, srcRefs, tags []string, roots []ocispec.Descriptor) ([]string, []string, []ocispec.Descriptor) {
 	keptRefs := make([]string, 0, len(srcRefs))
 	keptTags := make([]string, 0, len(tags))
 	keptRoots := make([]ocispec.Descriptor, 0, len(roots))
 	for i, srcRef := range srcRefs {
 		if isTagOnlyRefName(srcRef) {
 			if logger != nil {
-				logger.Warnf("skipping tag-only entry %q: cannot determine target repository when the backup also contains repository references", srcRef)
+				logger.Warn(fmt.Sprintf("skipping tag-only entry %q: cannot determine target repository when the backup also contains repository references", srcRef))
 			}
 			continue
 		}

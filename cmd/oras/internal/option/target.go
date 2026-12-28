@@ -21,12 +21,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -237,7 +237,7 @@ func (target *Target) newExistingOCIStore() (*oci.Store, error) {
 	return oci.New(target.Path)
 }
 
-func (target *Target) newRepository(common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
+func (target *Target) newRepository(common Common, logger *slog.Logger) (*remote.Repository, error) {
 	// Path holds the reference with any tag or digest stripped, which is what
 	// remote.NewRepository requires.
 	return target.NewRepository(target.Path, common, logger)
@@ -256,7 +256,7 @@ func resolveByTargetType[T any](target *Target, ociFn func() (T, error), remoteF
 }
 
 // NewTarget generates a new target based on target.
-func (target *Target) NewTarget(common Common, logger logrus.FieldLogger) (oras.GraphTarget, error) {
+func (target *Target) NewTarget(common Common, logger *slog.Logger) (oras.GraphTarget, error) {
 	return resolveByTargetType(
 		target,
 		func() (oras.GraphTarget, error) { return target.newOCIStore() },
@@ -266,7 +266,7 @@ func (target *Target) NewTarget(common Common, logger logrus.FieldLogger) (oras.
 
 // NewExistingTarget generates a new target based on target, like NewTarget, but
 // fails instead of creating an OCI image layout that does not exist yet.
-func (target *Target) NewExistingTarget(common Common, logger logrus.FieldLogger) (oras.GraphTarget, error) {
+func (target *Target) NewExistingTarget(common Common, logger *slog.Logger) (oras.GraphTarget, error) {
 	return resolveByTargetType(
 		target,
 		func() (oras.GraphTarget, error) { return target.newExistingOCIStore() },
@@ -285,7 +285,7 @@ func (d scopedDeleter) Reference() properties.Reference {
 	return d.repo.Reference()
 }
 
-func (target *Target) newDeleter(common Common, logger logrus.FieldLogger, selectDeleter func(*remote.Repository) ResolvableDeleter) (ResolvableDeleter, error) {
+func (target *Target) newDeleter(common Common, logger *slog.Logger, selectDeleter func(*remote.Repository) ResolvableDeleter) (ResolvableDeleter, error) {
 	return resolveByTargetType(
 		target,
 		func() (ResolvableDeleter, error) { return target.newExistingOCIStore() },
@@ -303,21 +303,21 @@ func (target *Target) newDeleter(common Common, logger logrus.FieldLogger, selec
 }
 
 // NewBlobDeleter generates a new blob deleter based on target.
-func (target *Target) NewBlobDeleter(common Common, logger logrus.FieldLogger) (ResolvableDeleter, error) {
+func (target *Target) NewBlobDeleter(common Common, logger *slog.Logger) (ResolvableDeleter, error) {
 	return target.newDeleter(common, logger, func(repo *remote.Repository) ResolvableDeleter {
 		return repo.Blobs()
 	})
 }
 
 // NewManifestDeleter generates a new manifest deleter based on target.
-func (target *Target) NewManifestDeleter(common Common, logger logrus.FieldLogger) (ResolvableDeleter, error) {
+func (target *Target) NewManifestDeleter(common Common, logger *slog.Logger) (ResolvableDeleter, error) {
 	return target.newDeleter(common, logger, func(repo *remote.Repository) ResolvableDeleter {
 		return repo.Manifests()
 	})
 }
 
 // NewReadonlyTarget generates a new read only target based on target.
-func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logger logrus.FieldLogger) (ReadOnlyGraphTagFinderTarget, error) {
+func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logger *slog.Logger) (ReadOnlyGraphTagFinderTarget, error) {
 	return resolveByTargetType(
 		target,
 		func() (ReadOnlyGraphTagFinderTarget, error) {

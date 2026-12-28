@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,7 +28,6 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
@@ -51,7 +51,7 @@ func negotiate(t *testing.T, remo *Remote, serverCurves []tls.CurveID) (tls.Curv
 	}
 	remo.Insecure = true // test server certificate
 	remo.plainHTTP = plainHTTPNotSpecified
-	reg, err := remo.NewRegistry(serverHost(t, ts), Common{}, logrus.New())
+	reg, err := remo.NewRegistry(serverHost(t, ts), Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -135,7 +135,7 @@ func newKeyExchangeServer(t *testing.T, curves []tls.CurveID) *httptest.Server {
 }
 
 func fetchBlobError(opts *Remote, reference string) error {
-	repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+	repo, err := opts.NewRepository(reference, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return err
 	}

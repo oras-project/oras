@@ -17,15 +17,15 @@ package command
 
 import (
 	"context"
+	"log/slog"
 
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/logutil"
 )
 
 // GetLogger returns a new FieldLogger and an associated Context derived from command context.
-func GetLogger(cmd *cobra.Command, opts *option.Common) (context.Context, logrus.FieldLogger) {
+func GetLogger(cmd *cobra.Command, opts *option.Common) (context.Context, *slog.Logger) {
 	ctx, logger := logutil.NewLogger(cmd.Context(), opts.Debug, cmd.ErrOrStderr())
 	cmd.SetContext(ctx)
 	return ctx, logger

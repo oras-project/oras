@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,12 +32,11 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/memory"
-	"github.com/sirupsen/logrus"
-	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/internal/logutil/logtest"
 )
 
 // writeRulesFile writes content to a rules file and returns its path.
@@ -367,7 +367,7 @@ func Test_doRestore_rules(t *testing.T) {
 		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), rules: rules, dryRun: dryRun}
 		recorder := &displaytest.CallRecorder{}
 		newTarget, stores := newRestoreTestTargets()
-		err = doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+		err = doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
 		return stores, recorder.Snapshot(), err
 	}
 
@@ -441,7 +441,7 @@ func Test_doRestore_rulesFailureNamesRenamedTag(t *testing.T) {
 		return pushFailTarget{memory.New()}, nil
 	}
 	recorder := &displaytest.CallRecorder{}
-	err = doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+	err = doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
 	if err == nil || !strings.Contains(err.Error(), `to "registry.example.com/web/nginx:stable"`) {
 		t.Fatalf("doRestore() error = %v, want the renamed target reference", err)
 	}
@@ -489,7 +489,7 @@ func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := &restoreOptions{input: layout, rules: rules, excludeReferrers: tt.flag}
-			logger, _ := logrustest.NewNullLogger()
+			logger, _ := logtest.NewLogger(slog.LevelInfo)
 			recorder := &displaytest.CallRecorder{}
 			newTarget, stores := newRestoreTestTargets()
 			if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
@@ -535,7 +535,7 @@ func Test_doRestore_rulesTagMappingsKeepReferrerLists(t *testing.T) {
 			t.Fatal(err)
 		}
 		opts := &restoreOptions{input: layout, rules: rules}
-		logger, _ := logrustest.NewNullLogger()
+		logger, _ := logtest.NewLogger(slog.LevelInfo)
 		recorder := &displaytest.CallRecorder{}
 		newTarget, stores := newRestoreTestTargets()
 		err = doRestore(ctx, opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
@@ -683,7 +683,7 @@ func Test_doRestore_rulesSeveralRegistries(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := &restoreOptions{input: layout, rules: rules}
-	logger, _ := logrustest.NewNullLogger()
+	logger, _ := logtest.NewLogger(slog.LevelInfo)
 	recorder := &displaytest.CallRecorder{}
 	metadataHandler := &completedRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}}
 	newTarget, stores := newRestoreTestTargets()
@@ -733,7 +733,7 @@ func Test_doRestore_rulesStoppedSummary(t *testing.T) {
 			t.Fatal(err)
 		}
 		opts := &restoreOptions{input: newRestoreTestTarWithRefs(t, refs...), rules: rules}
-		return doRestore(context.Background(), opts, logrus.New(), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: &displaytest.CallRecorder{}}, metadataHandler)
+		return doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: &displaytest.CallRecorder{}}, metadataHandler)
 	}
 	newHandler := func() *stoppedRestoreHandler {
 		return &stoppedRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}}}

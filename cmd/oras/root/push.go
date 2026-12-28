@@ -687,7 +687,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		FollowSymlinks: opts.FollowSymlinks,
 		IncludeEmpty:   opts.PreserveEmptyDirs,
 		OnSkip: func(path string) {
-			logger.Warnf("skipped symbolic link %q; use --follow-symlinks to follow symbolic links", path)
+			logger.Warn(fmt.Sprintf("skipped symbolic link %q; use --follow-symlinks to follow symbolic links", path))
 		},
 	}
 	rootNode, err := dir.Walk(dirPath, walkOpts)

@@ -12,14 +12,13 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-
+// Package logutil provides the logger of the CLI.
 package logutil
 
 import (
 	"context"
 	"io"
-
-	"github.com/sirupsen/logrus"
+	"log/slog"
 )
 
 type contextKey int
@@ -28,27 +27,20 @@ type contextKey int
 const loggerKey contextKey = iota
 
 // NewLogger returns a logger.
-func NewLogger(ctx context.Context, debug bool, output io.Writer) (context.Context, logrus.FieldLogger) {
-	var logLevel logrus.Level
+func NewLogger(ctx context.Context, debug bool, output io.Writer) (context.Context, *slog.Logger) {
+	level := slog.LevelWarn
 	if debug {
-		logLevel = logrus.DebugLevel
-	} else {
-		logLevel = logrus.WarnLevel
+		level = slog.LevelDebug
 	}
-
-	logger := logrus.New()
-	logger.SetFormatter(&TextFormatter{})
-	logger.SetLevel(logLevel)
-	logger.SetOutput(output)
-	entry := logger.WithContext(ctx)
-	return context.WithValue(ctx, loggerKey, entry), entry
+	logger := slog.New(NewTextHandler(output, level))
+	return context.WithValue(ctx, loggerKey, logger), logger
 }
 
-// Logger return the logger attached to context or the standard one.
-func Logger(ctx context.Context) logrus.FieldLogger {
-	logger, ok := ctx.Value(loggerKey).(logrus.FieldLogger)
+// Logger return the logger attached to context or the default one.
+func Logger(ctx context.Context) *slog.Logger {
+	logger, ok := ctx.Value(loggerKey).(*slog.Logger)
 	if !ok {
-		return logrus.StandardLogger()
+		return slog.Default()
 	}
 	return logger
 }

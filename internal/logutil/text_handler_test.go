@@ -25,8 +25,6 @@ import (
 	"testing"
 	"testing/slogtest"
 	"time"
-
-	"github.com/sirupsen/logrus"
 )
 
 func TestTextHandler_format(t *testing.T) {
@@ -152,33 +150,6 @@ func parseEntry(t *testing.T, entry string) map[string]any {
 		group[names[len(names)-1]] = value
 	}
 	return result
-}
-
-// TestTextHandler_matchesLogrus checks that moving a log from logrus to the
-// handler does not change the output.
-func TestTextHandler_matchesLogrus(t *testing.T) {
-	var fromLogrus, fromHandler bytes.Buffer
-	logger := logrus.New()
-	logger.SetFormatter(&TextFormatter{})
-	logger.SetLevel(logrus.DebugLevel)
-	logger.SetOutput(&fromLogrus)
-
-	for _, l := range []*slog.Logger{NewSlogLogger(logger), slog.New(NewTextHandler(&fromHandler, slog.LevelDebug))} {
-		l.Debug("Response", "id", uint64(1), "status", "200 OK", "header", "   \"A\": \"b\"\n   \"C\": \"d\"", "body", `{"key":"value"}`)
-		l.Info("no fields")
-		l.Error("failed", "error", errors.New("connection reset"), "nil", nil)
-		l = l.With("with", 1).WithGroup("group").With("inner", true)
-		l.Warn("line one\nline two", "registry", "localhost:5000", slog.Group("sub", "key", time.Second))
-	}
-
-	timestamps := regexp.MustCompile(`(?m)^\[\d{4}-[^]]+\]`)
-	want := timestamps.ReplaceAllString(fromLogrus.String(), "[time]")
-	if got := timestamps.ReplaceAllString(fromHandler.String(), "[time]"); got != want {
-		t.Errorf("output = %s\nwant %s", got, want)
-	}
-	if n := strings.Count(want, "[time]"); n != 4 {
-		t.Errorf("got %d entries, want 4", n)
-	}
 }
 
 func TestTextHandler_derivedHandlersAreIndependent(t *testing.T) {

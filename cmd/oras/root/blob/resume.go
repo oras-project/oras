@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -30,7 +31,6 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
-	"github.com/sirupsen/logrus"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/output"
 )
@@ -42,7 +42,7 @@ const fsGroupHint = "On a Kubernetes volume with `fsGroup`, Kubernetes makes the
 // doResumableFetch fetches a blob to the output path, continuing from the
 // partial file left by an interrupted run if there is one. src may be cached,
 // while origin is the target behind the cache.
-func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin oras.ReadOnlyTarget, logger logrus.FieldLogger) (ocispec.Descriptor, error) {
+func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin oras.ReadOnlyTarget, logger *slog.Logger) (ocispec.Descriptor, error) {
 	desc, err := oras.Resolve(ctx, src, opts.Reference, oras.DefaultResolveOptions)
 	if err != nil {
 		return ocispec.Descriptor{}, err
@@ -82,7 +82,7 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 	}
 
 	warn := func(err error) {
-		logger.Warnf("cannot resume from byte %d, downloading the whole blob again: %v", offset, err)
+		logger.Warn(fmt.Sprintf("cannot resume from byte %d, downloading the whole blob again: %v", offset, err))
 	}
 	var rangeErr error
 	onFallback := warn

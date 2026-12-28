@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,14 +45,14 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
-	"github.com/sirupsen/logrus"
-	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/logutil"
+	"oras.land/oras/internal/logutil/logtest"
 	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/testutils"
 )
@@ -147,7 +148,7 @@ func Test_doCopy(t *testing.T) {
 	recorder := &displaytest.CallRecorder{}
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	// test
-	_, _, err := doCopy(context.Background(), logrus.New(), handler, memStore, dst, &opts)
+	_, _, err := doCopy(context.Background(), slog.New(slog.DiscardHandler), handler, memStore, dst, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func Test_stopTrackingError(t *testing.T) {
 		"cp": func(_ *testing.T, handler *failingStatusHandler) error {
 			var opts copyOptions
 			opts.From.Reference = memDesc.Digest.String()
-			_, _, err := doCopy(ctx, logrus.New(), handler, memStore, memory.New(), &opts)
+			_, _, err := doCopy(ctx, slog.New(slog.DiscardHandler), handler, memStore, memory.New(), &opts)
 			return err
 		},
 		"backup": func(t *testing.T, handler *failingStatusHandler) error {
@@ -190,13 +191,13 @@ func Test_stopTrackingError(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "example", tags: []string{"v1"}}}}
-			return doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), handler, &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+			return doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), handler, &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}})
 		},
 		"restore": func(t *testing.T, handler *failingStatusHandler) error {
 			t.Helper()
 			opts := &restoreOptions{input: newRestoreTestTar(t), target: "localhost:5000/example"}
 			newTarget, _ := newRestoreTestTargets()
-			return doRestore(ctx, opts, logrus.New(), newTarget, time.Now(), handler, &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+			return doRestore(ctx, opts, slog.New(slog.DiscardHandler), newTarget, time.Now(), handler, &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}})
 		},
 	}
 	copyErr, stopErr := errors.New("copy failed"), errors.New("stop failed")
@@ -220,7 +221,7 @@ func Test_doCopy_skipped(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, _, err := doCopy(context.Background(), logrus.New(), handler, memStore, memStore, &opts)
+	_, _, err := doCopy(context.Background(), slog.New(slog.DiscardHandler), handler, memStore, memStore, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +238,7 @@ func Test_copyAndFinalize_handlerCalls(t *testing.T) {
 	statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
 
-	if err := copyAndFinalize(context.Background(), logrus.New(), statusHandler, metadataHandler, memStore, memory.New(), &opts, true); err != nil {
+	if err := copyAndFinalize(context.Background(), slog.New(slog.DiscardHandler), statusHandler, metadataHandler, memStore, memory.New(), &opts, true); err != nil {
 		t.Fatalf("copyAndFinalize() error = %v", err)
 	}
 	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy", "OnCopySummarized", "OnCopied", "Render"}; !slices.Equal(got, want) {
@@ -266,14 +267,14 @@ func Test_copyAndFinalize_referrersOnlyWarnsIgnoredTags(t *testing.T) {
 			recorder := &displaytest.CallRecorder{}
 			statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 			metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
-			logger, hook := logrustest.NewNullLogger()
+			logger, hook := logtest.NewLogger(slog.LevelInfo)
 
 			if err := copyAndFinalize(context.Background(), logger, statusHandler, metadataHandler, src, memory.New(), &opts, true); err != nil {
 				t.Fatalf("copyAndFinalize() error = %v", err)
 			}
 			var warned bool
 			for _, entry := range hook.AllEntries() {
-				if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, "the tags in the destination reference are ignored") {
+				if entry.Level == slog.LevelWarn && strings.Contains(entry.Message, "the tags in the destination reference are ignored") {
 					warned = true
 				}
 			}
@@ -341,7 +342,7 @@ func Test_copyAndFinalize_extraTags(t *testing.T) {
 				target = tagFailTarget{dst}
 			}
 
-			err = copyAndFinalize(context.Background(), logrus.New(), statusHandler, metadataHandler, memStore, target, &opts, true)
+			err = copyAndFinalize(context.Background(), slog.New(slog.DiscardHandler), statusHandler, metadataHandler, memStore, target, &opts, true)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("copyAndFinalize() error = %v, wantErr %t", err, tt.wantErr)
 			}
@@ -366,7 +367,7 @@ func Test_copyAndFinalize_onCopiedError(t *testing.T) {
 	statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder, CopiedErr: wantedErr}
 
-	err := copyAndFinalize(context.Background(), logrus.New(), statusHandler, metadataHandler, memStore, memory.New(), &opts, true)
+	err := copyAndFinalize(context.Background(), slog.New(slog.DiscardHandler), statusHandler, metadataHandler, memStore, memory.New(), &opts, true)
 	if !errors.Is(err, wantedErr) {
 		t.Fatalf("copyAndFinalize() error = %v, want %v", err, wantedErr)
 	}
@@ -399,7 +400,7 @@ func Test_doCopy_mounted(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, summary, err := doCopy(context.Background(), logrus.New(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), slog.New(slog.DiscardHandler), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +516,7 @@ func Test_doCopy_mountFallback(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, summary, err := doCopy(context.Background(), logrus.New(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), slog.New(slog.DiscardHandler), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1556,7 +1557,7 @@ func Test_doMultipleCopy_copiesFilteredIndex(t *testing.T) {
 	}
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
-	if err := doMultipleCopy(ctx, logrus.New(), statusHandler, metadataHandler, src, dst, opts, root, indexContent, selected); err != nil {
+	if err := doMultipleCopy(ctx, slog.New(slog.DiscardHandler), statusHandler, metadataHandler, src, dst, opts, root, indexContent, selected); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1602,7 +1603,7 @@ func Test_copyMultiplePlatforms_allSelectionPreservesRoot(t *testing.T) {
 	opts.To.Reference = "destination"
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
-	if err := copyMultiplePlatforms(ctx, logrus.New(), statusHandler, metadataHandler, src, dst, opts); err != nil {
+	if err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), statusHandler, metadataHandler, src, dst, opts); err != nil {
 		t.Fatal(err)
 	}
 	got, err := dst.Resolve(ctx, "destination")
@@ -1638,7 +1639,7 @@ func Test_copyMultiplePlatforms_equivalentSelectorsCopyManifest(t *testing.T) {
 	opts.To.Reference = "destination"
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
-	if err := copyMultiplePlatforms(ctx, logrus.New(), statusHandler, metadataHandler, src, dst, opts); err != nil {
+	if err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), statusHandler, metadataHandler, src, dst, opts); err != nil {
 		t.Fatal(err)
 	}
 	got, err := dst.Resolve(ctx, "destination")
@@ -1670,7 +1671,7 @@ func Test_copyMultiplePlatforms_buildxAttestationsPreserveRootAndSourceReference
 	opts.To.Reference = "destination"
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
-	if err := copyMultiplePlatforms(ctx, logrus.New(), statusHandler, metadataHandler, src, dst, opts); err != nil {
+	if err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), statusHandler, metadataHandler, src, dst, opts); err != nil {
 		t.Fatal(err)
 	}
 	got, err := dst.Resolve(ctx, "destination")
@@ -1705,7 +1706,7 @@ func Test_copyMultiplePlatforms_buildxSubsetKeepsOnlySelectedAttestations(t *tes
 	opts.To.Reference = "destination"
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
-	if err := copyMultiplePlatforms(ctx, logrus.New(), statusHandler, metadataHandler, countingSrc, dst, opts); err != nil {
+	if err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), statusHandler, metadataHandler, countingSrc, dst, opts); err != nil {
 		t.Fatal(err)
 	}
 	if opts.From.RawReference != "registry.example/image@"+root.Digest.String() {
@@ -1761,9 +1762,7 @@ func Test_doMultipleCopy_recursiveCopiesSelectedReferrer(t *testing.T) {
 	opts.From.Reference = "source"
 	opts.To.Reference = "destination"
 	var warning bytes.Buffer
-	logger := logrus.New()
-	logger.SetOutput(&warning)
-	logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+	logger := slog.New(logutil.NewTextHandler(&warning, slog.LevelInfo))
 	indexContent, _, selected, err := filterManifestByPlatform(ctx, src, root, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -1788,7 +1787,7 @@ func Test_doMultipleCopy_recursiveCopiesSelectedReferrer(t *testing.T) {
 	} else if exists {
 		t.Fatal("recursive filtered copy included an unselected manifest")
 	}
-	if got := warning.String(); !strings.Contains(got, "level=warning") || !strings.Contains(got, "referrers of the source index are not copied") {
+	if got := warning.String(); !strings.Contains(got, "[WARNING]: ") || !strings.Contains(got, "referrers of the source index are not copied") {
 		t.Fatalf("warning = %q, want source-index referrer warning", got)
 	}
 }
@@ -1804,8 +1803,7 @@ func Test_doMultipleCopy_recursiveDoesNotWarnWithoutRootReferrers(t *testing.T) 
 	opts.From.Reference = "source"
 	opts.To.Reference = "destination"
 	var warning bytes.Buffer
-	logger := logrus.New()
-	logger.SetOutput(&warning)
+	logger := slog.New(logutil.NewTextHandler(&warning, slog.LevelInfo))
 	indexContent, _, selected, err := filterManifestByPlatform(ctx, src, root, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -1851,15 +1849,13 @@ func Test_doMultipleCopy_recursiveContinuesWhenRootReferrerProbeFails(t *testing
 	root.Annotations = map[string]string{"stale": "annotation"}
 	root.Data = []byte("stale descriptor data")
 	var warning bytes.Buffer
-	logger := logrus.New()
-	logger.SetOutput(&warning)
-	logger.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
+	logger := slog.New(logutil.NewTextHandler(&warning, slog.LevelInfo))
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
 	if err := doMultipleCopy(ctx, logger, statusHandler, metadataHandler, src, dst, opts, root, indexContent, selected); err != nil {
 		t.Fatalf("doMultipleCopy() error = %v, want copy to continue after warning probe failure", err)
 	}
-	if got := warning.String(); !strings.Contains(got, "level=warning") || !strings.Contains(got, "referrers of the source index are not copied") {
+	if got := warning.String(); !strings.Contains(got, "[WARNING]: ") || !strings.Contains(got, "referrers of the source index are not copied") {
 		t.Fatalf("warning = %q, want source-index referrer warning after probe failure", got)
 	}
 	gotRoot, err := dst.Resolve(ctx, "destination")
@@ -1921,7 +1917,7 @@ func Test_doMultipleCopy_usesReferrerListerWrapper(t *testing.T) {
 	opts.To.Reference = "destination"
 	statusHandler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
 	metadataHandler := discardMetadataHandler{Discard: metadata.NewDiscardHandler()}
-	if err := doMultipleCopy(ctx, logrus.New(), statusHandler, metadataHandler, src, dst, opts, root, indexContent, []int{0}); err != nil {
+	if err := doMultipleCopy(ctx, slog.New(slog.DiscardHandler), statusHandler, metadataHandler, src, dst, opts, root, indexContent, []int{0}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := dst.Resolve(ctx, "destination"); err != nil {
@@ -1993,7 +1989,7 @@ func Test_copyMultiplePlatforms_plainManifestError(t *testing.T) {
 			opts := &copyOptions{}
 			opts.From.RawReference = tt.rawReference
 			opts.From.Reference = "plain"
-			err := copyMultiplePlatforms(ctx, logrus.New(), nil, nil, src, memory.New(), opts)
+			err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), nil, nil, src, memory.New(), opts)
 			if err == nil || !strings.Contains(err.Error(), tt.wantReference+" is not an image index or a manifest list") {
 				t.Fatalf("copyMultiplePlatforms() error = %v, want source reference %s", err, tt.wantReference)
 			}
@@ -2009,7 +2005,7 @@ func Test_copyMultiplePlatforms_reportsIndexErrors(t *testing.T) {
 	t.Run("resolve failure", func(t *testing.T) {
 		opts := &copyOptions{}
 		opts.From.Reference = "missing"
-		err := copyMultiplePlatforms(ctx, logrus.New(), nil, nil, memory.New(), memory.New(), opts)
+		err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), nil, nil, memory.New(), memory.New(), opts)
 		var copyErr *oras.CopyError
 		if !errors.As(err, &copyErr) || copyErr.Origin != oras.CopyErrorOriginSource || !strings.Contains(err.Error(), "not found") {
 			t.Fatalf("copyMultiplePlatforms() error = %v, want source resolve error", err)
@@ -2021,7 +2017,7 @@ func Test_copyMultiplePlatforms_reportsIndexErrors(t *testing.T) {
 		src := &fetchOverrideTarget{ReadOnlyGraphTarget: memory.New(), root: root, data: indexContent}
 		opts := &copyOptions{}
 		opts.From.Reference = "source"
-		if err := copyMultiplePlatforms(ctx, logrus.New(), nil, nil, src, memory.New(), opts); err == nil || !strings.Contains(err.Error(), "failed to parse index") {
+		if err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), nil, nil, src, memory.New(), opts); err == nil || !strings.Contains(err.Error(), "failed to parse index") {
 			t.Fatalf("copyMultiplePlatforms() error = %v, want index parse error", err)
 		}
 	})
@@ -2031,7 +2027,7 @@ func Test_copyMultiplePlatforms_reportsIndexErrors(t *testing.T) {
 		src := &fetchOverrideTarget{ReadOnlyGraphTarget: memory.New(), root: root, err: errors.New("fetch failed")}
 		opts := &copyOptions{}
 		opts.From.Reference = "source"
-		if err := copyMultiplePlatforms(ctx, logrus.New(), nil, nil, src, memory.New(), opts); err == nil || !strings.Contains(err.Error(), "failed to fetch index") {
+		if err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), nil, nil, src, memory.New(), opts); err == nil || !strings.Contains(err.Error(), "failed to fetch index") {
 			t.Fatalf("copyMultiplePlatforms() error = %v, want fetch error", err)
 		}
 	})
@@ -2039,7 +2035,7 @@ func Test_copyMultiplePlatforms_reportsIndexErrors(t *testing.T) {
 		src, _, _ := newMultiPlatformSource(t)
 		opts := &copyOptions{Platforms: option.Platforms{Platforms: []*ocispec.Platform{{OS: "windows", Architecture: "amd64"}}}}
 		opts.From.Reference = "source"
-		err := copyMultiplePlatforms(ctx, logrus.New(), nil, nil, src, memory.New(), opts)
+		err := copyMultiplePlatforms(ctx, slog.New(slog.DiscardHandler), nil, nil, src, memory.New(), opts)
 		var platformError *oerrors.Error
 		if !errors.As(err, &platformError) || !strings.Contains(err.Error(), "unmatched platforms") {
 			t.Fatalf("copyMultiplePlatforms() error = %v, want unmatched platform error", err)
@@ -2049,7 +2045,7 @@ func Test_copyMultiplePlatforms_reportsIndexErrors(t *testing.T) {
 
 func Test_doMultipleCopy_rejectsInvalidFilteredIndex(t *testing.T) {
 	opts := &copyOptions{}
-	err := doMultipleCopy(context.Background(), logrus.New(), nil, nil, memory.New(), memory.New(), opts,
+	err := doMultipleCopy(context.Background(), slog.New(slog.DiscardHandler), nil, nil, memory.New(), memory.New(), opts,
 		ocispec.Descriptor{MediaType: ocispec.MediaTypeImageIndex}, []byte(`[]`), nil)
 	if err == nil || !strings.Contains(err.Error(), "failed to filter index") {
 		t.Fatalf("doMultipleCopy() error = %v, want filtered-index error", err)
@@ -2344,7 +2340,7 @@ func Test_copyAndFinalize_warnsWhenReplacingIndex(t *testing.T) {
 			},
 			platform:   amd64,
 			extraRefs:  []string{"v2"},
-			wantWarned: []string{`tag \"v1\"`, `tag \"v2\"`},
+			wantWarned: []string{`tag "v1"`, `tag "v2"`},
 		},
 		{
 			name:     "missing destination tag",
@@ -2399,8 +2395,7 @@ func Test_copyAndFinalize_warnsWhenReplacingIndex(t *testing.T) {
 				opts.Platforms.Platforms = []*ocispec.Platform{tt.platform}
 			}
 			var logs bytes.Buffer
-			logger := logrus.New()
-			logger.SetOutput(&logs)
+			logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelInfo))
 			recorder := &displaytest.CallRecorder{}
 			statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 			metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
@@ -2448,9 +2443,7 @@ func Test_copyAndFinalize_copiesWhenReplacementCheckFails(t *testing.T) {
 	opts.To.Reference = "v1"
 	opts.Platforms.Platforms = []*ocispec.Platform{{OS: "linux", Architecture: "amd64"}}
 	var logs bytes.Buffer
-	logger := logrus.New()
-	logger.SetOutput(&logs)
-	logger.SetLevel(logrus.DebugLevel)
+	logger := slog.New(logutil.NewTextHandler(&logs, slog.LevelDebug))
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
@@ -2459,7 +2452,7 @@ func Test_copyAndFinalize_copiesWhenReplacementCheckFails(t *testing.T) {
 	if err := copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, &opts, true); err != nil {
 		t.Fatalf("copyAndFinalize() error = %v", err)
 	}
-	if got := logs.String(); !strings.Contains(got, "level=debug") || !strings.Contains(got, `failed to resolve destination tag \"v1\"`) {
+	if got := logs.String(); !strings.Contains(got, "[DEBUG]: ") || !strings.Contains(got, `failed to resolve destination tag "v1"`) {
 		t.Errorf("logs = %q, want the failed lookup at debug level", got)
 	}
 	if _, err := dst.Store.Resolve(ctx, "v1"); err != nil {

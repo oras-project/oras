@@ -22,18 +22,15 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-
-	"github.com/sirupsen/logrus"
-	"oras.land/oras/internal/logutil"
 )
 
-// debugSlogLogger forwards debug records to the CLI logrus logger.
+// debugSlogLogger forwards debug records to the CLI logger.
 // Response bodies are checked again for credential fields, including JSON
 // unicode escapes, so a truncated body cannot print a secret that oras-go's
 // containsCredentialFields missed.
 // Tracking issue: https://github.com/oras-project/oras-go/issues/1846
-func debugSlogLogger(logger logrus.FieldLogger) *slog.Logger {
-	return slog.New(&credentialBodyHandler{next: logutil.NewSlogLogger(logger).Handler()})
+func debugSlogLogger(logger *slog.Logger) *slog.Logger {
+	return slog.New(&credentialBodyHandler{next: logger.Handler()})
 }
 
 const redactedResponseBody = "   Response body redacted (potential credentials)"

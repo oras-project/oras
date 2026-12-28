@@ -32,6 +32,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -47,9 +48,8 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
-	"github.com/sirupsen/logrus"
-	"github.com/sirupsen/logrus/hooks/test"
 
+	"oras.land/oras/internal/logutil/logtest"
 	"oras.land/oras/internal/version"
 )
 
@@ -148,7 +148,7 @@ func newBlobServer(t *testing.T, useTLS bool, redirect string, log *requestLog) 
 
 func fetchCharacterizationBlob(t *testing.T, opts *Remote, reference string) {
 	t.Helper()
-	repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+	repo, err := opts.NewRepository(reference, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -368,7 +368,7 @@ func newBasicAuthServer(t *testing.T) (*httptest.Server, func() int) {
 
 func listTags(t *testing.T, opts *Remote, common Common, reference string) {
 	t.Helper()
-	repo, err := opts.NewRepository(reference, common, logrus.New())
+	repo, err := opts.NewRepository(reference, common, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -457,7 +457,7 @@ func TestCharacterization_registryWarningLoggedOncePerRegistry(t *testing.T) {
 			}
 			first, second := newWarningServer(), newWarningServer()
 
-			logger, hook := test.NewNullLogger()
+			logger, hook := logtest.NewLogger(slog.LevelInfo)
 			opts := Remote{plainHTTP: plainHTTPNotSpecified}
 			for _, reference := range []string{first + "/a", first + "/b", second + "/a"} {
 				repo, err := opts.NewRepository(reference, Common{}, logger)
@@ -672,7 +672,7 @@ insecure = true
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := opts.NewRepository(primaryHost+"/repo", Common{}, logrus.New())
+	repo, err := opts.NewRepository(primaryHost+"/repo", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -749,7 +749,7 @@ insecure = true
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := opts.NewRepository(primaryHost+"/repo", Common{}, logrus.New())
+	repo, err := opts.NewRepository(primaryHost+"/repo", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}

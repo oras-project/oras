@@ -21,6 +21,7 @@ import (
 	"crypto/sha512"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,11 +38,10 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/registry"
-	"github.com/sirupsen/logrus"
-	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	orasio "oras.land/oras/internal/io"
+	"oras.land/oras/internal/logutil/logtest"
 )
 
 func Test_referrersTag(t *testing.T) {
@@ -912,7 +912,7 @@ func Test_restore_warnsForTheRepositoryThatHasNoList(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorder := &displaytest.CallRecorder{}
-	logger, _ := logrustest.NewNullLogger()
+	logger, _ := logtest.NewLogger(slog.LevelInfo)
 	err = doBackup(ctx, &backupOptions{
 		output:           layout,
 		outputFormat:     outputFormatDir,
@@ -1093,7 +1093,7 @@ func (s listingStore) Tags(_ context.Context, _ string, fn func([]string) error)
 type listedBackup struct {
 	layout   string
 	recorder *displaytest.CallRecorder
-	hook     *logrustest.Hook
+	hook     *logtest.Hook
 }
 
 func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget) listedBackup {
@@ -1104,8 +1104,7 @@ func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget)
 		t.Fatal(err)
 	}
 	recorder := &displaytest.CallRecorder{}
-	logger, hook := logrustest.NewNullLogger()
-	logger.SetLevel(logrus.DebugLevel)
+	logger, hook := logtest.NewLogger(slog.LevelDebug)
 	err = doBackup(context.Background(), &backupOptions{
 		output:           layout,
 		outputFormat:     outputFormatDir,
@@ -1123,7 +1122,7 @@ func backupListedTags(t *testing.T, includeReferrers bool, src oras.GraphTarget)
 	return listedBackup{layout: layout, recorder: recorder, hook: hook}
 }
 
-func logContains(hook *logrustest.Hook, text string) bool {
+func logContains(hook *logtest.Hook, text string) bool {
 	for _, entry := range hook.AllEntries() {
 		if strings.Contains(entry.Message, text) {
 			return true
@@ -1171,7 +1170,7 @@ func backupTestRepositoriesTo(t *testing.T, layout string, includeReferrers bool
 		sources:          sources,
 	}
 	recorder := &displaytest.CallRecorder{}
-	logger, _ := logrustest.NewNullLogger()
+	logger, _ := logtest.NewLogger(slog.LevelInfo)
 	metadataHandler := &countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}
 	err = doBackup(context.Background(), opts, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		src, ok := repos[repo]
@@ -1210,7 +1209,7 @@ func (h *countingRestoreHandler) OnArtifactPushed(srcRef, dstRef string, referre
 	return h.RecordingRestoreMetadataHandler.OnArtifactPushed(srcRef, dstRef, referrerCount)
 }
 
-func restoreTestLayout(t *testing.T, layout string, exclude bool) (map[string]*memory.Store, *logrustest.Hook) {
+func restoreTestLayout(t *testing.T, layout string, exclude bool) (map[string]*memory.Store, *logtest.Hook) {
 	t.Helper()
 	stores, hook, err := restoreTestLayoutResult(t, layout, "localhost:6000/ns", exclude, nil)
 	if err != nil {
@@ -1225,7 +1224,7 @@ func restoreTestLayoutErr(t *testing.T, layout, target string, exclude bool, inc
 	return stores, err
 }
 
-func restoreTestLayoutResult(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook, error) {
+func restoreTestLayoutResult(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logtest.Hook, error) {
 	t.Helper()
 	stores, hook, _, err := restoreTestLayoutWithCounts(t, layout, target, exclude, includes)
 	return stores, hook, err
@@ -1233,7 +1232,7 @@ func restoreTestLayoutResult(t *testing.T, layout, target string, exclude bool, 
 
 // restoreTestLayoutWithCounts restores layout and also returns the referrer
 // counts reported for each restored source reference.
-func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logrustest.Hook, map[string][]int, error) {
+func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bool, includes []string) (map[string]*memory.Store, *logtest.Hook, map[string][]int, error) {
 	t.Helper()
 	opts := &restoreOptions{input: layout, target: target, excludeReferrers: exclude}
 	if len(includes) > 0 {
@@ -1243,7 +1242,7 @@ func restoreTestLayoutWithCounts(t *testing.T, layout, target string, exclude bo
 		}
 		opts.includePatterns = patterns
 	}
-	logger, hook := logrustest.NewNullLogger()
+	logger, hook := logtest.NewLogger(slog.LevelInfo)
 	newTarget, stores := newRestoreTestTargets()
 	recorder := &displaytest.CallRecorder{}
 	metadataHandler := &countingRestoreHandler{RecordingRestoreMetadataHandler: displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}
@@ -1355,7 +1354,7 @@ func referrerDigests(t *testing.T, store oras.ReadOnlyGraphTarget, subject ocisp
 	return got
 }
 
-func warningsContain(hook *logrustest.Hook) bool {
+func warningsContain(hook *logtest.Hook) bool {
 	for _, entry := range hook.AllEntries() {
 		if strings.Contains(entry.Message, skippedReferrersWarning) {
 			return true

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,12 +44,11 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
-	"github.com/sirupsen/logrus"
-	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/docker"
+	"oras.land/oras/internal/logutil/logtest"
 	"oras.land/oras/internal/manifestutil"
 )
 
@@ -100,7 +100,7 @@ func Test_doBackup_handlerCalls(t *testing.T) {
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder}
 
-	if err := doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -128,7 +128,7 @@ func Test_doBackup_storesFullReference(t *testing.T) {
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder}
 
-	if err := doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -172,7 +172,7 @@ func Test_doBackup_replacesTagOnlyEntry(t *testing.T) {
 	recorder := &displaytest.CallRecorder{}
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder}
-	if err := doBackup(ctx, opts, logrus.New(), backupTestSources(src), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
+	if err := doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(src), dst, dstRoot, time.Now(), statusHandler, metadataHandler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +210,7 @@ func Test_doBackup_tagsFoundError(t *testing.T) {
 	statusHandler := &displaytest.RecordingBackupStatusHandler{Recorder: recorder}
 	metadataHandler := &displaytest.RecordingBackupMetadataHandler{Recorder: recorder, TagsFoundErr: wantErr}
 
-	err = doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler)
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), statusHandler, metadataHandler)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
 	}
@@ -254,7 +254,7 @@ func Test_doBackup_printErrorKeepsTarArchive(t *testing.T) {
 			}}
 			wantErr := errors.New("print failed")
 			metadataHandler := tt.handler(wantErr)
-			err = doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+			err = doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
 				&displaytest.RecordingBackupStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
 			if !errors.Is(err, wantErr) {
 				t.Fatalf("doBackup() error = %v, want %v", err, wantErr)
@@ -340,7 +340,7 @@ func newBackupPlatformSource(t *testing.T) (src *oci.Store, amd64, arm64 ocispec
 func Test_doBackup_platform(t *testing.T) {
 	ctx := context.Background()
 
-	run := func(t *testing.T, src oras.GraphTarget, opts *backupOptions, logger logrus.FieldLogger) (*oci.Store, error) {
+	run := func(t *testing.T, src oras.GraphTarget, opts *backupOptions, logger *slog.Logger) (*oci.Store, error) {
 		t.Helper()
 		dstRoot := t.TempDir()
 		dst, err := oci.New(dstRoot)
@@ -377,7 +377,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 	t.Run("selected platform only", func(t *testing.T) {
 		src, amd64, arm64 := newBackupPlatformSource(t)
-		dst, err := run(t, src, platformOpts(arm64Platform, "v1"), logrus.New())
+		dst, err := run(t, src, platformOpts(arm64Platform, "v1"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -391,7 +391,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 	t.Run("no platform backs up the whole index", func(t *testing.T) {
 		src, amd64, arm64 := newBackupPlatformSource(t)
-		dst, err := run(t, src, platformOpts(nil, "v1"), logrus.New())
+		dst, err := run(t, src, platformOpts(nil, "v1"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -404,7 +404,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 	t.Run("named tags without a platform are copied unchanged", func(t *testing.T) {
 		src, _, _ := newBackupPlatformSource(t)
-		dst, err := run(t, src, platformOpts(arm64Platform, "v3", "v4"), logrus.New())
+		dst, err := run(t, src, platformOpts(arm64Platform, "v3", "v4"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -417,7 +417,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 	t.Run("image built for the platform", func(t *testing.T) {
 		src, _, _ := newBackupPlatformSource(t)
-		dst, err := run(t, src, platformOpts(arm64Platform, "v5"), logrus.New())
+		dst, err := run(t, src, platformOpts(arm64Platform, "v5"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +429,7 @@ func Test_doBackup_platform(t *testing.T) {
 	t.Run("named tag built for another platform", func(t *testing.T) {
 		for _, tag := range []string{"v1", "v5"} {
 			src, _, _ := newBackupPlatformSource(t)
-			_, err := run(t, src, platformOpts(s390xPlatform, tag), logrus.New())
+			_, err := run(t, src, platformOpts(s390xPlatform, tag), slog.New(slog.DiscardHandler))
 			if !errors.Is(err, errdef.ErrNotFound) {
 				t.Errorf("tag %s: doBackup() error = %v, want %v", tag, err, errdef.ErrNotFound)
 			}
@@ -438,7 +438,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 	t.Run("all tags skips only images for other platforms", func(t *testing.T) {
 		src, _, arm64 := newBackupPlatformSource(t)
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		dst, err := run(t, src, platformOpts(arm64Platform), logger)
 		if err != nil {
 			t.Fatal(err)
@@ -467,7 +467,7 @@ func Test_doBackup_platform(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		logger, _ := logrustest.NewNullLogger()
+		logger, _ := logtest.NewLogger(slog.LevelInfo)
 		_, err := run(t, src, platformOpts(s390xPlatform), logger)
 		if err == nil || !strings.Contains(err.Error(), "has a manifest for the requested platform") {
 			t.Fatalf("doBackup() error = %v, want no artifact matching the platform", err)
@@ -484,7 +484,7 @@ func Test_doBackup_platform(t *testing.T) {
 		if err := src.Tag(ctx, image, "broken"); err != nil {
 			t.Fatal(err)
 		}
-		logger, _ := logrustest.NewNullLogger()
+		logger, _ := logtest.NewLogger(slog.LevelInfo)
 		_, err = run(t, src, platformOpts(amd64Platform), logger)
 		if err == nil || errors.Is(err, errPlatformMismatch) || !strings.Contains(err.Error(), `"broken"`) {
 			t.Fatalf("doBackup() error = %v, want a failure for the broken tag that is not a platform mismatch", err)
@@ -510,7 +510,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 		opts := platformOpts(arm64Platform, "v1")
 		opts.includeReferrers = true
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		dst, err := run(t, src, opts, logger)
 		if err != nil {
 			t.Fatal(err)
@@ -555,7 +555,7 @@ func Test_doBackup_platform(t *testing.T) {
 
 		opts := platformOpts(arm64Platform, "attested")
 		opts.includeReferrers = true
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		if _, err := run(t, src, opts, logger); err != nil {
 			t.Fatal(err)
 		}
@@ -584,7 +584,7 @@ func Test_doBackup_platform(t *testing.T) {
 				return opts
 			}(),
 		} {
-			logger, hook := logrustest.NewNullLogger()
+			logger, hook := logtest.NewLogger(slog.LevelInfo)
 			if _, err := run(t, src, opts, logger); err != nil {
 				t.Fatal(err)
 			}
@@ -596,10 +596,10 @@ func Test_doBackup_platform(t *testing.T) {
 }
 
 // warnings returns the messages logged at warning level.
-func warnings(hook *logrustest.Hook) []string {
+func warnings(hook *logtest.Hook) []string {
 	var warned []string
 	for _, entry := range hook.AllEntries() {
-		if entry.Level == logrus.WarnLevel {
+		if entry.Level == slog.LevelWarn {
 			warned = append(warned, entry.Message)
 		}
 	}
@@ -622,14 +622,13 @@ func Test_warnDroppedIndexReferrers_failedLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logger, hook := logrustest.NewNullLogger()
-	logger.SetLevel(logrus.DebugLevel)
+	logger, hook := logtest.NewLogger(slog.LevelDebug)
 	warnDroppedIndexReferrers(ctx, noPredecessors{src}, logger, "v1", index, arm64)
 	if warned := warnings(hook); len(warned) != 0 {
 		t.Errorf("warnings = %q, want none", warned)
 	}
 	entry := hook.LastEntry()
-	if entry == nil || entry.Level != logrus.DebugLevel || !strings.Contains(entry.Message, "failed to list the referrers") {
+	if entry == nil || entry.Level != slog.LevelDebug || !strings.Contains(entry.Message, "failed to list the referrers") {
 		t.Errorf("last entry = %v, want a debug message for the failed lookup", entry)
 	}
 }
@@ -646,7 +645,7 @@ func Test_selectPlatformRoots_replaced(t *testing.T) {
 		}
 		roots[i] = desc
 	}
-	logger, _ := logrustest.NewNullLogger()
+	logger, _ := logtest.NewLogger(slog.LevelInfo)
 	keptTags, keptRoots, replaced, skipped, err := selectPlatformRoots(ctx, src, tags, roots, &ocispec.Platform{OS: "linux", Architecture: "arm64"}, true, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -722,7 +721,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 	ppc64lePlatform := &ocispec.Platform{OS: "linux", Architecture: "ppc64le"}
 	riscv64Platform := &ocispec.Platform{OS: "linux", Architecture: "riscv64"}
 
-	run := func(t *testing.T, src oras.GraphTarget, opts *backupOptions, logger logrus.FieldLogger) (*oci.Store, error) {
+	run := func(t *testing.T, src oras.GraphTarget, opts *backupOptions, logger *slog.Logger) (*oci.Store, error) {
 		t.Helper()
 		dstRoot := t.TempDir()
 		dst, err := oci.New(dstRoot)
@@ -755,7 +754,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 	backedUpIndex := func(t *testing.T, platforms ...*ocispec.Platform) (ocispec.Index, ocispec.Index, *oci.Store) {
 		t.Helper()
 		src, v6 := newBackupMultiPlatformSource(t)
-		dst, err := run(t, src, platformsOpts(platforms, "v6"), logrus.New())
+		dst, err := run(t, src, platformsOpts(platforms, "v6"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -811,7 +810,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 
 	t.Run("all platforms match keeps the original digest", func(t *testing.T) {
 		src, _ := newBackupMultiPlatformSource(t)
-		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform, s390xPlatform}, "v6"), logrus.New())
+		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform, s390xPlatform}, "v6"), slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -822,7 +821,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 
 	t.Run("one matching child stores the manifest", func(t *testing.T) {
 		src, v6 := newBackupMultiPlatformSource(t)
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{arm64Platform, ppc64lePlatform}, "v1"), logger)
 		if err != nil {
 			t.Fatal(err)
@@ -839,7 +838,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 	t.Run("listed tag is skipped and named tag fails when nothing matches", func(t *testing.T) {
 		src, _ := newBackupMultiPlatformSource(t)
 		platforms := []*ocispec.Platform{ppc64lePlatform, riscv64Platform}
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		dst, err := run(t, src, platformsOpts(platforms), logger)
 		if err != nil {
 			t.Fatal(err)
@@ -859,7 +858,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 		}
 
 		for _, tag := range []string{"v1", "v5"} {
-			_, err := run(t, src, platformsOpts(platforms, tag), logrus.New())
+			_, err := run(t, src, platformsOpts(platforms, tag), slog.New(slog.DiscardHandler))
 			if !errors.Is(err, errPlatformMismatch) {
 				t.Errorf("tag %s: doBackup() error = %v, want %v", tag, err, errPlatformMismatch)
 			}
@@ -868,8 +867,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 
 	t.Run("listed tag that partly matches is logged at debug level", func(t *testing.T) {
 		src, _ := newBackupMultiPlatformSource(t)
-		logger, hook := logrustest.NewNullLogger()
-		logger.SetLevel(logrus.DebugLevel)
+		logger, hook := logtest.NewLogger(slog.LevelDebug)
 		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform}), logger)
 		if err != nil {
 			t.Fatal(err)
@@ -885,8 +883,8 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 		}
 		for tag, missing := range map[string]string{"v2": "linux/arm64", "v5": "linux/amd64"} {
 			want := fmt.Sprintf("tag %q has no manifest for platform(s) [%s]", tag, missing)
-			if !slices.ContainsFunc(hook.AllEntries(), func(entry *logrus.Entry) bool {
-				return entry.Level == logrus.DebugLevel && strings.Contains(entry.Message, want)
+			if !slices.ContainsFunc(hook.AllEntries(), func(entry logtest.Entry) bool {
+				return entry.Level == slog.LevelDebug && strings.Contains(entry.Message, want)
 			}) {
 				t.Errorf("no debug message for %s, want one naming %s", tag, missing)
 			}
@@ -895,7 +893,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 
 	t.Run("named image that partly matches is backed up with a warning", func(t *testing.T) {
 		src, _ := newBackupMultiPlatformSource(t)
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		dst, err := run(t, src, platformsOpts([]*ocispec.Platform{arm64Platform, ppc64lePlatform}, "v5"), logger)
 		if err != nil {
 			t.Fatal(err)
@@ -923,7 +921,7 @@ func Test_doBackup_multiplePlatforms(t *testing.T) {
 
 		opts := platformsOpts([]*ocispec.Platform{amd64Platform, arm64Platform}, "v6")
 		opts.includeReferrers = true
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		dst, err := run(t, src, opts, logger)
 		if err != nil {
 			t.Fatal(err)
@@ -1015,7 +1013,7 @@ func Test_doBackup_printErrorMessage(t *testing.T) {
 				{repository: "localhost:5000/a", tags: []string{"v1"}},
 			}}
 			tt.handler.Recorder = &displaytest.CallRecorder{}
-			err = doBackup(context.Background(), opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+			err = doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
 				&displaytest.RecordingBackupStatusHandler{Recorder: tt.handler.Recorder}, tt.handler)
 			if err == nil || err.Error() != printErr.Error() {
 				t.Errorf("doBackup() error = %v, want only %v", err, printErr)
@@ -1036,7 +1034,7 @@ func Test_reportPartialBackup_printError(t *testing.T) {
 		{Repository: "localhost:5000/a", TagCount: 1},
 		{Repository: "localhost:5000/b", Failed: true},
 	}
-	err := reportPartialBackup(t.TempDir(), opts, logrus.New(), handler, results, "localhost:5000/b", copyErr)
+	err := reportPartialBackup(t.TempDir(), opts, slog.New(slog.DiscardHandler), handler, results, "localhost:5000/b", copyErr)
 	if !errors.Is(err, copyErr) {
 		t.Errorf("reportPartialBackup() error = %v, want %v", err, copyErr)
 	}
@@ -1052,7 +1050,7 @@ func Test_reportPartialBackup_printError(t *testing.T) {
 }
 
 func TestFinalizeBackupOutput(t *testing.T) {
-	mockLogger := &mockLogger{}
+	logger := slog.New(slog.DiscardHandler)
 
 	t.Run("Directory output format", func(t *testing.T) {
 		tempDir := t.TempDir()
@@ -1069,7 +1067,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			output:       filepath.Join(tempDir, "output-dir"),
 		}
 
-		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, logger, mockHandler)
 		if printErr != nil {
 			t.Errorf("Expected no print error, got: %v", printErr)
 		}
@@ -1107,7 +1105,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 		}
 
 		mockHandler := &mockBackupHandler{}
-		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, logger, mockHandler)
 		if printErr != nil {
 			t.Errorf("Expected no print error, got: %v", printErr)
 		}
@@ -1152,7 +1150,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			tarExportingResult: expectedErr,
 		}
 
-		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, logger, mockHandler)
 		if err != nil {
 			t.Errorf("Expected no output error, got: %v", err)
 		}
@@ -1182,7 +1180,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			tarExportedResult: expectedErr,
 		}
 
-		printErr, err := finalizeBackupOutput(dstRoot, opts, mockLogger, mockHandler)
+		printErr, err := finalizeBackupOutput(dstRoot, opts, logger, mockHandler)
 		if err != nil {
 			t.Errorf("Expected no output error, got: %v", err)
 		}
@@ -1208,7 +1206,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 		}
 
 		mockHandler := &mockBackupHandler{}
-		if _, err := finalizeBackupOutput(tempDir, opts, mockLogger, mockHandler); err == nil {
+		if _, err := finalizeBackupOutput(tempDir, opts, logger, mockHandler); err == nil {
 			t.Errorf("Expected error for non-existent output directory, got nil")
 		}
 	})
@@ -1224,7 +1222,7 @@ func TestFinalizeBackupOutput(t *testing.T) {
 		}
 
 		missingRoot := filepath.Join(tempDir, "missing")
-		if _, err := finalizeBackupOutput(missingRoot, opts, mockLogger, &mockBackupHandler{}); !errors.Is(err, os.ErrNotExist) {
+		if _, err := finalizeBackupOutput(missingRoot, opts, slog.New(slog.DiscardHandler), &mockBackupHandler{}); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("finalizeBackupOutput() error = %v, want %v", err, os.ErrNotExist)
 		}
 		if got, err := os.ReadFile(opts.output); err != nil || string(got) != "old content" {
@@ -1472,52 +1470,6 @@ func Test_resolveTags(t *testing.T) {
 }
 
 // Mock implementations
-type mockLogger struct {
-	debugMessages []string
-}
-
-func (m *mockLogger) WithField(key string, value any) *logrus.Entry {
-	return logrus.WithField(key, value)
-}
-
-func (m *mockLogger) WithFields(fields logrus.Fields) *logrus.Entry {
-	return logrus.WithFields(fields)
-}
-
-func (m *mockLogger) WithError(err error) *logrus.Entry {
-	return logrus.WithError(err)
-}
-
-func (m *mockLogger) Debugf(format string, args ...any) {
-	m.debugMessages = append(m.debugMessages, fmt.Sprintf(format, args...))
-}
-
-func (m *mockLogger) Infof(_ string, _ ...any)    {}
-func (m *mockLogger) Printf(_ string, _ ...any)   {}
-func (m *mockLogger) Warnf(_ string, _ ...any)    {}
-func (m *mockLogger) Warningf(_ string, _ ...any) {}
-func (m *mockLogger) Errorf(_ string, _ ...any)   {}
-func (m *mockLogger) Fatalf(_ string, _ ...any)   {}
-func (m *mockLogger) Panicf(_ string, _ ...any)   {}
-
-func (m *mockLogger) Debug(_ ...any)   {}
-func (m *mockLogger) Info(_ ...any)    {}
-func (m *mockLogger) Print(_ ...any)   {}
-func (m *mockLogger) Warn(_ ...any)    {}
-func (m *mockLogger) Warning(_ ...any) {}
-func (m *mockLogger) Error(_ ...any)   {}
-func (m *mockLogger) Fatal(_ ...any)   {}
-func (m *mockLogger) Panic(_ ...any)   {}
-
-func (m *mockLogger) Debugln(_ ...any)   {}
-func (m *mockLogger) Infoln(_ ...any)    {}
-func (m *mockLogger) Println(_ ...any)   {}
-func (m *mockLogger) Warnln(_ ...any)    {}
-func (m *mockLogger) Warningln(_ ...any) {}
-func (m *mockLogger) Errorln(_ ...any)   {}
-func (m *mockLogger) Fatalln(_ ...any)   {}
-func (m *mockLogger) Panicln(_ ...any)   {}
-
 type mockBackupHandler struct {
 	calls              []string
 	tarExportingCalled bool
@@ -1680,7 +1632,7 @@ func Test_doBackup_multipleRepositories(t *testing.T) {
 		}
 		opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: sources}
 		recorder := &displaytest.CallRecorder{}
-		if err := doBackup(ctx, opts, logrus.New(), backupTestSources(src), dst, dstRoot, time.Now(),
+		if err := doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(src), dst, dstRoot, time.Now(),
 			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 			&displaytest.RecordingBackupMetadataHandler{Recorder: recorder}); err != nil {
 			t.Fatal(err)
@@ -1732,7 +1684,7 @@ func Test_doBackup_resolveFailureDoesNotCopyEarlierRepository(t *testing.T) {
 	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}, {repository: "localhost:5000/b"}}}
 	recorder := &displaytest.CallRecorder{}
 
-	err = doBackup(ctx, opts, logrus.New(), newSource, dst, dstRoot, time.Now(),
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), newSource, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
 	if err == nil || !strings.Contains(err.Error(), `"localhost:5000/b"`) {
@@ -1761,7 +1713,7 @@ func Test_doBackup_sourceError(t *testing.T) {
 	}
 	opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a"}}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(context.Background(), opts, logrus.New(), newSource, dst, dstRoot, time.Now(),
+	err = doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), newSource, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 		&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
 	if !errors.Is(err, wantErr) {
@@ -1830,7 +1782,7 @@ func Test_doBackup_copyAndDisplayErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}}
-		return doBackup(context.Background(), opts, logrus.New(), backupTestSources(src), dst, dstRoot, time.Now(),
+		return doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), backupTestSources(src), dst, dstRoot, time.Now(),
 			&displaytest.RecordingBackupStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
 	}
 
@@ -1887,7 +1839,7 @@ func dryRunBackupTest(t *testing.T, includeReferrers bool, sources []backupSourc
 	}
 	recorder := &displaytest.CallRecorder{}
 	metadataHandler := &dryRunBackupHandler{countingBackupHandler: countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}}
-	err := doBackup(context.Background(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err := doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		return repos[repo], nil
 	}, nil, "", time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, metadataHandler)
 	if _, statErr := os.Stat(opts.output); !errors.Is(statErr, os.ErrNotExist) {
@@ -2024,7 +1976,7 @@ func Test_doBackup_dryRunErrors(t *testing.T) {
 		{Recorder: &displaytest.CallRecorder{}, SizeEstimatedErr: wantErr},
 	} {
 		opts := &backupOptions{output: filepath.Join(t.TempDir(), "backup"), dryRun: true, sources: sources}
-		err := doBackup(ctx, opts, logrus.New(), func(string) (oras.ReadOnlyGraphTarget, error) {
+		err := doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(string) (oras.ReadOnlyGraphTarget, error) {
 			return repo, nil
 		}, nil, "", time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: metadataHandler.Recorder}, metadataHandler)
 		if !errors.Is(err, wantErr) {
@@ -2304,7 +2256,7 @@ func Test_doBackup_dryRunConcurrency(t *testing.T) {
 		opts.Concurrency.Concurrency = concurrency
 		recorder := &displaytest.CallRecorder{}
 		handler := &orderedBackupHandler{dryRunBackupHandler: dryRunBackupHandler{countingBackupHandler: countingBackupHandler{RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder}, counts: make(map[string][]int)}}}
-		if err := doBackup(ctx, opts, logrus.New(), func(string) (oras.ReadOnlyGraphTarget, error) {
+		if err := doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(string) (oras.ReadOnlyGraphTarget, error) {
 			return src, nil
 		}, nil, "", time.Now(), &displaytest.RecordingBackupStatusHandler{Recorder: recorder}, handler); err != nil {
 			t.Fatal(err)
@@ -2375,7 +2327,7 @@ func Test_doBackup_isolatesSharedLayoutAcrossSources(t *testing.T) {
 		}
 		opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: sources}
 		recorder := &displaytest.CallRecorder{}
-		err = doBackup(t.Context(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+		err = doBackup(t.Context(), opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 			return repos[repo], nil
 		}, dst, dstRoot, time.Now(),
 			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
@@ -2655,7 +2607,7 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		return src, desc
 	}
 
-	runLegacy := func(t *testing.T, seed func(ctx context.Context, dst *oci.Store), sources []backupSource, repos map[string]oras.ReadOnlyGraphTarget) ([]string, []*logrus.Entry) {
+	runLegacy := func(t *testing.T, seed func(ctx context.Context, dst *oci.Store), sources []backupSource, repos map[string]oras.ReadOnlyGraphTarget) ([]string, []logtest.Entry) {
 		t.Helper()
 		ctx := t.Context()
 		dstRoot := t.TempDir()
@@ -2670,7 +2622,7 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 			outputFormat: outputFormatDir,
 			sources:      sources,
 		}
-		logger, hook := logrustest.NewNullLogger()
+		logger, hook := logtest.NewLogger(slog.LevelInfo)
 		recorder := &displaytest.CallRecorder{}
 		if err := doBackup(ctx, opts, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
 			return repos[repo], nil
@@ -2690,9 +2642,9 @@ func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
 		return refs, hook.AllEntries()
 	}
 
-	hasKeptLegacyWarning := func(entries []*logrus.Entry) bool {
+	hasKeptLegacyWarning := func(entries []logtest.Entry) bool {
 		for _, entry := range entries {
-			if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, `keeping existing tag-only entry "v1"`) {
+			if entry.Level == slog.LevelWarn && strings.Contains(entry.Message, `keeping existing tag-only entry "v1"`) {
 				return true
 			}
 		}
@@ -2818,7 +2770,7 @@ func Test_doBackup_partialFailureKeepsSucceededRepositories(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		return sources[repo], nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
@@ -2865,7 +2817,7 @@ func Test_doBackup_failedRepositoryLeavesNoTags(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1", "v2"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		return sources[repo], nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
@@ -2896,7 +2848,7 @@ func Test_doBackup_firstRepositoryFailureIsReported(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(context.Background(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return empty, nil
 		}
@@ -2925,7 +2877,7 @@ func Test_doBackup_partialTarFinalizeFailure(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
@@ -2981,7 +2933,7 @@ func Test_backupFailureRecommendation(t *testing.T) {
 
 	opts := &backupOptions{dryRun: true}
 	opts.Configs = []string{"/tmp/auth.json"}
-	err := reportPartialBackup(t.TempDir(), opts, logrus.New(),
+	err := reportPartialBackup(t.TempDir(), opts, slog.New(slog.DiscardHandler),
 		&displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}},
 		[]metadata.BackupRepositoryResult{{Repository: "registry.example.com/app", Failed: true}},
 		"registry.example.com/app", authErr)
@@ -3006,7 +2958,7 @@ func Test_doBackup_dryRunPartialFailureIsNotReported(t *testing.T) {
 		},
 	}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(context.Background(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(context.Background(), opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
@@ -3053,7 +3005,7 @@ func Test_doBackup_tagsFoundErrorKeepsEarlierRepository(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
 		&failNthTagsFoundHandler{
 			RecordingBackupMetadataHandler: displaytest.RecordingBackupMetadataHandler{Recorder: recorder},
@@ -3084,7 +3036,7 @@ func Test_doBackup_partialTarKeepsSucceededRepositories(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
@@ -3134,7 +3086,7 @@ func Test_doBackup_failedRepositoryRestoresExistingTags(t *testing.T) {
 		{repository: "localhost:5000/b", tags: []string{"v1", "v2"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	if err := doBackup(ctx, seed, logrus.New(), func(string) (oras.ReadOnlyGraphTarget, error) {
+	if err := doBackup(ctx, seed, slog.New(slog.DiscardHandler), func(string) (oras.ReadOnlyGraphTarget, error) {
 		return repoB, nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
@@ -3169,7 +3121,7 @@ func Test_doBackup_failedRepositoryRestoresExistingTags(t *testing.T) {
 		{repository: "localhost:5000/a", tags: []string{"v1"}},
 		{repository: "localhost:5000/b", tags: []string{"v1", "v2"}},
 	}}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
@@ -3226,7 +3178,7 @@ func Test_doBackup_singleRepositoryFailureRestoresPreviousTags(t *testing.T) {
 		{repository: "localhost:5000/a", tags: []string{"v1", "v2"}},
 	}}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(string) (oras.ReadOnlyGraphTarget, error) {
 		return failDigestSource{ReadOnlyGraphTarget: repo, digest: second.Digest}, nil
 	}, dst, dstRoot, time.Now(),
 		&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
@@ -3261,7 +3213,7 @@ func Test_doBackup_partialFailureKeepsExistingTar(t *testing.T) {
 		},
 	}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}
@@ -3324,7 +3276,7 @@ func Test_doBackup_failedRepositoryDropsReferrerLists(t *testing.T) {
 		},
 	}
 	recorder := &displaytest.CallRecorder{}
-	err = doBackup(ctx, opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+	err = doBackup(ctx, opts, slog.New(slog.DiscardHandler), func(repo string) (oras.ReadOnlyGraphTarget, error) {
 		if repo == "localhost:5000/a" {
 			return newBackupTestSource(t), nil
 		}

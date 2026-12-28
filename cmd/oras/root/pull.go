@@ -317,7 +317,7 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 	desc, err := doPull(ctx, src, dst, copyOptions, metadataHandler, statusHandler, opts, cleanup)
 	if err != nil {
 		if cleanupErr := cleanup.cleanup(); cleanupErr != nil {
-			logger.Warnf("failed to remove partial output: %v", cleanupErr)
+			logger.Warn(fmt.Sprintf("failed to remove partial output: %v", cleanupErr))
 		}
 
 		if errors.Is(err, file.ErrPathTraversalDisallowed) {

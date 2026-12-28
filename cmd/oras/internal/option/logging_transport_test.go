@@ -19,19 +19,19 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/registry/remote"
-	"github.com/sirupsen/logrus"
 	"oras.land/oras/internal/logutil"
 )
 
 // debugTransport wraps base with the oras-go LoggingTransport and the CLI
 // debug logger, as ClientBuilder does for --debug.
-func debugTransport(base http.RoundTripper, logger logrus.FieldLogger, sensitiveHeaders []string) http.RoundTripper {
+func debugTransport(base http.RoundTripper, logger *slog.Logger, sensitiveHeaders []string) http.RoundTripper {
 	logging := remote.NewLoggingTransport(base, debugSlogLogger(logger))
 	logging.SensitiveHeaders = sensitiveHeaders
 	return logging
@@ -57,10 +57,7 @@ func TestDebugTransport_RedactsRedirectQueryValues(t *testing.T) {
 	defer redirector.Close()
 
 	log := &bytes.Buffer{}
-	logger := logrus.New()
-	logger.SetLevel(logrus.DebugLevel)
-	logger.SetOutput(log)
-	logger.SetFormatter(&logutil.TextFormatter{})
+	logger := slog.New(logutil.NewTextHandler(log, slog.LevelDebug))
 
 	client := &http.Client{Transport: debugTransport(http.DefaultTransport, logger, nil)}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, redirector.URL, nil)
@@ -97,10 +94,7 @@ func TestDebugTransport_RedactsCredentialResponseBody(t *testing.T) {
 	defer srv.Close()
 
 	log := &bytes.Buffer{}
-	logger := logrus.New()
-	logger.SetLevel(logrus.DebugLevel)
-	logger.SetOutput(log)
-	logger.SetFormatter(&logutil.TextFormatter{})
+	logger := slog.New(logutil.NewTextHandler(log, slog.LevelDebug))
 
 	client := &http.Client{Transport: debugTransport(http.DefaultTransport, logger, []string{"X-API-Key"})}
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)

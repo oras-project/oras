@@ -21,7 +21,6 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
@@ -61,9 +60,6 @@ func logoutCmd() *cobra.Command {
 
 func runLogout(cmd *cobra.Command, opts logoutOptions) error {
 	ctx := cmd.Context()
-	if opts.debug {
-		logrus.SetLevel(logrus.DebugLevel)
-	}
 
 	resource, err := properties.ParseResource(opts.hostname)
 	if err != nil {

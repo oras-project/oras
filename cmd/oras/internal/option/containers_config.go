@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -40,8 +41,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/policy"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/oras-project/oras-go/v3/registry/remote/signature"
-	"github.com/sirupsen/logrus"
-	"oras.land/oras/internal/logutil"
 	onet "oras.land/oras/internal/net"
 	"oras.land/oras/internal/version"
 )
@@ -95,7 +94,7 @@ func (remo *Remote) containersCredentialStore(configs *remoteconfig.Configs) cre
 
 // newConfiguredRepository assembles a remote repository configured from the
 // containers configuration files.
-func (remo *Remote) newConfiguredRepository(reference string, common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
+func (remo *Remote) newConfiguredRepository(reference string, common Common, logger *slog.Logger) (*remote.Repository, error) {
 	configs, err := loadContainersConfigs()
 	if err != nil {
 		return nil, err
@@ -142,7 +141,7 @@ func (remo *Remote) newConfiguredRepository(reference string, common Common, log
 // containers configuration files. Only the entries that apply to the registry
 // host are used, and the registry is not rewritten, so that credentials are
 // stored under the name given on the command line.
-func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger logrus.FieldLogger) (*remote.Registry, error) {
+func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger *slog.Logger) (*remote.Registry, error) {
 	configs, err := loadContainersConfigs()
 	if err != nil {
 		return nil, err
@@ -171,7 +170,7 @@ func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger
 // the CLI flags for the primary registry in props. Flags are written onto
 // props.Transport after the registries.conf and certs.d values. Mirrors keep
 // their own transport and do not receive the primary credential or --plain-http.
-func (remo *Remote) configuredClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
+func (remo *Remote) configuredClientBuilder(props *properties.Registry, common Common, logger *slog.Logger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
 		// Keep the distribution-spec token flow that oras uses without the
 		// containers configuration, for mirrors too.
@@ -583,7 +582,7 @@ func splitRegistryHostPort(registry string) (host, port string) {
 // A non-empty CLI credential is written onto props and applies only to this
 // registry. fallbackStore is containers auth.json. Without the containers
 // configuration it is nil and that file is not read.
-func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
+func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger *slog.Logger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	downgraded := remo.insecureDowngraded(props.Reference.Registry)
 	// Any --header is refused, not only Authorization: Cookie and custom
@@ -608,7 +607,7 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 		}
 		props.Transport.HeaderFlags[userAgentHeader] = values[0] //nolint:staticcheck // SA1019: see above
 	}
-	builder.WarningLogger = logutil.NewSlogLogger(logger)
+	builder.WarningLogger = logger
 	if common.Debug {
 		builder.Logger = debugSlogLogger(logger)
 		builder.SensitiveHeaders = headerNames(remo.headers)
