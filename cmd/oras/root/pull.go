@@ -54,11 +54,11 @@ type pullOptions struct {
 	option.Terminal
 	option.Concurrency
 
-	KeepOldFiles      bool
-	IncludeSubject    bool
-	PathTraversal     bool
-	Output            string
-	ManifestConfigRef string
+	keepOldFiles      bool
+	includeSubject    bool
+	pathTraversal     bool
+	output            string
+	manifestConfigRef string
 	// maxUnpackSizeRaw is the --max-unpack-size flag. "0", the default, means no limit.
 	maxUnpackSizeRaw string
 	// maxUnpackSize is maxUnpackSizeRaw in bytes. Zero means no limit, and the
@@ -134,12 +134,12 @@ func pullCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.KeepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
-	cmd.Flags().BoolVarP(&opts.PathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
+	cmd.Flags().BoolVarP(&opts.keepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
+	cmd.Flags().BoolVarP(&opts.pathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
 	cmd.Flags().StringVar(&opts.maxUnpackSizeRaw, "max-unpack-size", "0", "maximum size of each unpacked layer, as bytes or with a B, KiB, MiB, GiB, or TiB suffix (for example 10GiB); 0 means no limit")
-	cmd.Flags().BoolVarP(&opts.IncludeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
-	cmd.Flags().StringVarP(&opts.Output, "output", "o", ".", "output directory")
-	cmd.Flags().StringVarP(&opts.ManifestConfigRef, "config", "", "", "output manifest config file")
+	cmd.Flags().BoolVarP(&opts.includeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory")
+	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "output manifest config file")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
 	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
@@ -277,12 +277,12 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 		return err
 	}
 
-	cleanup, err := newPullCleanup(opts.Output)
+	cleanup, err := newPullCleanup(opts.output)
 	if err != nil {
 		return err
 	}
 
-	dst, err := file.New(opts.Output)
+	dst, err := file.New(opts.output)
 	if err != nil {
 		return err
 	}
@@ -292,8 +292,8 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 			pullError = err
 		}
 	}()
-	dst.AllowPathTraversalOnWrite = opts.PathTraversal
-	dst.DisableOverwrite = opts.KeepOldFiles
+	dst.AllowPathTraversalOnWrite = opts.pathTraversal
+	dst.DisableOverwrite = opts.keepOldFiles
 	dst.MaxUnpackSize = opts.maxUnpackSize
 
 	desc, err := doPull(ctx, src, dst, copyOptions, metadataHandler, statusHandler, opts, cleanup)
@@ -325,8 +325,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	var configPath, configMediaType string
 	var err error
 
-	if po.ManifestConfigRef != "" {
-		configPath, configMediaType, err = fileref.Parse(po.ManifestConfigRef, "")
+	if po.manifestConfigRef != "" {
+		configPath, configMediaType, err = fileref.Parse(po.manifestConfigRef, "")
 		if err != nil {
 			return ocispec.Descriptor{}, err
 		}
@@ -369,7 +369,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if err != nil {
 			return nil, err
 		}
-		if subject != nil && po.IncludeSubject {
+		if subject != nil && po.includeSubject {
 			nodes = append(nodes, *subject)
 		}
 		// configIndex is the position of the config in nodes, or -1.
@@ -445,7 +445,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if _, loaded := reported.LoadOrStore(desc.Digest.String()+path, true); loaded {
 			return nil
 		}
-		return metadataHandler.OnFilePulled(name, po.Output, desc, po.Path)
+		return metadataHandler.OnFilePulled(name, po.output, desc, po.Path)
 	}
 	opts.PostCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if config := titledConfig.Load(); config != nil && content.Equal(desc, *config) && desc.Annotations[ocispec.AnnotationTitle] == configPath {
@@ -470,7 +470,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 			// create their parent directories implicitly; this is what
 			// restores empty directories.
 			if dirPath, ok := s.Annotations[descriptor.AnnotationDirectoryPath]; ok {
-				if err = restoreDirectory(po.Output, dirPath, po.PathTraversal, cleanup); err != nil {
+				if err = restoreDirectory(po.output, dirPath, po.pathTraversal, cleanup); err != nil {
 					return err
 				}
 			}
