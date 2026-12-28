@@ -336,7 +336,7 @@ func (remo *Remote) readSecret(cmd *cobra.Command) error {
 		// Prompt for credential
 		secret, err := io.ReadAll(orasio.NewContextReader(cmd.Context(), cmd.InOrStdin()))
 		if err != nil {
-			return err
+			return &inputReadError{err: err}
 		}
 		remo.Secret = strings.TrimSuffix(string(secret), "\n")
 		remo.Secret = strings.TrimSuffix(remo.Secret, "\r")

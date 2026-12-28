@@ -215,17 +215,24 @@ func readLine(ctx context.Context, in io.Reader, outWriter io.Writer, prompt str
 	var bytes []byte
 	var err error
 	if f, ok := in.(*os.File); silent && ok && term.IsTerminal(int(f.Fd())) {
+		fd := int(f.Fd())
+		state, stateErr := term.GetState(fd)
+		if stateErr != nil {
+			return "", stateErr
+		}
 		type result struct {
 			bytes []byte
 			err   error
 		}
 		done := make(chan result, 1)
 		go func() {
-			b, err := term.ReadPassword(int(f.Fd()))
+			b, err := term.ReadPassword(fd)
 			done <- result{bytes: b, err: err}
 		}()
 		select {
 		case <-ctx.Done():
+			// ReadPassword restores echo in a defer that never runs on this path.
+			_ = term.Restore(fd, state)
 			return "", ctx.Err()
 		case r := <-done:
 			bytes, err = r.bytes, r.err

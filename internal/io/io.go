@@ -101,22 +101,23 @@ type readResult struct {
 // underlying reader, which may be a pipe or terminal that never yields data.
 type contextReader struct {
 	ctx     context.Context
+	r       io.Reader
 	chunks  chan readResult
 	pending []byte
 	err     error
 }
 
-// NewContextReader returns a reader that stops reading when ctx is done.
+// NewContextReader returns a reader that stops reading when ctx is done. The
+// background read starts on the first Read, so an unused reader never consumes
+// input.
 func NewContextReader(ctx context.Context, r io.Reader) io.Reader {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cr := &contextReader{
-		ctx:    ctx,
-		chunks: make(chan readResult, 1),
+	return &contextReader{
+		ctx: ctx,
+		r:   r,
 	}
-	go cr.readLoop(r)
-	return cr
 }
 
 func (cr *contextReader) readLoop(r io.Reader) {
@@ -145,6 +146,13 @@ func (cr *contextReader) readLoop(r io.Reader) {
 func (cr *contextReader) Read(p []byte) (int, error) {
 	if cr.err != nil {
 		return 0, cr.err
+	}
+	if cr.chunks == nil {
+		if err := cr.ctx.Err(); err != nil {
+			return 0, err
+		}
+		cr.chunks = make(chan readResult, 1)
+		go cr.readLoop(cr.r)
 	}
 	for len(cr.pending) == 0 {
 		select {

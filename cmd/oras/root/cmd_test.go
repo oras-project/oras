@@ -16,10 +16,14 @@ limitations under the License.
 package root
 
 import (
+	"errors"
 	"io"
+	"io/fs"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/spf13/cobra"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
@@ -98,4 +102,44 @@ func TestUsageErrorsExitWithCode2(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInputErrorsExitWithCode1(t *testing.T) {
+	t.Run("stdin secret read failure", func(t *testing.T) {
+		wantErr := errors.New("stdin read failed")
+		cmd := New()
+		cmd.SetIn(iotest.ErrReader(wantErr))
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{
+			"login", "--plain-http", "-u", "alice", "--password-stdin",
+			"--registry-config", filepath.Join(t.TempDir(), "config.json"),
+			"localhost:5000",
+		})
+		err := cmd.Execute()
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("Execute() error = %v, want %v", err, wantErr)
+		}
+		if got := oerrors.ExitCode(err); got != oerrors.ExitCodeError {
+			t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeError)
+		}
+	})
+
+	t.Run("unreadable annotation file", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.json")
+		cmd := New()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{
+			"push", "--plain-http", "--annotation-file", missing,
+			"localhost:5000/repo:v1", "file.txt",
+		})
+		err := cmd.Execute()
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("Execute() error = %v, want %v", err, fs.ErrNotExist)
+		}
+		if got := oerrors.ExitCode(err); got != oerrors.ExitCodeError {
+			t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeError)
+		}
+	})
 }
