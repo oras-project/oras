@@ -20,18 +20,24 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 )
 
@@ -361,12 +367,151 @@ func Test_pushManifestCmd_invalidMediaType(t *testing.T) {
 			if err := os.WriteFile(manifestPath, []byte(tt.manifest), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			layoutDir := filepath.Join(dir, "layout")
 			cmd := pushCmd()
-			cmd.SetArgs(append([]string{"--oci-layout", filepath.Join(dir, "layout") + ":v1", manifestPath}, tt.flags...))
+			cmd.SetArgs(append([]string{"--oci-layout", layoutDir + ":v1", manifestPath}, tt.flags...))
 
 			if err := cmd.Execute(); !errors.Is(err, errdef.ErrInvalidMediaType) {
 				t.Fatalf("got %v, want %v", err, errdef.ErrInvalidMediaType)
 			}
+			if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
+				t.Fatalf("layout directory %q should not be created on invalid media type, statErr=%v", layoutDir, statErr)
+			}
 		})
 	}
+}
+
+func Test_pushManifestCmd_digestReference(t *testing.T) {
+	ctx := t.Context()
+	manifestBytes := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`)
+	manifestFile := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(manifestFile, manifestBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifestDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, manifestBytes)
+	wrong := digest.FromString("different manifest").String()
+
+	assertDigestMismatch := func(t *testing.T, err error) {
+		t.Helper()
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) ||
+			!strings.Contains(err.Error(), wrong) ||
+			!strings.Contains(err.Error(), manifestDesc.Digest.String()) ||
+			!strings.Contains(err.Error(), "does not match the digest") {
+			t.Fatalf("got error %v, want digest mismatch *oerrors.Error mentioning %s and %s", err, wrong, manifestDesc.Digest)
+		}
+	}
+
+	t.Run("mismatched digest fails before creating new layout", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		cmd := pushCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--oci-layout", layoutDir + "@" + wrong + ",extra", manifestFile})
+
+		assertDigestMismatch(t, cmd.Execute())
+		if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
+			t.Fatalf("layout directory %q should not be created on digest mismatch, statErr=%v", layoutDir, statErr)
+		}
+	})
+
+	t.Run("mismatched digest leaves existing layout untouched", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		if _, err := oci.New(layoutDir); err != nil {
+			t.Fatal(err)
+		}
+		indexPath := filepath.Join(layoutDir, "index.json")
+		beforeIndex, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := pushCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--oci-layout", layoutDir + "@" + wrong + ",extra", manifestFile})
+
+		assertDigestMismatch(t, cmd.Execute())
+
+		afterIndex, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(beforeIndex, afterIndex) {
+			t.Fatalf("index.json modified on digest mismatch:\nbefore: %s\nafter:  %s", beforeIndex, afterIndex)
+		}
+		blobPath := filepath.Join(layoutDir, "blobs", "sha256", manifestDesc.Digest.Encoded())
+		if _, statErr := os.Stat(blobPath); !os.IsNotExist(statErr) {
+			t.Fatalf("orphan manifest blob %q should not be written on digest mismatch, statErr=%v", blobPath, statErr)
+		}
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Resolve(ctx, "extra"); !errors.Is(err, errdef.ErrNotFound) {
+			t.Fatalf("Resolve(extra) error = %v, want %v", err, errdef.ErrNotFound)
+		}
+	})
+
+	t.Run("mismatched digest via oci-layout-path fails without writing", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		cmd := pushCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--oci-layout-path", layoutDir, wrong + ",extra", manifestFile})
+
+		assertDigestMismatch(t, cmd.Execute())
+		if _, statErr := os.Stat(layoutDir); !os.IsNotExist(statErr) {
+			t.Fatalf("layout directory %q should not be created on digest mismatch, statErr=%v", layoutDir, statErr)
+		}
+	})
+
+	t.Run("mismatched digest fails before contacting remote registry", func(t *testing.T) {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			http.Error(w, "unexpected request", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		u, err := url.Parse(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := pushCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--plain-http", u.Host + "/repo@" + wrong + ",extra", manifestFile})
+
+		assertDigestMismatch(t, cmd.Execute())
+		if got := requests.Load(); got != 0 {
+			t.Fatalf("remote registry received %d requests, want 0", got)
+		}
+	})
+
+	t.Run("matching digest pushes manifest and applies extra tag", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		cmd := pushCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--oci-layout", layoutDir + "@" + manifestDesc.Digest.String() + ",extra", manifestFile})
+
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("push with matching digest failed: %v", err)
+		}
+		store, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ref := range []string{manifestDesc.Digest.String(), "extra"} {
+			got, err := store.Resolve(ctx, ref)
+			if err != nil {
+				t.Fatalf("Resolve(%q) error = %v", ref, err)
+			}
+			if got.Digest != manifestDesc.Digest {
+				t.Fatalf("Resolve(%q) digest = %s, want %s", ref, got.Digest, manifestDesc.Digest)
+			}
+		}
+	})
 }
