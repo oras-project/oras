@@ -298,9 +298,7 @@ func doBackup(
 
 	copyGraphOpts := oras.DefaultCopyGraphOptions
 	copyGraphOpts.Concurrency = opts.Concurrency.Concurrency
-	copyGraphOpts.PreCopy = statusHandler.PreCopy
-	copyGraphOpts.PostCopy = statusHandler.PostCopy
-	copyGraphOpts.OnCopySkipped = statusHandler.OnCopySkipped
+	status.ApplyTo(statusHandler, &copyGraphOpts)
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyGraphOpts,
 	}

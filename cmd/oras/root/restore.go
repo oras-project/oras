@@ -335,9 +335,7 @@ func doRestore(
 	// prepare copy options
 	copyOpts := oras.DefaultCopyOptions
 	copyOpts.Concurrency = opts.Concurrency.Concurrency
-	copyOpts.PreCopy = statusHandler.PreCopy
-	copyOpts.PostCopy = statusHandler.PostCopy
-	copyOpts.OnCopySkipped = statusHandler.OnCopySkipped
+	status.ApplyTo(statusHandler, &copyOpts.CopyGraphOptions)
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyOpts.CopyGraphOptions,
 	}

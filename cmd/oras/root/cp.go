@@ -398,10 +398,7 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 
 	// Hook up handlers
 	counter := newCopyCounter(copyHandler)
-	extendedCopyGraphOptions.OnCopySkipped = counter.OnCopySkipped
-	extendedCopyGraphOptions.PreCopy = counter.PreCopy
-	extendedCopyGraphOptions.PostCopy = counter.PostCopy
-	extendedCopyGraphOptions.OnMounted = counter.OnMounted
+	status.ApplyTo(counter, &extendedCopyGraphOptions.CopyGraphOptions)
 	extendedCopyGraphOptions.FindSuccessors = counter.findSuccessors
 
 	rOpts := oras.DefaultResolveOptions

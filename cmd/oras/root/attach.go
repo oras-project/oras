@@ -272,9 +272,7 @@ func doAttach(ctx context.Context, opts *attachOptions, store *file.Store, memor
 	}
 	graphCopyOptions := oras.DefaultCopyGraphOptions
 	graphCopyOptions.Concurrency = opts.Concurrency.Concurrency
-	graphCopyOptions.OnCopySkipped = statusHandler.OnCopySkipped
-	graphCopyOptions.PreCopy = statusHandler.PreCopy
-	graphCopyOptions.PostCopy = statusHandler.PostCopy
+	status.ApplyTo(statusHandler, &graphCopyOptions)
 
 	packOpts := buildAttachPackOpts(opts, subject, descs)
 	packOpts.ConfigDescriptor = configDesc
