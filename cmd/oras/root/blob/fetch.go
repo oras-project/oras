@@ -87,14 +87,14 @@ the next pod mounts the volume.`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the target blob to fetch"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if opts.outputPath == "" && !opts.OutputDescriptor {
-				return errors.New("either `--output` or `--descriptor` must be provided")
+				return oerrors.Usage(errors.New("either `--output` or `--descriptor` must be provided"))
 			}
 
 			if opts.outputPath == "-" && opts.OutputDescriptor {
-				return errors.New("`--output -` cannot be used with `--descriptor` at the same time")
+				return oerrors.Usage(errors.New("`--output -` cannot be used with `--descriptor` at the same time"))
 			}
 			if opts.resume && (opts.outputPath == "" || opts.outputPath == "-") {
-				return errors.New("`--resume` requires `--output` to be a file path")
+				return oerrors.Usage(errors.New("`--resume` requires `--output` to be a file path"))
 			}
 			opts.RawReference = args[0]
 			if err := option.Parse(cmd, &opts); err != nil {

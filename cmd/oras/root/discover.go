@@ -93,7 +93,7 @@ func discoverCmd() *cobra.Command {
 				return err
 			}
 			if cmd.Flags().Changed("depth") && opts.depth < 1 {
-				return errors.New("depth value should be at least 1")
+				return oerrors.Usage(errors.New("depth value should be at least 1"))
 			}
 			// only show direct referrers for table format
 			if opts.FormatFlag == option.FormatTypeTable.Name {
@@ -108,7 +108,7 @@ func discoverCmd() *cobra.Command {
 				case option.FormatTypeTree.Name, option.FormatTypeJSON.Name, option.FormatTypeTable.Name:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "[DEPRECATED] --output is deprecated, try `--format %s` instead\n", opts.Format.Type)
 				default:
-					return errors.New("output type can only be tree, table or json")
+					return oerrors.Usage(errors.New("output type can only be tree, table or json"))
 				}
 			}
 			opts.DisableTTY(opts.Debug, false)

@@ -17,6 +17,7 @@ package root
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,9 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
+
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 func Test_loginCmd_interactiveStdin(t *testing.T) {
@@ -163,5 +167,38 @@ func Test_loginCmd_emptySecretFromStdin(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func Test_loginCmd_passwordStdinCanceled(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := loginCmd()
+	cmd.SetIn(pr)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{
+		"--plain-http",
+		"--registry-config", filepath.Join(t.TempDir(), "config.json"),
+		"-u", "alice",
+		"--password-stdin",
+		"localhost:5000",
+	})
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.ExecuteContext(ctx)
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("loginCmd() error = %v, want %v", err, context.Canceled)
+		}
+		if got := oerrors.ExitCode(err); got != oerrors.ExitCodeCanceled {
+			t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeCanceled)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("loginCmd() did not return after the context was canceled")
 	}
 }

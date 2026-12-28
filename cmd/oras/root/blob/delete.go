@@ -30,6 +30,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/registryutil"
 )
 
@@ -60,7 +61,7 @@ func deleteCmd() *cobra.Command {
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
 			if opts.OutputDescriptor && !opts.Force {
-				return errors.New("must apply --force to confirm the deletion if the descriptor is outputted")
+				return oerrors.Usage(errors.New("must apply --force to confirm the deletion if the descriptor is outputted"))
 			}
 			return option.Parse(cmd, &opts)
 		},
@@ -118,7 +119,7 @@ func doDeleteBlob(
 	}
 
 	prompt := fmt.Sprintf("Are you sure you want to delete the blob %q?", desc.Digest)
-	confirmed, err := opts.AskForConfirmation(cmd.InOrStdin(), prompt)
+	confirmed, err := opts.AskForConfirmation(orasio.NewContextReader(ctx, cmd.InOrStdin()), prompt)
 	if err != nil {
 		return err
 	}

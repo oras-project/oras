@@ -84,9 +84,9 @@ func fetchCmd() *cobra.Command {
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			switch {
 			case opts.outputPath == "-" && opts.FormatFlag != option.FormatTypeText.Name:
-				return fmt.Errorf("`--output -` cannot be used with `--format %s` at the same time", opts.FormatFlag)
+				return oerrors.Usage(fmt.Errorf("`--output -` cannot be used with `--format %s` at the same time", opts.FormatFlag))
 			case opts.outputPath == "-" && opts.OutputDescriptor:
-				return fmt.Errorf("`--descriptor` cannot be used with `--output -` at the same time")
+				return oerrors.Usage(fmt.Errorf("`--descriptor` cannot be used with `--output -` at the same time"))
 			}
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "format", "pretty"); err != nil {
 				return err

@@ -276,7 +276,7 @@ func CheckMutuallyExclusiveFlags(fs *pflag.FlagSet, exclusiveFlagSet ...string) 
 	changedFlags, _ := checkChangedFlags(fs, exclusiveFlagSet...)
 	if len(changedFlags) >= 2 {
 		flags := strings.Join(changedFlags, ", ")
-		return fmt.Errorf("%s cannot be used at the same time", flags)
+		return Usage(fmt.Errorf("%s cannot be used at the same time", flags))
 	}
 	return nil
 }
@@ -289,7 +289,23 @@ func CheckRequiredTogetherFlags(fs *pflag.FlagSet, requiredTogetherFlags ...stri
 	if unchangedCount != 0 && unchangedCount != len(requiredTogetherFlags) {
 		changed := strings.Join(changed, ", ")
 		unchanged := strings.Join(unchanged, ", ")
-		return fmt.Errorf("%s must be used in conjunction with %s", changed, unchanged)
+		return Usage(fmt.Errorf("%s must be used in conjunction with %s", changed, unchanged))
+	}
+	return nil
+}
+
+// CheckRequiredFlags returns a usage error when any of the named flags was not
+// set on the command line. Cobra validates required flags outside
+// FlagErrorFunc, so commands check them here to report exit code 2.
+func CheckRequiredFlags(fs *pflag.FlagSet, requiredFlags ...string) error {
+	var missing []string
+	for _, flag := range requiredFlags {
+		if !fs.Changed(flag) {
+			missing = append(missing, flag)
+		}
+	}
+	if len(missing) > 0 {
+		return Usage(fmt.Errorf(`required flag(s) "%s" not set`, strings.Join(missing, `", "`)))
 	}
 	return nil
 }

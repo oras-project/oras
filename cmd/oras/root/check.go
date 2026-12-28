@@ -159,7 +159,7 @@ because a layout can only show the referrers it holds.`, defaultMaxReferrerDepth
 			if len(args) > 0 {
 				base, extras, err := splitCheckReference(args[0], opts.IsOCILayout, opts.Path != "")
 				if err != nil {
-					return err
+					return oerrors.Usage(err)
 				}
 				opts.RawReference = base
 				opts.extraTags = extras

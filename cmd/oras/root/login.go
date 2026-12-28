@@ -16,6 +16,7 @@ limitations under the License.
 package root
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -119,7 +120,7 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 	if opts.Secret == "" {
 		if opts.Username == "" {
 			// prompt for username
-			username, err := readLine(cmd.InOrStdin(), opts.Printer, "Username: ", false)
+			username, err := readLine(ctx, cmd.InOrStdin(), opts.Printer, "Username: ", false)
 			if err != nil {
 				return err
 			}
@@ -127,14 +128,14 @@ func runLogin(cmd *cobra.Command, opts loginOptions) (err error) {
 		}
 		if opts.Username == "" {
 			// prompt for token
-			if opts.Secret, err = readLine(cmd.InOrStdin(), opts.Printer, "Token: ", true); err != nil {
+			if opts.Secret, err = readLine(ctx, cmd.InOrStdin(), opts.Printer, "Token: ", true); err != nil {
 				return err
 			} else if opts.Secret == "" {
 				return errors.New("token required")
 			}
 		} else {
 			// prompt for password
-			if opts.Secret, err = readLine(cmd.InOrStdin(), opts.Printer, "Password: ", true); err != nil {
+			if opts.Secret, err = readLine(ctx, cmd.InOrStdin(), opts.Printer, "Password: ", true); err != nil {
 				return err
 			} else if opts.Secret == "" {
 				return errors.New("password required")
@@ -209,16 +210,31 @@ func validateLoginResource(resource properties.Resource) error {
 	return nil
 }
 
-func readLine(in io.Reader, outWriter io.Writer, prompt string, silent bool) (string, error) {
+func readLine(ctx context.Context, in io.Reader, outWriter io.Writer, prompt string, silent bool) (string, error) {
 	_, _ = fmt.Fprint(outWriter, prompt)
 	var bytes []byte
 	var err error
 	if f, ok := in.(*os.File); silent && ok && term.IsTerminal(int(f.Fd())) {
-		if bytes, err = term.ReadPassword(int(f.Fd())); err == nil {
+		type result struct {
+			bytes []byte
+			err   error
+		}
+		done := make(chan result, 1)
+		go func() {
+			b, err := term.ReadPassword(int(f.Fd()))
+			done <- result{bytes: b, err: err}
+		}()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case r := <-done:
+			bytes, err = r.bytes, r.err
+		}
+		if err == nil {
 			_, err = fmt.Fprintln(outWriter)
 		}
 	} else {
-		bytes, err = orasio.ReadLine(in)
+		bytes, err = orasio.ReadLineContext(ctx, in)
 	}
 	if err != nil {
 		return "", err

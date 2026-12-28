@@ -102,7 +102,7 @@ When using --merge, only the manifests of the merged index are added. Its annota
 			opts.RawReference = args[0]
 			for _, manifestRef := range opts.removeArguments {
 				if !contentutil.IsDigest(manifestRef) {
-					return fmt.Errorf("remove: %s is not a digest", manifestRef)
+					return oerrors.Usage(fmt.Errorf("remove: %s is not a digest", manifestRef))
 				}
 			}
 			if err := option.Parse(cmd, &opts); err != nil {

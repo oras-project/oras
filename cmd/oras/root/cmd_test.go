@@ -74,6 +74,14 @@ func TestUsageErrorsExitWithCode2(t *testing.T) {
 		{"unknown flag", []string{"push", "--no-such-flag"}},
 		{"missing arguments", []string{"cp"}},
 		{"invalid option value", []string{"pull", "--format", "bogus", "localhost:5000/test:v1"}},
+		{"missing required output flag", []string{"backup", "localhost:5000/test:v1"}},
+		{"missing required input flag", []string{"restore", "localhost:5000/test:v1"}},
+		{"missing required artifact-type flag", []string{"attach", "localhost:5000/test:v1"}},
+		{"invalid discover depth", []string{"discover", "--depth", "0", "localhost:5000/test:v1"}},
+		{"blob fetch without output or descriptor", []string{"blob", "fetch", "localhost:5000/test:v1"}},
+		{"mutually exclusive cp flags", []string{"cp", "--referrers-only", "--include-referrers", "localhost:5000/test:v1", "localhost:5000/test:v2"}},
+		{"invalid maximum unpack size", []string{"pull", "--max-unpack-size", "nope", "localhost:5000/test:v1"}},
+		{"invalid limit", []string{"repo", "tags", "--limit", "-1", "localhost:5000/test"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -54,8 +54,12 @@ func TestCheckMutuallyExclusiveFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := CheckMutuallyExclusiveFlags(fs, tt.exclusiveFlagSet...); (err != nil) != tt.wantErr {
+			err := CheckMutuallyExclusiveFlags(fs, tt.exclusiveFlagSet...)
+			if (err != nil) != tt.wantErr {
 				t.Errorf("CheckMutuallyExclusiveFlags() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr && ExitCode(err) != ExitCodeUsage {
+				t.Errorf("CheckMutuallyExclusiveFlags() exit code = %d, want %d", ExitCode(err), ExitCodeUsage)
 			}
 		})
 	}
@@ -93,10 +97,34 @@ func TestCheckRequiredTogetherFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := CheckRequiredTogetherFlags(fs, tt.requiredTogetherFlags...); (err != nil) != tt.wantErr {
+			err := CheckRequiredTogetherFlags(fs, tt.requiredTogetherFlags...)
+			if (err != nil) != tt.wantErr {
 				t.Errorf("CheckRequiredTogetherFlags() error = %v, wantErr %v", err, tt.wantErr)
 			}
+			if tt.wantErr && ExitCode(err) != ExitCodeUsage {
+				t.Errorf("CheckRequiredTogetherFlags() exit code = %d, want %d", ExitCode(err), ExitCodeUsage)
+			}
 		})
+	}
+}
+
+func TestCheckRequiredFlags(t *testing.T) {
+	fs := &pflag.FlagSet{}
+	var output string
+	fs.StringVar(&output, "output", "", "output")
+	fs.Bool("present", false, "present")
+	if err := fs.Set("present", "true"); err != nil {
+		t.Fatalf("pflag.FlagSet.Set() error = %v", err)
+	}
+	if err := CheckRequiredFlags(fs, "present"); err != nil {
+		t.Errorf("CheckRequiredFlags(present) error = %v, want nil", err)
+	}
+	err := CheckRequiredFlags(fs, "output")
+	if err == nil {
+		t.Fatal("CheckRequiredFlags(output) error = nil, want required flag error")
+	}
+	if got := ExitCode(err); got != ExitCodeUsage {
+		t.Errorf("CheckRequiredFlags(output) exit code = %d, want %d", got, ExitCodeUsage)
 	}
 }
 

@@ -151,6 +151,9 @@ When a repository fails, the run stops and that repository is restored to the ta
   oras backup --output hello --concurrency 6 localhost:5000/hello:v1`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the artifacts to back up"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := oerrors.CheckRequiredFlags(cmd.Flags(), "output"); err != nil {
+				return err
+			}
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
@@ -158,7 +161,7 @@ When a repository fails, the run stops and that repository is restored to the ta
 			var err error
 			opts.sources, err = parseBackupSources(args)
 			if err != nil {
-				return err
+				return oerrors.Usage(err)
 			}
 			// parse output format
 			if strings.EqualFold(filepath.Ext(opts.output), ".tar") {
@@ -179,7 +182,6 @@ When a repository fails, the run stops and that repository is restored to the ta
 
 	// required flags
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "path to the target output, either a tar archive (*.tar) or a directory")
-	_ = cmd.MarkFlagRequired("output")
 	// optional flags
 	cmd.Flags().BoolVarP(&opts.includeReferrers, "include-referrers", "", false, "back up the artifact with its referrers (e.g., attestations, SBOMs)")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the backup process, fetching only manifests and without writing the output")
@@ -192,7 +194,7 @@ When a repository fails, the run stops and that repository is restored to the ta
 
 func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	if opts.output == "" {
-		return errors.New("the output path cannot be empty")
+		return oerrors.Usage(errors.New("the output path cannot be empty"))
 	}
 	startTime := time.Now() // start timing the backup process
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
