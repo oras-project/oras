@@ -100,6 +100,7 @@ the next pod mounts the volume.`,
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			opts.ParseLayoutPathBlobReference()
 			opts.DisableTTY(opts.Debug, opts.outputPath == "-")
 			return nil
 		},
