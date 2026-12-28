@@ -31,6 +31,7 @@ func Cmd() *cobra.Command {
 		fetchCmd(),
 		fetchConfigCmd(),
 		pushCmd(),
+		updateCmd(),
 		index.Cmd(),
 	)
 	return cmd
