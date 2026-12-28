@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 // discoverNode mirrors the JSON shape of a node in the discover output.
@@ -52,7 +53,7 @@ func TestDiscoverHandler_Render(t *testing.T) {
 	}
 
 	buf := &bytes.Buffer{}
-	handler := NewDiscoverHandler(buf, subject, path)
+	handler := NewDiscoverHandler(buf, output.PrintPrettyJSON, subject, path)
 	if err := handler.OnDiscovered(signature, subject); err != nil {
 		t.Fatalf("OnDiscovered(signature) error = %v, want nil", err)
 	}
@@ -89,7 +90,7 @@ func TestDiscoverHandler_Render_noReferrers(t *testing.T) {
 		Size:      100,
 	}
 	buf := &bytes.Buffer{}
-	handler := NewDiscoverHandler(buf, subject, "localhost:5000/test")
+	handler := NewDiscoverHandler(buf, output.PrintPrettyJSON, subject, "localhost:5000/test")
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v, want nil", err)
 	}
@@ -109,7 +110,7 @@ func TestDiscoverHandler_OnDiscovered_unknownSubject(t *testing.T) {
 		Digest:    testDigest,
 		Size:      100,
 	}
-	handler := NewDiscoverHandler(&bytes.Buffer{}, subject, "localhost:5000/test")
+	handler := NewDiscoverHandler(&bytes.Buffer{}, output.PrintPrettyJSON, subject, "localhost:5000/test")
 
 	referrer := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",

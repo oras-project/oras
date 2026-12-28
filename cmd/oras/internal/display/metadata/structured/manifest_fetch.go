@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"encoding/json"
@@ -27,21 +27,20 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
-// manifestFetchHandler handles JSON metadata output for manifest fetch events.
+// manifestFetchHandler handles structured metadata output for manifest fetch events.
 type manifestFetchHandler struct {
-	template string
-	out      io.Writer
-	logger   *slog.Logger
+	out    io.Writer
+	encode output.Encoder
+	logger *slog.Logger
 }
 
 // NewManifestFetchHandler creates a new handler for manifest fetch events.
-// Content that cannot be parsed is passed to the template as null and logged
-// as a warning.
-func NewManifestFetchHandler(out io.Writer, template string, logger *slog.Logger) metadata.ManifestFetchHandler {
+// Content that cannot be parsed is reported as null and logged as a warning.
+func NewManifestFetchHandler(out io.Writer, encode output.Encoder, logger *slog.Logger) metadata.ManifestFetchHandler {
 	return &manifestFetchHandler{
-		template: template,
-		out:      out,
-		logger:   logger,
+		out:    out,
+		encode: encode,
+		logger: logger,
 	}
 }
 
@@ -52,5 +51,5 @@ func (h *manifestFetchHandler) OnFetched(path string, desc ocispec.Descriptor, c
 		h.logger.Warn(fmt.Sprintf("the content of %s cannot be parsed as a JSON object, so it is reported as null: %v", path, err))
 		manifest = nil
 	}
-	return output.ParseAndWrite(h.out, model.NewFetched(path, desc, manifest), h.template)
+	return h.encode(h.out, model.NewFetched(path, desc, manifest))
 }

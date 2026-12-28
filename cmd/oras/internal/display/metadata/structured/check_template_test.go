@@ -13,18 +13,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
 	"testing"
 
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
-func TestCheckHandler_Render(t *testing.T) {
+func TestCheckHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewCheckHandler(buf, "{{.ok}} {{.complete}} {{(index .artifacts 0).verified}}")
+	handler := NewCheckHandler(buf, output.TemplateEncoder("{{.ok}} {{.complete}} {{(index .artifacts 0).verified}}"))
 	result := model.NewCheckResult()
 	result.Verified = 3
 	if err := handler.OnChecked(&model.Check{Complete: true, Artifacts: []model.CheckedArtifact{{CheckResult: result}}}); err != nil {
@@ -39,7 +40,7 @@ func TestCheckHandler_Render(t *testing.T) {
 }
 
 func TestCheckHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewCheckHandler(&bytes.Buffer{}, "{{.ok")
+	handler := NewCheckHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.ok"))
 	if err := handler.OnChecked(&model.Check{}); err != nil {
 		t.Fatalf("OnChecked() error = %v", err)
 	}

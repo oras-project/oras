@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -22,11 +22,12 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 func TestAttachHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewAttachHandler(buf)
+	handler := NewAttachHandler(buf, output.PrintPrettyJSON)
 
 	root := ocispec.Descriptor{
 		MediaType:    "application/vnd.oci.image.manifest.v1+json",

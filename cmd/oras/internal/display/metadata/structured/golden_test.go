@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -28,6 +28,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 var updateGolden = flag.Bool("update", false, "update the golden JSON files")
@@ -35,7 +36,7 @@ var updateGolden = flag.Bool("update", false, "update the golden JSON files")
 // TestJSONHandlers_Golden locks the --format json output of each command.
 // Update the files with:
 //
-//	go test ./cmd/oras/internal/display/metadata/json -run TestJSONHandlers_Golden -update
+//	go test ./cmd/oras/internal/display/metadata/structured -run TestJSONHandlers_Golden -update
 func TestJSONHandlers_Golden(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -85,7 +86,7 @@ func goldenManifestDesc() ocispec.Descriptor {
 func renderAttachGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewAttachHandler(&buf)
+	handler := NewAttachHandler(&buf, output.PrintPrettyJSON)
 	subject := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
 		Digest:    "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
@@ -103,7 +104,7 @@ func renderAttachGolden(t *testing.T) string {
 func renderManifestFetchGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewManifestFetchHandler(&buf, slog.New(slog.DiscardHandler))
+	handler := NewManifestFetchHandler(&buf, output.PrintPrettyJSON, slog.New(slog.DiscardHandler))
 	if err := handler.OnFetched(
 		"localhost:5000/test",
 		goldenManifestDesc(),
@@ -117,7 +118,7 @@ func renderManifestFetchGolden(t *testing.T) string {
 func renderPullGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewPullHandler(&buf, "localhost:5000/test")
+	handler := NewPullHandler(&buf, output.PrintPrettyJSON, "localhost:5000/test")
 	outputDir := t.TempDir()
 	handler.OnPulled(&option.Target{}, goldenManifestDesc())
 	fileDesc := ocispec.Descriptor{
@@ -148,7 +149,7 @@ func renderPullGolden(t *testing.T) string {
 func renderPushGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewPushHandler(&buf)
+	handler := NewPushHandler(&buf, output.PrintPrettyJSON)
 	opts := &option.Target{
 		RawReference: "localhost:5000/test:v1.0.0",
 		Path:         "localhost:5000/test",
@@ -166,7 +167,7 @@ func renderPushGolden(t *testing.T) string {
 func renderCheckGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewCheckHandler(&buf)
+	handler := NewCheckHandler(&buf, output.PrintPrettyJSON)
 	result := &model.Check{OK: true, Complete: true, Artifacts: []model.CheckedArtifact{{
 		Reference:   "localhost:5000/hello@sha256:abc",
 		Tags:        []string{"v1"},
@@ -198,7 +199,7 @@ func renderDiscoverGolden(t *testing.T) string {
 		Size:         300,
 		ArtifactType: "application/vnd.example.sbom",
 	}
-	handler := NewDiscoverHandler(&buf, subject, "localhost:5000/test")
+	handler := NewDiscoverHandler(&buf, output.PrintPrettyJSON, subject, "localhost:5000/test")
 	if err := handler.OnDiscovered(signature, subject); err != nil {
 		t.Fatalf("OnDiscovered(signature) error = %v", err)
 	}
@@ -214,7 +215,7 @@ func renderDiscoverGolden(t *testing.T) string {
 func renderRepoListGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewRepoListHandler(&buf, "localhost:5000")
+	handler := NewRepoListHandler(&buf, output.PrintPrettyJSON, "localhost:5000")
 	for _, repo := range []string{"team/app", "team/app/sub"} {
 		if err := handler.OnRepositoryListed(repo); err != nil {
 			t.Fatalf("OnRepositoryListed(%q) error = %v", repo, err)
@@ -229,7 +230,7 @@ func renderRepoListGolden(t *testing.T) string {
 func renderRepoTagsGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewRepoTagsHandler(&buf, "localhost:5000", "team/app")
+	handler := NewRepoTagsHandler(&buf, output.PrintPrettyJSON, "localhost:5000", "team/app")
 	for _, tag := range []string{"v1.0.0", "latest"} {
 		if err := handler.OnTagListed(tag); err != nil {
 			t.Fatalf("OnTagListed(%q) error = %v", tag, err)

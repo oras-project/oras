@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"io"
@@ -23,16 +23,16 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
-// checkHandler handles template metadata output for check command.
+// checkHandler handles structured metadata output for check command.
 type checkHandler struct {
-	out      io.Writer
-	template string
-	result   *model.Check
+	out    io.Writer
+	encode output.Encoder
+	result *model.Check
 }
 
-// NewCheckHandler creates a new template handler for check command.
-func NewCheckHandler(out io.Writer, template string) metadata.CheckHandler {
-	return &checkHandler{out: out, template: template}
+// NewCheckHandler creates a new handler for check command.
+func NewCheckHandler(out io.Writer, encode output.Encoder) metadata.CheckHandler {
+	return &checkHandler{out: out, encode: encode}
 }
 
 // OnChecked implements metadata.CheckHandler.
@@ -43,5 +43,5 @@ func (h *checkHandler) OnChecked(result *model.Check) error {
 
 // Render implements metadata.CheckHandler.
 func (h *checkHandler) Render() error {
-	return output.ParseAndWrite(h.out, h.result, h.template)
+	return h.encode(h.out, h.result)
 }

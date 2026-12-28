@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"io"
@@ -26,18 +26,20 @@ import (
 	"oras.land/oras/internal/contentutil"
 )
 
-// PushHandler handles JSON metadata output for push events.
+// PushHandler handles structured metadata output for push events.
 type PushHandler struct {
 	path   string
 	out    io.Writer
+	encode output.Encoder
 	tagged model.Tagged
 	root   ocispec.Descriptor
 }
 
 // NewPushHandler creates a new handler for push events.
-func NewPushHandler(out io.Writer) metadata.PushHandler {
+func NewPushHandler(out io.Writer, encode output.Encoder) metadata.PushHandler {
 	return &PushHandler{
-		out: out,
+		out:    out,
+		encode: encode,
 	}
 }
 
@@ -61,5 +63,5 @@ func (ph *PushHandler) OnCopied(opts *option.Target, root ocispec.Descriptor) er
 
 // Render implements PushHandler.
 func (ph *PushHandler) Render() error {
-	return output.PrintPrettyJSON(ph.out, model.NewPush(ph.root, ph.path, ph.tagged.Tags()))
+	return ph.encode(ph.out, model.NewPush(ph.root, ph.path, ph.tagged.Tags()))
 }

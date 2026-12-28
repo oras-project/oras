@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
@@ -21,17 +21,12 @@ import (
 	"testing"
 
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
-func TestNewPushHandler(t *testing.T) {
-	if got := NewPushHandler(&bytes.Buffer{}, "{{.reference}}"); got == nil {
-		t.Fatal("NewPushHandler() returned nil")
-	}
-}
-
-func TestPushHandler_Render(t *testing.T) {
+func TestPushHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf, "{{.reference}}|{{range .referenceAsTags}}{{.}} {{end}}").(*PushHandler)
+	handler := NewPushHandler(buf, output.TemplateEncoder("{{.reference}}|{{range .referenceAsTags}}{{.}} {{end}}")).(*PushHandler)
 
 	if err := handler.OnTagged(testDescriptor, "v1.0.0"); err != nil {
 		t.Fatalf("OnTagged() error = %v, want nil", err)
@@ -58,7 +53,7 @@ func TestPushHandler_Render(t *testing.T) {
 
 // A digest reference is not a tag, so OnCopied must not record it as one.
 func TestPushHandler_OnCopied_digestReferenceIsNotTagged(t *testing.T) {
-	handler := NewPushHandler(&bytes.Buffer{}, "{{.reference}}").(*PushHandler)
+	handler := NewPushHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}")).(*PushHandler)
 
 	opts := &option.Target{
 		RawReference: "localhost:5000/test@" + testDigest,
@@ -75,7 +70,7 @@ func TestPushHandler_OnCopied_digestReferenceIsNotTagged(t *testing.T) {
 
 // An empty raw reference means nothing was tagged.
 func TestPushHandler_OnCopied_noReference(t *testing.T) {
-	handler := NewPushHandler(&bytes.Buffer{}, "{{.reference}}").(*PushHandler)
+	handler := NewPushHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}")).(*PushHandler)
 
 	opts := &option.Target{Path: "localhost:5000/test"}
 	if err := handler.OnCopied(opts, testDescriptor); err != nil {
@@ -89,8 +84,8 @@ func TestPushHandler_OnCopied_noReference(t *testing.T) {
 	}
 }
 
-func TestPushHandler_OnTagged(t *testing.T) {
-	handler := NewPushHandler(&bytes.Buffer{}, "{{.reference}}").(*PushHandler)
+func TestPushHandler_OnTagged_template(t *testing.T) {
+	handler := NewPushHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}")).(*PushHandler)
 
 	for _, tag := range []string{"v1.0.0", "latest"} {
 		if err := handler.OnTagged(testDescriptor, tag); err != nil {
@@ -106,7 +101,7 @@ func TestPushHandler_OnTagged(t *testing.T) {
 }
 
 func TestPushHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewPushHandler(&bytes.Buffer{}, "{{.reference")
+	handler := NewPushHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference"))
 	if err := handler.Render(); err == nil {
 		t.Error("Render() error = nil, want an error for an unparsable template")
 	}
@@ -117,7 +112,7 @@ func TestPushHandler_Render_invalidTemplate(t *testing.T) {
 // repo ls.
 func TestPushHandler_Render_untaggedLen(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf, "{{len .referenceAsTags}}").(*PushHandler)
+	handler := NewPushHandler(buf, output.TemplateEncoder("{{len .referenceAsTags}}")).(*PushHandler)
 
 	if err := handler.OnCopied(&option.Target{Path: "localhost:5000/test"}, testDescriptor); err != nil {
 		t.Fatalf("OnCopied() error = %v, want nil", err)
@@ -133,9 +128,9 @@ func TestPushHandler_Render_untaggedLen(t *testing.T) {
 // `oras push localhost:5000/test` parses to a target whose raw reference is
 // the repository and whose reference is empty. Nothing was tagged, so no
 // reference must be reported as a tag.
-func TestPushHandler_Render_untaggedRawReference(t *testing.T) {
+func TestPushHandler_Render_untaggedRawReference_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf, "{{len .referenceAsTags}}").(*PushHandler)
+	handler := NewPushHandler(buf, output.TemplateEncoder("{{len .referenceAsTags}}")).(*PushHandler)
 
 	opts := &option.Target{
 		RawReference: "localhost:5000/test",

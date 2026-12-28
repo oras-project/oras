@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"io"
@@ -23,24 +23,30 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
-// checkHandler handles JSON metadata output for check command.
-type checkHandler struct {
+// repoListHandler handles structured metadata output for repo ls command.
+type repoListHandler struct {
 	out    io.Writer
-	result *model.Check
+	encode output.Encoder
+	model  *model.Repositories
 }
 
-// NewCheckHandler creates a new JSON handler for check command.
-func NewCheckHandler(out io.Writer) metadata.CheckHandler {
-	return &checkHandler{out: out}
+// NewRepoListHandler creates a new handler for repo ls events.
+func NewRepoListHandler(out io.Writer, encode output.Encoder, registry string) metadata.RepoListHandler {
+	return &repoListHandler{
+		out:    out,
+		encode: encode,
+		model:  model.NewRepositories(registry),
+	}
 }
 
-// OnChecked implements metadata.CheckHandler.
-func (h *checkHandler) OnChecked(result *model.Check) error {
-	h.result = result
+// OnRepositoryListed implements metadata.RepoListHandler.
+func (h *repoListHandler) OnRepositoryListed(repo string) error {
+	// Show the full repository name
+	h.model.AddRepository(repo)
 	return nil
 }
 
-// Render implements metadata.CheckHandler.
-func (h *checkHandler) Render() error {
-	return output.PrintPrettyJSON(h.out, h.result)
+// Render implements metadata.RepoListHandler.
+func (h *repoListHandler) Render() error {
+	return h.encode(h.out, h.model)
 }

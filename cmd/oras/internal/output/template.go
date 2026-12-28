@@ -35,6 +35,14 @@ func ValidateTemplate(templateStr string) error {
 	return err
 }
 
+// TemplateEncoder returns an Encoder that renders the object with templateStr.
+func TemplateEncoder(templateStr string) Encoder {
+	return func(out io.Writer, object any) error {
+		return ParseAndWrite(out, object, templateStr)
+	}
+}
+
+// ParseAndWrite renders the object to the writer with templateStr.
 func ParseAndWrite(out io.Writer, object any, templateStr string) error {
 	// parse template
 	t, err := parseTemplate(templateStr)

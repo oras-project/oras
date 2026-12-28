@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"io"
@@ -25,19 +25,21 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
-// PullHandler handles JSON metadata output for pull events.
+// PullHandler handles structured metadata output for pull events.
 type PullHandler struct {
 	path   string
 	pulled model.Pulled
 	out    io.Writer
+	encode output.Encoder
 	root   ocispec.Descriptor
 }
 
 // NewPullHandler returns a new handler for Pull events.
-func NewPullHandler(out io.Writer, path string) metadata.PullHandler {
+func NewPullHandler(out io.Writer, encode output.Encoder, path string) metadata.PullHandler {
 	return &PullHandler{
-		out:  out,
-		path: path,
+		out:    out,
+		encode: encode,
+		path:   path,
 	}
 }
 
@@ -59,5 +61,5 @@ func (ph *PullHandler) OnPulled(_ *option.Target, desc ocispec.Descriptor) {
 // Render implements metadata.PullHandler.
 func (ph *PullHandler) Render() error {
 	reference := model.NewDigestReference(ph.path, ph.root.Digest.String())
-	return output.PrintPrettyJSON(ph.out, model.NewPull(reference.Reference, ph.pulled.Files()))
+	return ph.encode(ph.out, model.NewPull(reference.Reference, ph.pulled.Files()))
 }

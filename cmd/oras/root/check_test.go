@@ -43,8 +43,8 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/spf13/cobra"
-	metajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/display/metadata/structured"
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
@@ -2379,7 +2379,7 @@ func Test_check_formatCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var out bytes.Buffer
-		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, []string{"v1"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		err = doCheck(ctx, cancellingStorage{ReadOnlyTarget: layout, cancel: cancel}, []string{"v1"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: structured.NewCheckHandler(&out, output.PrintPrettyJSON)})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
@@ -2393,7 +2393,7 @@ func Test_check_formatCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		var out bytes.Buffer
-		err := doCheckWholeLayout(ctx, b.dir, 1, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		err := doCheckWholeLayout(ctx, b.dir, 1, checkOutput{handler: structured.NewCheckHandler(&out, output.PrintPrettyJSON)})
 		if !errors.Is(err, context.Canceled) || strings.Count(err.Error(), "check stopped before it finished") != 1 {
 			t.Fatalf("err = %v, want one stopped check that wraps context.Canceled", err)
 		}
@@ -2461,7 +2461,7 @@ func checkRefsText(src oras.ReadOnlyTarget, refs []string) (string, error) {
 func checkRefsJSON(t *testing.T, src oras.ReadOnlyTarget, refs []string) (model.Check, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := doCheck(context.Background(), src, refs, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+	err := doCheck(context.Background(), src, refs, oras.DefaultResolveOptions, true, 0, checkOutput{handler: structured.NewCheckHandler(&out, output.PrintPrettyJSON)})
 	if out.Len() == 0 {
 		t.Fatalf("no JSON was written, err = %v", err)
 	}
@@ -2707,7 +2707,7 @@ func Test_check_multipleTags(t *testing.T) {
 		}
 		denied := errors.New("authentication required")
 		var out bytes.Buffer
-		err = doCheck(context.Background(), checkResolveFailTarget{ReadOnlyTarget: layout, ref: "v2", err: denied}, []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: metajson.NewCheckHandler(&out)})
+		err = doCheck(context.Background(), checkResolveFailTarget{ReadOnlyTarget: layout, ref: "v2", err: denied}, []string{"v1", "v2"}, oras.DefaultResolveOptions, true, 0, checkOutput{handler: structured.NewCheckHandler(&out, output.PrintPrettyJSON)})
 		if err == nil || !errors.Is(err, denied) || !strings.Contains(err.Error(), `failed to resolve "v2"`) {
 			t.Fatalf("err = %v, want the resolve error", err)
 		}

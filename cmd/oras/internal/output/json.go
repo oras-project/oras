@@ -22,6 +22,9 @@ import (
 	"io"
 )
 
+// Encoder writes the object to the writer in a structured format.
+type Encoder func(out io.Writer, object any) error
+
 // PrintPrettyJSON prints the object to the writer in JSON format.
 func PrintPrettyJSON(out io.Writer, object any) error {
 	encoder := json.NewEncoder(out)
