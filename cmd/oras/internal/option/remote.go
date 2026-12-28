@@ -109,6 +109,7 @@ type Remote struct {
 	warned                map[string]func(remote.Warning)
 	plainHTTP             func() (plainHTTP bool, enforced bool)
 	forceTLS              bool
+	warnOut               io.Writer
 	store                 credentials.Store
 	authCaches            *authCacheStore
 
@@ -239,7 +240,7 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 	fs.StringVarP(&remo.Username, remo.flagPrefix+usernameFlag, shortUser, "", description+"registry username")
 	fs.StringVarP(&remo.Secret, remo.flagPrefix+passwordFlag, shortPassword, "", description+"registry password or identity token")
 	fs.StringVar(&remo.Secret, remo.flagPrefix+identityTokenFlag, "", description+"registry identity token")
-	fs.BoolVar(&remo.Insecure, remo.flagPrefix+"insecure", false, "allow connections to "+description+"SSL registry without certs")
+	fs.BoolVar(&remo.Insecure, remo.flagPrefix+"insecure", false, "allow connections to "+description+"SSL registry without certs, falling back to plain HTTP if the registry does not support HTTPS")
 	plainHTTPFlagName := remo.flagPrefix + "plain-http"
 	plainHTTP := fs.Bool(plainHTTPFlagName, false, "allow insecure connections to "+description+"registry without SSL check")
 	remo.plainHTTP = func() (bool, bool) {
@@ -274,6 +275,7 @@ func (remo *Remote) SecretFromStdin() bool {
 
 // Parse tries to read password with optional cmd prompt.
 func (remo *Remote) Parse(cmd *cobra.Command) error {
+	remo.warnOut = cmd.ErrOrStderr()
 	if remo.containersRegistryConfig {
 		if err := remo.rejectRemovedRegistryFlags(cmd); err != nil {
 			return err
@@ -539,7 +541,8 @@ func (remo *Remote) newClientBuilderRegistry(registry string, common Common, log
 	props.Attributes.TokenFlow = properties.TokenFlowDistribution
 	// PlainHTTP is set before Build. Origin scoping reads the scheme from it,
 	// and an explicit --plain-http=false still overrides the localhost default.
-	props.Transport.PlainHTTP = remo.isPlainHTTP(parsed.Reference.Registry)
+	// --insecure falls back to plain HTTP when the registry does not speak TLS.
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(parsed.Reference.Registry, false)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
 	builder, err := remo.newClientBuilder(props, common, logger, nil)
@@ -569,7 +572,7 @@ func (remo *Remote) newClientBuilderRepository(reference string, common Common, 
 	// ClientBuilder defaults to OAuth2. Registries that only implement the
 	// distribution-spec token flow need this set explicitly.
 	props.Attributes.TokenFlow = properties.TokenFlowDistribution
-	props.Transport.PlainHTTP = remo.isPlainHTTP(props.Reference.Registry)
+	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, false)
 	remo.applyPrimaryTransportFlags(&props.Transport)
 
 	builder, err := remo.newClientBuilder(props, common, logger, nil)
@@ -615,7 +618,8 @@ func (remo *Remote) isPlainHTTP(registry string) bool {
 		return plainHTTP
 	}
 	// An explicit https:// scheme overrides the localhost plain-HTTP default.
-	// --insecure only skips certificate verification and does not select a scheme.
+	// --insecure does not select a scheme here; configuredPlainHTTP handles its
+	// fallback to plain HTTP.
 	if remo.forceTLS {
 		return false
 	}
