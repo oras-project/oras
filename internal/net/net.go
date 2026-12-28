@@ -32,9 +32,10 @@ type Dialer struct {
 	resolve         map[string]string
 }
 
-// Add adds an entry for DNS resolve. Host names are case-insensitive and IP
-// literals are canonicalized, so from matches the dialed host regardless of
-// case or IPv6 formatting.
+// Add adds an entry for DNS resolve. Host names are case-insensitive, a
+// trailing root dot does not change the host, and IP literals are
+// canonicalized, so from matches the dialed host regardless of case, a
+// trailing dot, or IPv6 formatting.
 func (d *Dialer) Add(from string, fromPort int, to net.IP, toPort int) {
 	if d.resolve == nil {
 		d.resolve = make(map[string]string)
@@ -55,7 +56,7 @@ func normalizeHost(host string) string {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return addr.String()
 	}
-	return strings.ToLower(host)
+	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
 func normalizeAddr(addr string) string {
