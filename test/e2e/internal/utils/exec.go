@@ -47,6 +47,7 @@ type ExecOption struct {
 	args    []string
 	workDir string
 	timeout time.Duration
+	env     []string
 
 	stdin    io.Reader
 	stdout   []match.Matcher
@@ -122,6 +123,12 @@ func (opts *ExecOption) WithDescription(text string) *ExecOption {
 // WithWorkDir sets working directory for the execution.
 func (opts *ExecOption) WithWorkDir(path string) *ExecOption {
 	opts.workDir = path
+	return opts
+}
+
+// WithEnv adds environment variables, in the form "key=value", for the execution.
+func (opts *ExecOption) WithEnv(env ...string) *ExecOption {
+	opts.env = append(opts.env, env...)
 	return opts
 }
 
@@ -226,6 +233,12 @@ func (opts *ExecOption) Exec() *gexec.Session {
 	cmd.Stdin = opts.stdin
 	if len(opts.args) > 0 && (opts.args[0] == "backup" || opts.args[0] == "restore") {
 		cmd.Env = BackupRestoreEnv()
+	}
+	if len(opts.env) > 0 {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, opts.env...)
 	}
 	if opts.workDir != "" {
 		// switch working directory

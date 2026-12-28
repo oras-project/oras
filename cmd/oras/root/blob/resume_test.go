@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -117,6 +120,7 @@ type resumeFixture struct {
 func newResumeFixture(t *testing.T) *resumeFixture {
 	t.Helper()
 	t.Setenv("ORAS_CACHE", "")
+	cacheDir := testutils.SetUserCacheDir(t)
 	server := &blobServer{blob: bytes.Repeat([]byte("0123456789"), 10)}
 	ts := httptest.NewServer(server)
 	t.Cleanup(ts.Close)
@@ -128,7 +132,7 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 	dgst := digest.FromBytes(server.blob)
 	f := &resumeFixture{server: server, origin: repo, output: filepath.Join(t.TempDir(), "blob")}
 	f.logger, f.logs = logrustest.NewNullLogger()
-	f.partial = filepath.Join(filepath.Dir(f.output), ".oras-partial-"+digest.FromString("blob\n"+dgst.String()).Encoded())
+	f.partial = filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded()+".partial")
 	f.opts.Reference = dgst.String()
 	f.opts.outputPath = f.output
 	f.opts.resume = true
@@ -148,6 +152,9 @@ func (f *resumeFixture) fetch(t *testing.T) error {
 
 func (f *resumeFixture) writePartial(t *testing.T, data []byte) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(f.partial), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(f.partial, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -403,5 +410,76 @@ func Test_fetchCmd_resumeRequiresFile(t *testing.T) {
 		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "`--resume` requires") {
 			t.Errorf("%v error = %v, want a --resume usage error", args, err)
 		}
+	}
+}
+
+func Test_doResumableFetch_otherOutput(t *testing.T) {
+	f := newResumeFixture(t)
+	f.server.cutAt = 40
+	if err := f.fetch(t); err == nil {
+		t.Fatal("interrupted fetch succeeded")
+	}
+
+	// the partial file belongs to the blob, not to the output path
+	f.server.cutAt = 0
+	f.output = filepath.Join(t.TempDir(), "other")
+	f.opts.outputPath = f.output
+	if err := f.fetch(t); err != nil {
+		t.Fatal(err)
+	}
+	f.checkFetched(t)
+	f.checkRanges(t, "", "bytes=40-99")
+}
+
+func Test_doResumableFetch_partialDirUnusable(t *testing.T) {
+	f := newResumeFixture(t)
+	t.Setenv(output.PartialDirEnv, "relative")
+	err := f.fetch(t)
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, output.PartialDirEnv) {
+		t.Fatalf("fetch() error = %v, want a recommendation to set %s", err, output.PartialDirEnv)
+	}
+	if !errors.Is(err, output.ErrPartialDirUnusable) {
+		t.Errorf("fetch() error = %v, want %v", err, output.ErrPartialDirUnusable)
+	}
+}
+
+// A blob saved under its digest in the directory for partial downloads is not
+// mistaken for its partial file.
+func Test_doResumableFetch_outputInPartialDir(t *testing.T) {
+	f := newResumeFixture(t)
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(output.PartialDirEnv, dir)
+	dgst := digest.FromBytes(f.server.blob)
+	f.partial = filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial")
+	f.output = filepath.Join(dir, "sha256-"+dgst.Encoded())
+	f.opts.outputPath = f.output
+	if err := f.fetch(t); err != nil {
+		t.Fatal(err)
+	}
+	f.checkFetched(t)
+}
+
+func Test_doResumableFetch_partialDirShared(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the directory is not checked on Windows")
+	}
+	f := newResumeFixture(t)
+	dir := filepath.Join(t.TempDir(), "partial")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// e.g. after Kubernetes applied the fsGroup of a pod to the volume
+	if err := os.Chmod(dir, 0770); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(output.PartialDirEnv, dir)
+	err := f.fetch(t)
+	var oerr *oerrors.Error
+	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "fsGroupChangePolicy") {
+		t.Fatalf("fetch() error = %v, want a recommendation about fsGroupChangePolicy", err)
 	}
 }

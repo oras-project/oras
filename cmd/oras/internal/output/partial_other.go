@@ -19,11 +19,8 @@ package output
 
 import "io/fs"
 
-// openNoFollowFlag is not available on this platform. openPartialFile checks the
-// identity of the opened file instead.
-const openNoFollowFlag = 0
-
-// checkOwner is not available on this platform.
-func checkOwner(fs.FileInfo, int) error {
+// checkPrivateDir is not available on this platform, where the user cache
+// directory is private to the user by default (e.g. %LocalAppData% on Windows).
+func checkPrivateDir(fs.FileInfo, int) error {
 	return nil
 }
