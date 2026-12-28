@@ -60,32 +60,19 @@ type PullHandler interface {
 	OnNodeSkipped(desc ocispec.Descriptor) error
 }
 
+// CopyStatusHandler handles status output for commands that copy artifacts,
+// such as backup and restore.
+type CopyStatusHandler interface {
+	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
+	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
+	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
+	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
+}
+
 // CopyHandler handles status output for cp command.
 type CopyHandler interface {
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
+	CopyStatusHandler
 	OnMounted(ctx context.Context, desc ocispec.Descriptor) error
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-}
-
-// BackupHandler handles status output for backup command.
-type BackupHandler interface {
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
-}
-
-// RestoreHandler handles status output for restore command.
-type RestoreHandler interface {
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
 }
 
 // ManifestPushHandler handles status output for manifest push command.
@@ -116,8 +103,7 @@ type BlobPushHandler interface {
 	OnBlobExists() error
 	OnBlobUploading() error
 	OnBlobUploaded() error
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
+	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
 }
 
 // CheckHandler handles status output for check command.

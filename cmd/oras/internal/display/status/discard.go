@@ -180,13 +180,3 @@ func (DiscardHandler) OnBlobUploading() error {
 func (DiscardHandler) OnBlobUploaded() error {
 	return nil
 }
-
-// StartTracking implements BlobPushHandler.
-func (DiscardHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	return gt, nil
-}
-
-// StopTracking implements BlobPushHandler.
-func (DiscardHandler) StopTracking() error {
-	return nil
-}

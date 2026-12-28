@@ -176,12 +176,12 @@ func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 }
 
 func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.GraphTarget, desc ocispec.Descriptor, r io.Reader) (err error) {
-	gt, err := statusHandler.StartTracking(t)
+	gt, stopTrack, err := statusHandler.TrackTarget(t)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		stopErr := statusHandler.StopTracking()
+		stopErr := stopTrack()
 		if err == nil {
 			err = stopErr
 		}

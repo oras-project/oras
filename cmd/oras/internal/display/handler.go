@@ -232,7 +232,7 @@ func NewCopyHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fetch
 }
 
 // NewBackupHandler returns backup handlers.
-func NewBackupHandler(printer *output.Printer, tty *os.File, repos []string, fetcher fetcher.Fetcher, dryRun bool) (status.BackupHandler, metadata.BackupHandler) {
+func NewBackupHandler(printer *output.Printer, tty *os.File, repos []string, fetcher fetcher.Fetcher, dryRun bool) (status.CopyStatusHandler, metadata.BackupHandler) {
 	if tty != nil {
 		return status.NewTTYBackupHandler(tty, fetcher), text.NewBackupHandler(repos, printer, dryRun)
 	}
@@ -240,7 +240,7 @@ func NewBackupHandler(printer *output.Printer, tty *os.File, repos []string, fet
 }
 
 // NewRestoreHandler returns restore handlers.
-func NewRestoreHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fetcher, dryRun bool) (status.RestoreHandler, metadata.RestoreHandler) {
+func NewRestoreHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fetcher, dryRun bool) (status.CopyStatusHandler, metadata.RestoreHandler) {
 	if tty != nil {
 		return status.NewTTYRestoreHandler(tty, fetcher), text.NewRestoreHandler(printer, dryRun)
 	}

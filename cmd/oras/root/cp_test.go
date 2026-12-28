@@ -32,6 +32,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
@@ -153,6 +154,61 @@ func Test_doCopy(t *testing.T) {
 	// validate
 	if got, want := recorder.Snapshot(), []string{"PreCopy", "PostCopy"}; !slices.Equal(got, want) {
 		t.Errorf("handler calls = %v, want %v", got, want)
+	}
+}
+
+// failingStatusHandler returns preCopyErr before a node is copied and stopErr
+// when tracking stops.
+type failingStatusHandler struct {
+	discardCopyHandler
+	preCopyErr error
+	stopErr    error
+}
+
+func (h *failingStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	return gt, func() error { return h.stopErr }, nil
+}
+
+func (h *failingStatusHandler) PreCopy(context.Context, ocispec.Descriptor) error {
+	return h.preCopyErr
+}
+
+func Test_stopTrackingError(t *testing.T) {
+	ctx := context.Background()
+	commands := map[string]func(t *testing.T, handler *failingStatusHandler) error{
+		"cp": func(_ *testing.T, handler *failingStatusHandler) error {
+			var opts copyOptions
+			opts.From.Reference = memDesc.Digest.String()
+			_, _, err := doCopy(ctx, handler, memStore, memory.New(), &opts)
+			return err
+		},
+		"backup": func(t *testing.T, handler *failingStatusHandler) error {
+			t.Helper()
+			dstRoot := t.TempDir()
+			dst, err := oci.New(dstRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: []backupSource{{repository: "example", tags: []string{"v1"}}}}
+			return doBackup(ctx, opts, logrus.New(), backupTestSources(newBackupTestSource(t)), dst, dstRoot, time.Now(), handler, &displaytest.RecordingBackupMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+		},
+		"restore": func(t *testing.T, handler *failingStatusHandler) error {
+			t.Helper()
+			opts := &restoreOptions{input: newRestoreTestTar(t), target: "localhost:5000/example"}
+			newTarget, _ := newRestoreTestTargets()
+			return doRestore(ctx, opts, logrus.New(), newTarget, time.Now(), handler, &displaytest.RecordingRestoreMetadataHandler{Recorder: &displaytest.CallRecorder{}})
+		},
+	}
+	copyErr, stopErr := errors.New("copy failed"), errors.New("stop failed")
+	for name, run := range commands {
+		t.Run(name, func(t *testing.T) {
+			if err := run(t, &failingStatusHandler{stopErr: stopErr}); !errors.Is(err, stopErr) {
+				t.Errorf("error = %v, want %v", err, stopErr)
+			}
+			if err := run(t, &failingStatusHandler{preCopyErr: copyErr, stopErr: stopErr}); !errors.Is(err, copyErr) || errors.Is(err, stopErr) {
+				t.Errorf("error = %v, want only %v", err, copyErr)
+			}
+		})
 	}
 }
 

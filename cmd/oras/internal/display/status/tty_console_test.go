@@ -91,7 +91,7 @@ func TestTTYCopyHandler_OnMounted(t *testing.T) {
 	}
 	defer func() { _ = child.Close() }()
 	ch := NewTTYCopyHandler(child, nil)
-	_, err = ch.StartTracking(&testGraphTarget{memory.New()})
+	_, stop, err := ch.TrackTarget(&testGraphTarget{memory.New()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,8 @@ func TestTTYCopyHandler_OnMounted(t *testing.T) {
 		t.Fatalf("OnMounted() should not return an error: %v", err)
 	}
 
-	if err = ch.StopTracking(); err != nil {
-		t.Fatalf("StopTracking() should not return an error: %v", err)
+	if err = stop(); err != nil {
+		t.Fatalf("stop() should not return an error: %v", err)
 	}
 
 	if err = testutils.MatchPipe(reader, child, "✓", "Mounted", strconv.FormatInt(mockFetcher.OciImage.Size, 10), "100.00%", mockFetcher.OciImage.Digest.String()); err != nil {
@@ -116,7 +116,7 @@ func TestTTYCopyHandler_OnCopySkipped(t *testing.T) {
 	}
 	defer func() { _ = child.Close() }()
 	ch := NewTTYCopyHandler(child, nil)
-	_, err = ch.StartTracking(&testGraphTarget{memory.New()})
+	_, stop, err := ch.TrackTarget(&testGraphTarget{memory.New()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +125,8 @@ func TestTTYCopyHandler_OnCopySkipped(t *testing.T) {
 		t.Errorf("OnCopySkipped() should not return an error: %v", err)
 	}
 
-	if err = ch.StopTracking(); err != nil {
-		t.Errorf("StopTracking() should not return an error: %v", err)
+	if err = stop(); err != nil {
+		t.Errorf("stop() should not return an error: %v", err)
 	}
 	if err = testutils.MatchPipe(reader, child, "Exists", "oci-image", strconv.FormatInt(mockFetcher.OciImage.Size, 10), "100.00%"); err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestTTYCopyHandler_PostCopy(t *testing.T) {
 	defer func() { _ = child.Close() }()
 	store := &testGraphTarget{memory.New()}
 	ch := NewTTYCopyHandler(child, store)
-	_, err = ch.StartTracking(store)
+	_, stop, err := ch.TrackTarget(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,8 +150,8 @@ func TestTTYCopyHandler_PostCopy(t *testing.T) {
 		t.Error("PostCopy() should return an error")
 	}
 
-	if err = ch.StopTracking(); err != nil {
-		t.Errorf("StopTracking() should not return an error: %v", err)
+	if err = stop(); err != nil {
+		t.Errorf("stop() should not return an error: %v", err)
 	}
 	if err = testutils.MatchPipe(reader, child, "\x1b[?25l\x1b7\x1b[0m"); err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestTTYCopyHandler_PreCopy(t *testing.T) {
 	}
 	defer func() { _ = child.Close() }()
 	ch := NewTTYCopyHandler(child, nil)
-	_, err = ch.StartTracking(&testGraphTarget{memory.New()})
+	_, stop, err := ch.TrackTarget(&testGraphTarget{memory.New()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,25 +174,56 @@ func TestTTYCopyHandler_PreCopy(t *testing.T) {
 		t.Errorf("PreCopy() should not return an error: %v", err)
 	}
 
-	if err = ch.StopTracking(); err != nil {
-		t.Errorf("StopTracking() should not return an error: %v", err)
+	if err = stop(); err != nil {
+		t.Errorf("stop() should not return an error: %v", err)
 	}
 	if err = testutils.MatchPipe(reader, child, "\x1b[?25l\x1b7\x1b[0m"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestTTYBlobPushHandler_StartStopTracking(t *testing.T) {
+func TestTTYHandlers_TrackTarget(t *testing.T) {
 	_, child, err := testutils.NewPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = child.Close() }()
-	bh := NewTTYBlobPushHandler(child, mockFetcher.OciImage)
-	if _, err := bh.StartTracking(memory.New()); err != nil {
-		t.Fatalf("StartTracking() error = %v", err)
+	tests := []struct {
+		name    string
+		handler interface {
+			TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
+		}
+	}{
+		{"TTYCopyHandler", NewTTYCopyHandler(child, nil)},
+		{"TTYBackupHandler", NewTTYBackupHandler(child, nil)},
+		{"TTYRestoreHandler", NewTTYRestoreHandler(child, nil)},
+		{"TTYBlobPushHandler", NewTTYBlobPushHandler(child, mockFetcher.OciImage)},
 	}
-	if err := bh.StopTracking(); err != nil {
-		t.Fatalf("StopTracking() error = %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gt := memory.New()
+			tracked, stop, err := tt.handler.TrackTarget(gt)
+			if err != nil {
+				t.Fatalf("TrackTarget() error = %v", err)
+			}
+			if tracked == gt {
+				t.Error("TrackTarget() should return a tracked target")
+			}
+			switch h := tt.handler.(type) {
+			case CopyStatusHandler:
+				err = h.OnCopySkipped(ctx, mockFetcher.OciImage)
+			case BlobPushHandler:
+				err = h.OnBlobExists()
+			}
+			if err != nil {
+				t.Errorf("reporting an existing node error = %v", err)
+			}
+			if err := stop(); err != nil {
+				t.Fatalf("stop() error = %v", err)
+			}
+			if err := stop(); err == nil {
+				t.Error("stop() should return the error of closing a stopped target")
+			}
+		})
 	}
 }
