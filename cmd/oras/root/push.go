@@ -800,9 +800,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 	// Copy options
 	copyOptions := oras.DefaultCopyOptions
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
-	copyOptions.OnCopySkipped = statusHandler.OnCopySkipped
-	copyOptions.PreCopy = statusHandler.PreCopy
-	copyOptions.PostCopy = statusHandler.PostCopy
+	status.ApplyTo(statusHandler, &copyOptions.CopyGraphOptions)
 
 	// Add scope hints
 	ctx = registryutil.WithScopeHint(ctx, scopeHintDst, auth.ActionPull, auth.ActionPush)
