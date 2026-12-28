@@ -63,8 +63,8 @@ func createCmd() *cobra.Command {
 	var opts createOptions
 	cmd := &cobra.Command{
 		Use:   "create [flags] <target>[:<tag[,<tag>][...]] <sources>[{<tag>|<digest>}...]",
-		Short: "[Experimental] Create and push an index from provided manifests",
-		Long:  `[Experimental] Create and push an index from provided manifests. All manifests should be in the same repository`,
+		Short: "Create and push an index from provided manifests",
+		Long:  `Create and push an index from provided manifests. All manifests should be in the same repository`,
 		Example: `  # Create an index from source manifests tagged 'linux-amd64' and 'linux-arm64', and push without tagging
   oras manifest index create localhost:5000/hello linux-amd64 linux-arm64
 
@@ -114,6 +114,7 @@ func createCmd() *cobra.Command {
 			return createIndex(cmd, opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type for overall index")
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "file `path` to write the created index to, use - for stdout")
 	option.ApplyFlags(&opts, cmd.Flags())

@@ -112,7 +112,8 @@ the next pod mounts the volume.`,
 	}
 
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "output file `path`, use - for stdout")
-	cmd.Flags().BoolVar(&opts.resume, "resume", false, "[Experimental] keep the content of an interrupted download and continue from it on the next run")
+	cmd.Flags().BoolVar(&opts.resume, "resume", false, "keep the content of an interrupted download and continue from it on the next run")
+	option.MarkExperimental(cmd.Flags(), "resume")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)

@@ -43,6 +43,7 @@ func New() *cobra.Command {
 		loginCmd(),
 		logoutCmd(),
 		versionCmd(),
+		stabilityCmd(),
 		discoverCmd(),
 		resolveCmd(),
 		checkCmd(),

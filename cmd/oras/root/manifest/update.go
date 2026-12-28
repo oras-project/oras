@@ -49,8 +49,8 @@ func updateCmd() *cobra.Command {
 	var opts updateOptions
 	cmd := &cobra.Command{
 		Use:   "update [flags] <name>{:<tag>|@<digest>}",
-		Short: "[Experimental] Update the annotations of an image manifest",
-		Long: `[Experimental] Update the annotations of an image manifest and push the updated manifest
+		Short: "Update the annotations of an image manifest",
+		Long: `Update the annotations of an image manifest and push the updated manifest
 
 Use --annotation to set or overwrite annotations and --remove-annotation to remove them by key. --annotation "key=" sets the annotation to an empty value and does not remove it. Annotations that are not specified and all other content of the manifest are preserved. If no annotation changes, the manifest is not pushed again
 
@@ -96,6 +96,7 @@ To add annotations without changing the digest, use "oras attach"
 			return updateManifest(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 	option.ApplyFlags(&opts, cmd.Flags())
 	cmd.Flags().StringArrayVarP(&opts.tags, "tag", "", nil, "extra tags for the updated manifest")
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "file `path` to write the updated manifest to, use - for stdout")

@@ -100,8 +100,10 @@ func showTagsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.last, "last", "", "start after the tag specified by `last`")
-	cmd.Flags().IntVar(&opts.limit, "limit", 0, "[Experimental] maximum number of tags to list")
-	cmd.Flags().BoolVar(&opts.excludeDigestTag, "exclude-digest-tags", false, "[Preview] exclude all digest-like tags such as 'sha256-aaaa...'")
+	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of tags to list")
+	option.MarkExperimental(cmd.Flags(), "limit")
+	cmd.Flags().BoolVar(&opts.excludeDigestTag, "exclude-digest-tags", false, "exclude all digest-like tags such as 'sha256-aaaa...'")
+	option.MarkPreview(cmd.Flags(), "exclude-digest-tags")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())

@@ -17,13 +17,15 @@ package index
 
 import (
 	"github.com/spf13/cobra"
+	"oras.land/oras/cmd/oras/internal/option"
 )
 
 func Cmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "index [command]",
-		Short: "[Experimental] Index operations",
+		Short: "Index operations",
 	}
+	option.MarkCommandExperimental(cmd)
 
 	cmd.AddCommand(
 		createCmd(),

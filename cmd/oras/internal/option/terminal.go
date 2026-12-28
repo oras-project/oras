@@ -37,7 +37,8 @@ type Terminal struct {
 
 // ApplyFlags applies flags to a command flag set.
 func (opts *Terminal) ApplyFlags(fs *pflag.FlagSet) {
-	fs.BoolVarP(&opts.noTTY, NoTTYFlag, "", false, "[Preview] disable progress bars")
+	fs.BoolVarP(&opts.noTTY, NoTTYFlag, "", false, "disable progress bars")
+	MarkPreview(fs, NoTTYFlag)
 }
 
 // Parse parses the input notty flag.
