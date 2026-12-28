@@ -87,7 +87,7 @@ func (h *handler) WithGroup(name string) slog.Handler {
 }
 
 // addField adds attr to fields, flattening groups into prefixed keys.
-func addField(fields logrus.Fields, prefix string, attr slog.Attr) {
+func addField(fields map[string]any, prefix string, attr slog.Attr) {
 	value := attr.Value.Resolve()
 	if value.Kind() == slog.KindGroup {
 		if attr.Key != "" {

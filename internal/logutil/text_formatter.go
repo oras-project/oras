@@ -18,6 +18,7 @@ package logutil
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -33,24 +34,24 @@ const logEntrySeparator = "\n\n" // two empty lines
 
 // Format renders a single log entry.
 func (f *TextFormatter) Format(entry *logrus.Entry) ([]byte, error) {
-	var buf bytes.Buffer
+	return formatEntry(entry.Time, strings.ToUpper(entry.Level.String()), entry.Message, entry.Data), nil
+}
 
-	timestamp := entry.Time.Format(time.RFC3339Nano)
-	levelText := strings.ToUpper(entry.Level.String())
-	fmt.Fprintf(&buf, "[%s][%s]: %s\n", timestamp, levelText, entry.Message)
+// formatEntry renders a single log entry. A zero timestamp is left out.
+func formatEntry(timestamp time.Time, level, message string, fields map[string]any) []byte {
+	var buf bytes.Buffer
+	if !timestamp.IsZero() {
+		fmt.Fprintf(&buf, "[%s]", timestamp.Format(time.RFC3339Nano))
+	}
+	fmt.Fprintf(&buf, "[%s]: %s\n", level, message)
 	// print data fields in sorted order so debug output is stable
-	if len(entry.Data) > 0 {
+	if len(fields) > 0 {
 		buf.WriteString("[Data]:\n")
-		keys := make([]string, 0, len(entry.Data))
-		for k := range entry.Data {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			fmt.Fprintf(&buf, "  %s=%v\n", k, entry.Data[k])
+		for _, k := range slices.Sorted(maps.Keys(fields)) {
+			fmt.Fprintf(&buf, "  %s=%v\n", k, fields[k])
 		}
 	}
 
 	buf.WriteString(logEntrySeparator)
-	return buf.Bytes(), nil
+	return buf.Bytes()
 }
