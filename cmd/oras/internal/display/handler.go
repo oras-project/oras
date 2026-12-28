@@ -17,7 +17,6 @@ package display
 
 import (
 	"io"
-	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	fetcher "github.com/oras-project/oras-go/v3/content"
@@ -32,13 +31,14 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/display/metadata/tree"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
 // NewPushHandler returns status and metadata handlers for push command.
-func NewPushHandler(printer *output.Printer, format option.Format, tty *os.File, fetcher fetcher.Fetcher) (status.PushHandler, metadata.PushHandler, error) {
+func NewPushHandler(printer *output.Printer, format option.Format, tty console.Terminal, fetcher fetcher.Fetcher) (status.PushHandler, metadata.PushHandler, error) {
 	var statusHandler status.PushHandler
 	if tty != nil {
 		statusHandler = status.NewTTYPushHandler(tty, fetcher)
@@ -63,7 +63,7 @@ func NewPushHandler(printer *output.Printer, format option.Format, tty *os.File,
 }
 
 // NewAttachHandler returns status and metadata handlers for attach command.
-func NewAttachHandler(printer *output.Printer, format option.Format, tty *os.File, fetcher fetcher.Fetcher) (status.AttachHandler, metadata.AttachHandler, error) {
+func NewAttachHandler(printer *output.Printer, format option.Format, tty console.Terminal, fetcher fetcher.Fetcher) (status.AttachHandler, metadata.AttachHandler, error) {
 	var statusHandler status.AttachHandler
 	if tty != nil {
 		statusHandler = status.NewTTYAttachHandler(tty, fetcher)
@@ -88,7 +88,7 @@ func NewAttachHandler(printer *output.Printer, format option.Format, tty *os.Fil
 }
 
 // NewPullHandler returns status and metadata handlers for pull command.
-func NewPullHandler(printer *output.Printer, format option.Format, path string, tty *os.File) (status.PullHandler, metadata.PullHandler, error) {
+func NewPullHandler(printer *output.Printer, format option.Format, path string, tty console.Terminal) (status.PullHandler, metadata.PullHandler, error) {
 	var statusHandler status.PullHandler
 	if tty != nil {
 		statusHandler = status.NewTTYPullHandler(tty)
@@ -113,11 +113,11 @@ func NewPullHandler(printer *output.Printer, format option.Format, path string, 
 }
 
 // NewDiscoverHandler returns status and metadata handlers for discover command.
-func NewDiscoverHandler(out io.Writer, format option.Format, path string, rawReference string, desc ocispec.Descriptor, verbose bool, tty *os.File) (metadata.DiscoverHandler, error) {
+func NewDiscoverHandler(out io.Writer, format option.Format, path string, rawReference string, desc ocispec.Descriptor, verbose, isTTY bool) (metadata.DiscoverHandler, error) {
 	var handler metadata.DiscoverHandler
 	switch format.Type {
 	case option.FormatTypeTree.Name:
-		handler = tree.NewDiscoverHandler(out, path, desc, verbose, tty)
+		handler = tree.NewDiscoverHandler(out, path, desc, verbose, isTTY)
 	case option.FormatTypeTable.Name:
 		handler = table.NewDiscoverHandler(out, rawReference, desc, verbose)
 	case option.FormatTypeJSON.Name:
@@ -227,7 +227,7 @@ func NewManifestIndexUpdateHandler(outputPath string, printer *output.Printer, p
 }
 
 // NewCopyHandler returns copy handlers.
-func NewCopyHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fetcher) (status.CopyHandler, metadata.CopyHandler) {
+func NewCopyHandler(printer *output.Printer, tty console.Terminal, fetcher fetcher.Fetcher) (status.CopyHandler, metadata.CopyHandler) {
 	if tty != nil {
 		return status.NewTTYCopyHandler(tty, fetcher), text.NewCopyHandler(printer)
 	}
@@ -235,7 +235,7 @@ func NewCopyHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fetch
 }
 
 // NewBackupHandler returns backup handlers.
-func NewBackupHandler(printer *output.Printer, tty *os.File, repos []string, fetcher fetcher.Fetcher, dryRun bool) (status.CopyStatusHandler, metadata.BackupHandler) {
+func NewBackupHandler(printer *output.Printer, tty console.Terminal, repos []string, fetcher fetcher.Fetcher, dryRun bool) (status.CopyStatusHandler, metadata.BackupHandler) {
 	if tty != nil {
 		return status.NewTTYBackupHandler(tty, fetcher), text.NewBackupHandler(repos, printer, dryRun)
 	}
@@ -243,7 +243,7 @@ func NewBackupHandler(printer *output.Printer, tty *os.File, repos []string, fet
 }
 
 // NewRestoreHandler returns restore handlers.
-func NewRestoreHandler(printer *output.Printer, tty *os.File, fetcher fetcher.Fetcher, dryRun bool) (status.CopyStatusHandler, metadata.RestoreHandler) {
+func NewRestoreHandler(printer *output.Printer, tty console.Terminal, fetcher fetcher.Fetcher, dryRun bool) (status.CopyStatusHandler, metadata.RestoreHandler) {
 	if tty != nil {
 		return status.NewTTYRestoreHandler(tty, fetcher), text.NewRestoreHandler(printer, dryRun)
 	}
@@ -259,7 +259,7 @@ func NewBlobFetchHandler(out io.Writer, outputDescriptor, pretty bool) metadata.
 }
 
 // NewBlobPushHandler returns blob push handlers.
-func NewBlobPushHandler(printer *output.Printer, outputDescriptor, pretty bool, desc ocispec.Descriptor, tty *os.File) (status.BlobPushHandler, metadata.BlobPushHandler) {
+func NewBlobPushHandler(printer *output.Printer, outputDescriptor, pretty bool, desc ocispec.Descriptor, tty console.Terminal) (status.BlobPushHandler, metadata.BlobPushHandler) {
 	if outputDescriptor {
 		return status.NewDiscardHandler(), descriptor.NewBlobPushHandler(printer, pretty, desc)
 	}
@@ -317,7 +317,7 @@ func NewRepoListHandler(out io.Writer, format option.Format, registry, namespace
 // NewCheckStatusHandler returns a status handler for check command. A terminal
 // shows the progress of each node, and a text format without one prints a line
 // per node. Other formats print no status.
-func NewCheckStatusHandler(printer *output.Printer, tty *os.File, format option.Format) status.CheckHandler {
+func NewCheckStatusHandler(printer *output.Printer, tty console.Terminal, format option.Format) status.CheckHandler {
 	switch {
 	case tty != nil:
 		return status.NewTTYCheckHandler(tty)

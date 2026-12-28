@@ -31,6 +31,7 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -59,7 +60,7 @@ func Test_fetchBlobOptions_doFetch(t *testing.T) {
 	}
 	var opts fetchBlobOptions
 	opts.Reference = tag
-	opts.TTY = device
+	opts.TTY = console.NewFileTerminal(device)
 	opts.outputPath = t.TempDir() + "/test"
 	// test
 	_, err = opts.doFetch(ctx, src)

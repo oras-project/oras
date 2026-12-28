@@ -42,6 +42,7 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oraserrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
@@ -2313,7 +2314,7 @@ func Test_doPushCommand_stdin_tty_liveProgress(t *testing.T) {
 					store,
 					memoryStore,
 					union,
-					status.NewTTYPushHandler(device, union),
+					status.NewTTYPushHandler(console.NewFileTerminal(device), union),
 					&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
 					func() (oras.GraphTarget, error) {
 						return dst, nil
@@ -2423,7 +2424,7 @@ func Test_doPushCommand_stdin_tty_alreadyExists(t *testing.T) {
 		store,
 		memoryStore,
 		union,
-		status.NewTTYPushHandler(device, union),
+		status.NewTTYPushHandler(console.NewFileTerminal(device), union),
 		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
 		func() (oras.GraphTarget, error) {
 			return dst, nil
@@ -2483,7 +2484,7 @@ func Test_doPushCommand_stdin_force_tty_unsupportedTarget(t *testing.T) {
 		store,
 		memoryStore,
 		union,
-		status.NewTTYPushHandler(device, union),
+		status.NewTTYPushHandler(console.NewFileTerminal(device), union),
 		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
 		func() (oras.GraphTarget, error) {
 			return nonUnsafeTarget{GraphTarget: memory.New()}, nil

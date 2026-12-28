@@ -31,19 +31,20 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/testutils"
 )
 
 func TestTTYPushHandler_OnFileLoading(t *testing.T) {
-	ph := NewTTYPushHandler(os.Stdout, mockFetcher.Fetcher)
+	ph := NewTTYPushHandler(console.NewFileTerminal(os.Stdout), mockFetcher.Fetcher)
 	if ph.OnFileLoading("test") != nil {
 		t.Error("OnFileLoading() should not return an error")
 	}
 }
 
 func TestTTYPushHandler_OnEmptyArtifact(t *testing.T) {
-	ph := NewTTYAttachHandler(os.Stdout, mockFetcher.Fetcher)
+	ph := NewTTYAttachHandler(console.NewFileTerminal(os.Stdout), mockFetcher.Fetcher)
 	if ph.OnEmptyArtifact() != nil {
 		t.Error("OnEmptyArtifact() should not return an error")
 	}
@@ -118,7 +119,7 @@ func TestTTYPushHandler_PostCopy_errPrompt(t *testing.T) {
 }
 
 func TestNewTTYBackupHandler(t *testing.T) {
-	handler := NewTTYBackupHandler(os.Stdout, nil)
+	handler := NewTTYBackupHandler(console.NewFileTerminal(os.Stdout), nil)
 	if handler == nil {
 		t.Error("NewTTYBackupHandler() should not return nil")
 	}
@@ -212,7 +213,7 @@ func TestTTYBackupHandler_PostCopy_errPrompt(t *testing.T) {
 }
 
 func TestNewTTYRestoreHandler(t *testing.T) {
-	handler := NewTTYRestoreHandler(os.Stdout, nil)
+	handler := NewTTYRestoreHandler(console.NewFileTerminal(os.Stdout), nil)
 	if handler == nil {
 		t.Error("NewTTYRestoreHandler() should not return nil")
 	}
@@ -497,7 +498,7 @@ func newTestCheckTTYHandler(t *testing.T, src content.ReadOnlyStorage) (CheckHan
 		_ = device.Close()
 		_ = reader.Close()
 	})
-	h := NewTTYCheckHandler(device)
+	h := NewTTYCheckHandler(console.NewFileTerminal(device))
 	tracked, stop, err := h.TrackSource(src)
 	if err != nil {
 		t.Fatal(err)

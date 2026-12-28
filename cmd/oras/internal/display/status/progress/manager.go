@@ -17,7 +17,6 @@ package progress
 
 import (
 	"errors"
-	"os"
 	"sync"
 	"time"
 
@@ -48,7 +47,7 @@ type manager struct {
 }
 
 // NewManager initialized a new progress manager.
-func NewManager(tty *os.File, prompts map[progress.State]string) (progress.Manager, error) {
+func NewManager(tty console.Terminal, prompts map[progress.State]string) (progress.Manager, error) {
 	c, err := console.NewConsole(tty)
 	if err != nil {
 		return nil, err

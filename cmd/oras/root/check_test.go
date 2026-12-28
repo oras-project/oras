@@ -47,6 +47,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
@@ -237,7 +238,7 @@ func runCheckTTY(t *testing.T, fn func(out checkOutput) error) (outText, screen 
 	printer := output.NewPrinter(&buf, &buf)
 	printer.Verbose = true
 	checkOut := textCheckOutput(printer)
-	checkOut.status = status.NewTTYCheckHandler(device)
+	checkOut.status = status.NewTTYCheckHandler(console.NewFileTerminal(device))
 	err = fn(checkOut)
 	_ = device.Close()
 	wg.Wait()
@@ -1640,7 +1641,7 @@ func Test_checkWholeLayout_directory(t *testing.T) {
 
 		var out bytes.Buffer
 		checkOut := textCheckOutput(output.NewPrinter(&out, &out))
-		checkOut.status = status.NewTTYCheckHandler(device)
+		checkOut.status = status.NewTTYCheckHandler(console.NewFileTerminal(device))
 		if err := doCheckWholeLayout(context.Background(), b.dir, 1, checkOut); err != nil {
 			t.Fatalf("unexpected error: %v\noutput:\n%s", err, out.String())
 		}

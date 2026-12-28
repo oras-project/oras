@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -44,13 +43,13 @@ type discoverHandler struct {
 	root    *tree.Node
 	nodes   map[digest.Digest]*tree.Node
 	verbose bool
-	tty     *os.File
+	isTTY   bool
 }
 
 // NewDiscoverHandler creates a new handler for discover events.
-func NewDiscoverHandler(out io.Writer, path string, root ocispec.Descriptor, verbose bool, tty *os.File) metadata.DiscoverHandler {
+func NewDiscoverHandler(out io.Writer, path string, root ocispec.Descriptor, verbose, isTTY bool) metadata.DiscoverHandler {
 	rootDigest := fmt.Sprintf("%s@%s", path, root.Digest)
-	if tty != nil {
+	if isTTY {
 		rootDigest = digestColor.Apply(rootDigest)
 	}
 	treeRoot := tree.New(rootDigest)
@@ -62,7 +61,7 @@ func NewDiscoverHandler(out io.Writer, path string, root ocispec.Descriptor, ver
 			root.Digest: treeRoot,
 		},
 		verbose: verbose,
-		tty:     tty,
+		isTTY:   isTTY,
 	}
 }
 
@@ -79,7 +78,7 @@ func (h *discoverHandler) OnDiscovered(referrer, subject ocispec.Descriptor) err
 		artifactType = "<unknown>"
 	}
 	dgst := referrer.Digest.String()
-	if h.tty != nil {
+	if h.isTTY {
 		artifactType = artifactTypeColor.Apply(artifactType)
 		dgst = digestColor.Apply(dgst)
 	}
@@ -88,7 +87,7 @@ func (h *discoverHandler) OnDiscovered(referrer, subject ocispec.Descriptor) err
 	// add annotations to the referrer
 	if h.verbose && len(referrer.Annotations) > 0 {
 		annotationsTitle := "[annotations]"
-		if h.tty != nil {
+		if h.isTTY {
 			annotationsTitle = annotationsColor.Apply(annotationsTitle)
 		}
 		annotationsNode := referrerNode.Add(annotationsTitle)
