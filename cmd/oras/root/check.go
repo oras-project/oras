@@ -1471,6 +1471,13 @@ func (l *checkLayout) Resolve(ctx context.Context, reference string) (ocispec.De
 	if dgst, err := digest.Parse(reference); err == nil {
 		return l.resolveBlob(ctx, dgst)
 	}
+	// An --oci-layout-path reference in the form of <name>@<digest> is not
+	// split when it is parsed.
+	if idx := strings.LastIndex(reference, "@"); idx > 0 {
+		if dgst, err := digest.Parse(reference[idx+1:]); err == nil {
+			return l.Resolve(ctx, dgst.String())
+		}
+	}
 	return ocispec.Descriptor{}, fmt.Errorf("%s: %w", reference, errdef.ErrNotFound)
 }
 
