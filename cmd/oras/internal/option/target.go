@@ -259,7 +259,16 @@ func resolveByTargetType[T any](target *Target, ociFn func() (T, error), remoteF
 func (target *Target) NewTarget(common Common, logger *slog.Logger) (oras.GraphTarget, error) {
 	return resolveByTargetType(
 		target,
-		func() (oras.GraphTarget, error) { return target.newOCIStore() },
+		func() (oras.GraphTarget, error) {
+			store, err := target.newOCIStore()
+			if err != nil {
+				return nil, err
+			}
+			if target.ReferenceDigest() == "" || target.IsOCILayout {
+				return store, nil
+			}
+			return digestCheckedStore{store}, nil
+		},
 		func() (oras.GraphTarget, error) { return target.newRepository(common, logger) },
 	)
 }

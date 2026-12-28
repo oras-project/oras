@@ -35,7 +35,6 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/manifest"
 	"oras.land/oras/cmd/oras/internal/option"
-	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/file"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
@@ -159,9 +158,9 @@ func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 
 	// prepare manifest descriptor
 	desc := content.NewDescriptorFromBytes(mediaType, contentBytes)
-	if contentutil.IsDigest(opts.Reference) && opts.Reference != desc.Digest.String() {
+	if d := opts.ReferenceDigest(); d != "" && d != desc.Digest.String() {
 		return &oerrors.Error{
-			Err:            fmt.Errorf("the target digest %s does not match the digest %s of the manifest", opts.Reference, desc.Digest),
+			Err:            fmt.Errorf("the target digest %s does not match the digest %s of the manifest", d, desc.Digest),
 			Recommendation: "Remove the digest from the target to push the manifest without tagging it, or specify a tag instead",
 		}
 	}
