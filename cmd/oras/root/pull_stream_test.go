@@ -120,6 +120,8 @@ func TestPullStream_selectsFile(t *testing.T) {
 	foo := l.push(typeA, "foo.txt", "foo")
 	bar := l.push(typeB, "bar.txt", "bar")
 	unnamed := l.push(typeA, "", "unnamed")
+	fooAsB := foo
+	fooAsB.MediaType = typeB
 	foreign := foo
 	foreign.MediaType = docker.MediaTypeForeignLayer
 	foreign.Annotations = map[string]string{ocispec.AnnotationTitle: "foreign"}
@@ -143,6 +145,7 @@ func TestPullStream_selectsFile(t *testing.T) {
 		Subject:   &subject,
 	})
 	multiArch := index(l.image("amd64", foo), l.image("arm64", bar))
+	twoTypes := index(l.image("amd64", foo), l.image("arm64", fooAsB))
 
 	tests := []struct {
 		name string
@@ -164,8 +167,9 @@ func TestPullStream_selectsFile(t *testing.T) {
 		{name: "by media type", root: both, args: []string{"--media-type", typeB}, want: "bar"},
 		{name: "by name and media type", root: both, args: []string{"--name", "foo.txt", "--media-type", "application/c," + typeA}, want: "foo"},
 		{name: "media types that match several files", root: both, args: []string{"--media-type", typeA, "--media-type", typeB}, wantErr: []string{"has 2:"}},
-		{name: "name that matches nothing", root: both, args: []string{"--name", "baz.txt"}, wantErr: []string{"no file in", "foo.txt", "bar.txt"}},
-		{name: "name and media type of different files", root: both, args: []string{"--name", "foo.txt", "--media-type", typeB}, wantErr: []string{"no file in"}},
+		{name: "name that matches nothing", root: both, args: []string{"--name", "baz.txt"}, wantErr: []string{"no file in", "matches `--name`, the", "foo.txt", "bar.txt"}},
+		{name: "media type that matches nothing", root: both, args: []string{"--media-type", "application/c"}, wantErr: []string{"no file in", "matches `--media-type`, the"}},
+		{name: "name and media type of different files", root: both, args: []string{"--name", "foo.txt", "--media-type", typeB}, wantErr: []string{"no file in", "matches `--name` and `--media-type`, the"}},
 		{name: "config is not a file", root: single, args: []string{"--name", "config.json"}, wantErr: []string{"no file in"}},
 		{name: "no named layer", root: l.image("amd64", unnamed, empty), wantErr: []string{"no layer with a file name", "oras blob fetch"}},
 		{name: "index", root: multiArch, wantErr: []string{"has 2:", "`--platform`"}},
@@ -173,6 +177,9 @@ func TestPullStream_selectsFile(t *testing.T) {
 		{name: "index with a name", root: multiArch, args: []string{"--name", "foo.txt"}, want: "foo"},
 		{name: "nested index", root: index(index(l.image("arm64", bar))), want: "bar"},
 		{name: "file shared by the manifests of an index", root: index(l.image("amd64", foo), l.image("arm64", foo)), want: "foo"},
+		{name: "file with two media types", root: twoTypes, want: "foo"},
+		{name: "file with two media types by the first", root: twoTypes, args: []string{"--media-type", typeA}, want: "foo"},
+		{name: "file with two media types by the second", root: twoTypes, args: []string{"--media-type", typeB}, want: "foo"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

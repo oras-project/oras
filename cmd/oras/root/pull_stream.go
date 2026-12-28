@@ -110,7 +110,7 @@ func streamFile(ctx context.Context, src content.Fetcher, file ocispec.Descripto
 
 // findFiles returns the layers under root that pull writes as files into a
 // directory: the named ones, without configs and subjects. A file shared by
-// several manifests is returned once.
+// several manifests is returned once for each media type it has there.
 func findFiles(ctx context.Context, fetcher content.Fetcher, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 	var files []ocispec.Descriptor
 	seen := make(map[string]bool)
@@ -123,7 +123,7 @@ func findFiles(ctx context.Context, fetcher content.Fetcher, root ocispec.Descri
 			return nil, err
 		}
 		for _, s := range successors {
-			key := descriptor.GenerateContentKey(s)
+			key := descriptor.GenerateContentKey(s) + s.MediaType
 			if seen[key] || descriptor.IsForeignLayer(s) {
 				continue
 			}
@@ -147,6 +147,7 @@ func selectFile(files []ocispec.Descriptor, opts *pullOptions, multiPlatform boo
 		}
 	}
 	var selected []ocispec.Descriptor
+	seen := make(map[string]bool)
 	for _, f := range files {
 		if opts.fileName != "" && f.Annotations[ocispec.AnnotationTitle] != opts.fileName {
 			continue
@@ -154,13 +155,24 @@ func selectFile(files []ocispec.Descriptor, opts *pullOptions, multiPlatform boo
 		if len(opts.fileMediaTypes) > 0 && !slices.Contains(opts.fileMediaTypes, f.MediaType) {
 			continue
 		}
-		selected = append(selected, f)
+		// the same file under another media type is not a second one
+		if key := descriptor.GenerateContentKey(f); !seen[key] {
+			seen[key] = true
+			selected = append(selected, f)
+		}
 	}
 	switch len(selected) {
 	case 1:
 		return selected[0], nil
 	case 0:
-		return ocispec.Descriptor{}, fmt.Errorf("no file to write to stdout: no file in %s matches `--name` and `--media-type`, the files are:%s", opts.RawReference, listFiles(files))
+		var filters []string
+		if opts.fileName != "" {
+			filters = append(filters, "`--name`")
+		}
+		if len(opts.fileMediaTypes) > 0 {
+			filters = append(filters, "`--media-type`")
+		}
+		return ocispec.Descriptor{}, fmt.Errorf("no file to write to stdout: no file in %s matches %s, the files are:%s", opts.RawReference, strings.Join(filters, " and "), listFiles(files))
 	default:
 		platform := ""
 		if multiPlatform {
