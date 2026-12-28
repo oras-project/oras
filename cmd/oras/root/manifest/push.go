@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -101,9 +100,7 @@ func pushCmd() *cobra.Command {
 					return err
 				}
 			}
-			refs := strings.Split(args[0], ",")
-			opts.RawReference = refs[0]
-			opts.extraRefs = refs[1:]
+			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
 
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
@@ -111,8 +108,9 @@ func pushCmd() *cobra.Command {
 			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
-			opts.extraRefs = opts.UniqueExtraTags(opts.extraRefs)
-			return option.ValidateExtraTags(opts.extraRefs)
+			var err error
+			opts.extraRefs, err = opts.ParseExtraTags(opts.extraRefs)
+			return err
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.Printer.Verbose = opts.verbose

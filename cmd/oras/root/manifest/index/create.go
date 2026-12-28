@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
@@ -94,9 +93,7 @@ func createCmd() *cobra.Command {
   oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination index to create."),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			refs := strings.Split(args[0], ",")
-			opts.RawReference = refs[0]
-			opts.extraRefs = refs[1:]
+			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
 			opts.sources = args[1:]
 
 			if err := option.Parse(cmd, &opts); err != nil {
@@ -108,8 +105,9 @@ func createCmd() *cobra.Command {
 				}
 			}
 
-			opts.extraRefs = opts.UniqueExtraTags(opts.extraRefs)
-			return option.ValidateExtraTags(opts.extraRefs)
+			var err error
+			opts.extraRefs, err = opts.ParseExtraTags(opts.extraRefs)
+			return err
 		},
 		Aliases: []string{"pack"},
 		RunE: func(cmd *cobra.Command, _ []string) error {
