@@ -181,3 +181,29 @@ type extraTagTarget struct {
 func (target *extraTagTarget) Tag(ctx context.Context, desc ocispec.Descriptor, tag string) error {
 	return target.Target.Tag(ctx, desc, target.prefix+tag)
 }
+
+// SourceTagTarget resolves tags in the repository of the target first when a
+// repository-qualified reference is used with --oci-layout-path. A tag that is
+// not in that repository is resolved as given.
+func (target *Target) SourceTagTarget(src oras.ReadOnlyTarget) oras.ReadOnlyTarget {
+	prefix, ok := target.extraTagPrefix()
+	if !ok {
+		return src
+	}
+	return &sourceTagTarget{ReadOnlyTarget: src, prefix: prefix}
+}
+
+type sourceTagTarget struct {
+	oras.ReadOnlyTarget
+	prefix string
+}
+
+func (target *sourceTagTarget) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
+	if validateTag(reference) == nil {
+		desc, err := target.ReadOnlyTarget.Resolve(ctx, target.prefix+reference)
+		if !errors.Is(err, errdef.ErrNotFound) {
+			return desc, err
+		}
+	}
+	return target.ReadOnlyTarget.Resolve(ctx, reference)
+}
