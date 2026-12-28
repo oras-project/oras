@@ -694,12 +694,12 @@ func fullBackupRefRepository(name string) (string, bool) {
 }
 
 // scopeBackupReferrers wraps target so that registry.Referrers uses the
-// per-repository referrer lists when targetOpt names an OCI layout whose
-// references are all full references and that holds at least one referrer list
-// (as written by `oras backup --include-referrers`). Plain OCI layouts
-// (including those with full references), layouts with no referrer lists,
-// tag-only backups from earlier versions, digest lookups, and remote targets
-// are returned unchanged. When the wrapped layout holds referrers of the
+// per-repository referrer lists when targetOpt is a full reference into an OCI
+// layout that holds at least one referrer list (as written by
+// `oras backup --include-referrers`). Tag-only names in the layout are ignored
+// when looking for lists. Plain OCI layouts (including those with full
+// references), layouts with no referrer lists, tag-only backups from earlier
+// versions, digest lookups, and remote targets are returned unchanged. When the wrapped layout holds referrers of the
 // target subject that no list names, a warning is logged.
 func scopeBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform) (oras.ReadOnlyGraphTarget, error) {
 	if targetOpt.Type != option.TargetTypeOCILayout {
@@ -719,12 +719,18 @@ func scopeBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target
 	if len(refs) == 0 {
 		return target, nil
 	}
-	for _, ref := range refs {
-		if _, ok := fullBackupRefRepository(ref); !ok {
-			return target, nil
+	// Only full references can name a referrer list. Tag-only names, such as
+	// those written by `oras tag` or `oras cp --to-oci-layout` after the
+	// backup, must not turn off the scoping for every repository.
+	fullRefs := make([]string, 0, len(refs))
+	fullRoots := make([]ocispec.Descriptor, 0, len(roots))
+	for i, ref := range refs {
+		if _, ok := fullBackupRefRepository(ref); ok {
+			fullRefs = append(fullRefs, ref)
+			fullRoots = append(fullRoots, roots[i])
 		}
 	}
-	_, _, _, lists, err := partitionReferrerLists(ctx, target, refs, roots)
+	_, _, _, lists, err := partitionReferrerLists(ctx, target, fullRefs, fullRoots)
 	if err != nil {
 		return nil, err
 	}

@@ -1557,6 +1557,52 @@ func Test_backup_discoverAndCopyScopeReferrersByRepository(t *testing.T) {
 	}
 }
 
+func Test_backup_discoverAndCopyTagOnlyNameKeepsScope(t *testing.T) {
+	const (
+		sbomType = "application/spdx+json"
+		refA     = "localhost:5000/source/a:v1"
+		refB     = "localhost:5000/source/b:v1"
+	)
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	copyTestDescriptor(t, base, repoB, manifest, "v1")
+	sbom := packTestManifest(t, repoA, sbomType, &manifest)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/source/b", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+		"localhost:5000/source/b": repoB,
+	})
+
+	// A tag-only name added after the backup, as `oras tag --oci-layout`
+	// would write, must not turn off the per-repository scoping.
+	store, err := oci.New(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Tag(context.Background(), manifest, "latest"); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeB, stderrB := runDiscoverJSONWithStderr(t, backupDir, refB)
+	assertDiscoverDigests(t, nodeB)
+	if strings.Contains(stderrB, unnamedReferrersWarning) {
+		t.Fatalf("discover %s stderr = %q, want no unnamed-referrers warning", refB, stderrB)
+	}
+	assertDiscoverDigests(t, runDiscoverJSON(t, backupDir, refA), sbom.Digest)
+
+	dstB := runCopyFromOCILayoutPath(t, backupDir, refB, ":v1", "--include-referrers")
+	assertExists(t, dstB, true, map[string]ocispec.Descriptor{"manifest": manifest})
+	assertExists(t, dstB, false, map[string]ocispec.Descriptor{"sbom": sbom})
+
+	dstA := runCopyFromOCILayoutPath(t, backupDir, refA, ":v1", "--include-referrers")
+	assertExists(t, dstA, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom})
+}
+
 func Test_backup_discoverAndCopyPlainLayoutUsesSubjectScan(t *testing.T) {
 	ctx := context.Background()
 	t.Run("tag-only layout", func(t *testing.T) {
