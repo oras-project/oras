@@ -255,8 +255,8 @@ func (remo *Remote) insecureDowngraded(registry string) bool {
 	return cache.downgraded[registry]
 }
 
-// downgradedCredentialError refuses to authenticate to registry over a plain
-// HTTP connection that --insecure fell back to.
+// downgradedCredentialError refuses to send credentials or --header values to
+// registry over a plain HTTP connection that --insecure fell back to.
 func (remo *Remote) downgradedCredentialError(registry string) error {
 	return fmt.Errorf("refusing to send credentials to %s over plain HTTP: the registry does not support HTTPS and --%sinsecure fell back to HTTP; add --%splain-http to authenticate over plain HTTP", registry, remo.flagPrefix, remo.flagPrefix)
 }
@@ -586,7 +586,9 @@ func splitRegistryHostPort(registry string) (host, port string) {
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	downgraded := remo.insecureDowngraded(props.Reference.Registry)
-	if downgraded && (!cred.IsEmpty() || remo.headers.Get("Authorization") != "") {
+	// Any --header is refused, not only Authorization: Cookie and custom
+	// headers such as X-Api-Key can carry secrets too and cannot all be named.
+	if downgraded && (!cred.IsEmpty() || len(remo.headers) != 0) {
 		return nil, remo.downgradedCredentialError(props.Reference.Registry)
 	}
 	if !cred.IsEmpty() {
