@@ -862,28 +862,57 @@ func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
 	})
 }
 
-func TestRemote_insecureFallbackRefusesAuthorizationHeader(t *testing.T) {
+// After an --insecure fallback every --header is refused unless --plain-http
+// is given: Authorization, other headers that carry secrets such as Cookie and
+// Proxy-Authorization, and custom headers that cannot be recognized.
+func TestRemote_insecureFallbackRefusesHeaders(t *testing.T) {
 	useClientBuilder(t)
-	var gotAuth string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tags":["tag"]}`))
-	}))
-	t.Cleanup(server.Close)
-	host := serverHost(t, server)
-	opts := Remote{
-		Insecure:  true,
-		headers:   http.Header{"Authorization": []string{"Bearer manual-token"}},
-		plainHTTP: plainHTTPNotSpecified,
-		warnOut:   io.Discard,
-	}
-	_, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
-	if err == nil || !strings.Contains(err.Error(), "--plain-http") {
-		t.Fatalf("NewRepository() error = %v, want a refusal that suggests --plain-http", err)
-	}
-	if gotAuth != "" {
-		t.Errorf("registry received Authorization %q over a downgraded connection", gotAuth)
+	for _, header := range []struct{ name, value string }{
+		{"Authorization", "Bearer manual-token"},
+		{"Cookie", "session=secret"},
+		{"Proxy-Authorization", "Basic cHJveHk6c2VjcmV0"},
+		{"X-Api-Key", "custom-secret"},
+	} {
+		t.Run(header.name, func(t *testing.T) {
+			var got string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if v := r.Header.Get(header.name); v != "" {
+					got = v
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"tags":["tag"]}`))
+			}))
+			t.Cleanup(server.Close)
+			host := serverHost(t, server)
+			listTags := func(plainHTTP func() (bool, bool)) error {
+				opts := Remote{
+					Insecure:  true,
+					headers:   http.Header{header.name: []string{header.value}},
+					plainHTTP: plainHTTP,
+					warnOut:   io.Discard,
+				}
+				repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+				if err != nil {
+					return err
+				}
+				return repo.Tags(context.Background(), "", func([]string) error { return nil })
+			}
+
+			err := listTags(plainHTTPNotSpecified)
+			if err == nil || !strings.Contains(err.Error(), "--plain-http") {
+				t.Fatalf("error = %v, want a refusal that suggests --plain-http", err)
+			}
+			if got != "" {
+				t.Fatalf("registry received %s %q over a downgraded connection", header.name, got)
+			}
+
+			if err := listTags(plainHTTPEnabled); err != nil {
+				t.Fatalf("listing tags with --plain-http: %v", err)
+			}
+			if got != header.value {
+				t.Errorf("registry received %s %q with an explicit --plain-http, want %q", header.name, got, header.value)
+			}
+		})
 	}
 }
 
