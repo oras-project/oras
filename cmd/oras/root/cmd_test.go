@@ -16,6 +16,7 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -38,9 +39,10 @@ func TestCommandExamples(t *testing.T) {
 		for _, sub := range cmd.Commands() {
 			walk(sub)
 		}
-		// Parent commands (no Run) and hidden or deprecated commands have no
-		// examples of their own.
-		if !cmd.Runnable() || !cmd.IsAvailableCommand() {
+		// Commands with subcommands are parents in the CLI tree, and hidden or
+		// deprecated commands are not shown; none of them has examples of its
+		// own.
+		if len(cmd.Commands()) > 0 || !cmd.IsAvailableCommand() {
 			return
 		}
 		t.Run(cmd.CommandPath(), func(t *testing.T) {
@@ -86,6 +88,10 @@ func TestUsageErrorsExitWithCode2(t *testing.T) {
 		{"mutually exclusive cp flags", []string{"cp", "--referrers-only", "--include-referrers", "localhost:5000/test:v1", "localhost:5000/test:v2"}},
 		{"invalid maximum unpack size", []string{"pull", "--max-unpack-size", "nope", "localhost:5000/test:v1"}},
 		{"invalid limit", []string{"repo", "tags", "--limit", "-1", "localhost:5000/test"}},
+		{"unknown command", []string{"bogus"}},
+		{"unknown command with suggestion", []string{"pussh"}},
+		{"unknown subcommand", []string{"repo", "bogus"}},
+		{"unknown nested subcommand", []string{"manifest", "index", "bogus"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,6 +105,108 @@ func TestUsageErrorsExitWithCode2(t *testing.T) {
 			}
 			if got := oerrors.ExitCode(err); got != oerrors.ExitCodeUsage {
 				t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeUsage)
+			}
+		})
+	}
+}
+
+func TestUnknownCommandError(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "root command",
+			args: []string{"bogus"},
+			want: []string{
+				`unknown command "bogus" for "oras"`,
+				"Run 'oras --help' for usage.",
+			},
+		},
+		{
+			name: "root command with suggestion",
+			args: []string{"pussh"},
+			want: []string{
+				`unknown command "pussh" for "oras"`,
+				"Did you mean this?",
+				"\tpush\n",
+				"Run 'oras --help' for usage.",
+			},
+		},
+		{
+			name: "subcommand",
+			args: []string{"repo", "bogus"},
+			want: []string{
+				`unknown command "bogus" for "oras repo"`,
+				"Run 'oras repo --help' for usage.",
+			},
+		},
+		{
+			name: "nested subcommand",
+			args: []string{"manifest", "index", "bogus"},
+			want: []string{
+				`unknown command "bogus" for "oras manifest index"`,
+				"Run 'oras manifest index --help' for usage.",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := New()
+			var stderr bytes.Buffer
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(tt.args)
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("Execute() error = nil, want a usage error")
+			}
+			if got := oerrors.ExitCode(err); got != oerrors.ExitCodeUsage {
+				t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeUsage)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to contain %q", err, want)
+				}
+			}
+			if got := stderr.String(); !strings.Contains(got, "Error: "+tt.want[0]) {
+				t.Errorf("stderr = %q, want it to contain %q", got, "Error: "+tt.want[0])
+			}
+		})
+	}
+}
+
+func TestGroupHelp(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"root", []string{}, "Available Commands:"},
+		{"root --help", []string{"--help"}, "Available Commands:"},
+		{"repo", []string{"repo"}, "Repository operations"},
+		{"repo --help", []string{"repo", "--help"}, "Repository operations"},
+		{"blob", []string{"blob"}, "Blob operations"},
+		{"manifest", []string{"manifest"}, "Manifest operations"},
+		{"manifest index", []string{"manifest", "index"}, "Index operations"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := New()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(tt.args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			got := out.String()
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("Execute() output = %q, want it to contain %q", got, tt.want)
+			}
+			if strings.Contains(got, " [command] [flags]") {
+				t.Errorf("Execute() output = %q, want a single usage line", got)
 			}
 		})
 	}

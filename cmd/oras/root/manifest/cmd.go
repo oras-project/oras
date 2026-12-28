@@ -17,6 +17,7 @@ package manifest
 
 import (
 	"github.com/spf13/cobra"
+	"oras.land/oras/cmd/oras/internal/command"
 	"oras.land/oras/cmd/oras/root/manifest/index"
 )
 
@@ -34,5 +35,5 @@ func Cmd() *cobra.Command {
 		updateCmd(),
 		index.Cmd(),
 	)
-	return cmd
+	return command.Group(cmd)
 }

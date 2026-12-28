@@ -19,6 +19,7 @@ import (
 	"context"
 
 	"github.com/spf13/cobra"
+	"oras.land/oras/cmd/oras/internal/command"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/root/blob"
@@ -61,5 +62,5 @@ func New() *cobra.Command {
 		manifest.Cmd(),
 		repo.Cmd(),
 	)
-	return cmd
+	return command.Group(cmd)
 }

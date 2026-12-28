@@ -160,6 +160,9 @@ func (cr *contextReader) Read(p []byte) (int, error) {
 			return 0, cr.ctx.Err()
 		case res, ok := <-cr.chunks:
 			if !ok {
+				if err := cr.ctx.Err(); err != nil {
+					return 0, err
+				}
 				return 0, io.EOF
 			}
 			cr.pending = res.data
