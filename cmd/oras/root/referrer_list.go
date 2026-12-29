@@ -619,7 +619,7 @@ func withoutDigests(refs, drop []ocispec.Descriptor) []ocispec.Descriptor {
 // the manifests listed by an index, independent of which repository's list
 // names them.
 func tagReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-	found, err := findReferrers(ctx, src, root, oras.DefaultExtendedCopyGraphOptions)
+	found, err := findReferrers(ctx, src, root, false, oras.DefaultExtendedCopyGraphOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find referrers of %s: %w", root.Digest, oerrors.UnwrapCopyError(err))
 	}

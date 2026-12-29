@@ -208,6 +208,12 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 		}
 		// The destination is not tagged, so do not display the tag.
 		opts.To.RawReference = opts.To.Path
+		// An absent index can only be referenced by digest.
+		if descriptor.IsIndex(desc) && opts.From.Reference == desc.Digest.String() {
+			if exists, err := src.Exists(ctx, desc); err == nil && !exists {
+				logger.Warn("the source does not have the index itself, so referrers of the manifests it lists are not copied; copy them by the digest of each manifest")
+			}
+		}
 	}
 
 	// Scripts parse the lines that follow, so the summary goes before them.
@@ -407,9 +413,13 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		if opts.referrersOnly {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
-				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
+				subject, ok := findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr)
+				if !ok {
+					return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
+				}
+				root = subject
 			}
-			return root, copyReferrers(ctx, src, dst, root, extendedCopyGraphOptions)
+			return root, copyReferrers(ctx, src, dst, root, resolveErr != nil, extendedCopyGraphOptions)
 		}
 		if opts.recursive {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
@@ -475,9 +485,9 @@ func recursiveCopy(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.T
 // without root itself. If root is a manifest list or index, referrers of the
 // manifests it lists, directly or through nested indexes, are copied as well,
 // but the manifests are not, unless they are referrers themselves or an index
-// among the referrers lists them.
-func copyReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Target, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) error {
-	found, err := findReferrers(ctx, src, root, opts)
+// among the referrers lists them. rootAbsent is set if src does not hold root itself.
+func copyReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.Target, root ocispec.Descriptor, rootAbsent bool, opts oras.ExtendedCopyGraphOptions) error {
+	found, err := findReferrers(ctx, src, root, rootAbsent, opts)
 	if err != nil {
 		return err
 	}
@@ -530,7 +540,7 @@ func copyReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, dst oras.T
 // prepareCopyOption finds the referrers to copy along with root, and returns
 // the nodes to start an extended copy from and the options to use for it.
 func prepareCopyOption(ctx context.Context, src oras.ReadOnlyGraphTarget, _ oras.Target, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) (oras.ExtendedCopyGraphOptions, []ocispec.Descriptor, error) {
-	found, err := findReferrers(ctx, src, root, opts)
+	found, err := findReferrers(ctx, src, root, false, opts)
 	if err != nil {
 		return oras.ExtendedCopyGraphOptions{}, nil, err
 	}
@@ -559,7 +569,9 @@ func (g *referrerGraph) findPredecessors(_ context.Context, _ content.ReadOnlyGr
 // findReferrers finds the referrers of root and their referrers, recursively.
 // Every index on the way is expanded, whether it is root, nested in another
 // index, or a referrer, so referrers of the manifests it lists are found too.
-func findReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, opts oras.ExtendedCopyGraphOptions) (*referrerGraph, error) {
+// An index that src does not hold lists none, but it is an error for root to be
+// missing unless rootAbsent is set.
+func findReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, rootAbsent bool, opts oras.ExtendedCopyGraphOptions) (*referrerGraph, error) {
 	findPredecessors := opts.FindPredecessors
 	if findPredecessors == nil {
 		findPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
@@ -570,6 +582,10 @@ func findReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocisp
 		subjects: []ocispec.Descriptor{root},
 		direct:   make(map[digest.Digest][]ocispec.Descriptor),
 	}
+	required := root
+	if rootAbsent {
+		required = ocispec.Descriptor{}
+	}
 	children := make(map[digest.Digest][]ocispec.Descriptor)
 	var lock sync.Mutex
 	opts.FindPredecessors = func(ctx context.Context, src content.ReadOnlyGraphStorage, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
@@ -579,7 +595,7 @@ func findReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocisp
 		if ok {
 			return referrers, nil
 		}
-		manifests, err := listedManifests(ctx, src, desc, root)
+		manifests, err := listedManifests(ctx, src, desc, required)
 		if err == nil {
 			referrers, err = findPredecessors(ctx, src, desc)
 		}
