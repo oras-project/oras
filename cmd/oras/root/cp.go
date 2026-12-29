@@ -193,7 +193,7 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 
 func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, rootInSource bool) error {
 	warnIfCopyReplacesIndex(ctx, logger, src, dst, opts)
-	desc, summary, err := doCopy(ctx, statusHandler, src, dst, opts)
+	desc, summary, err := doCopy(ctx, logger, statusHandler, src, dst, opts)
 	if err != nil {
 		return err
 	}
@@ -208,21 +208,6 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 		}
 		// The destination is not tagged, so do not display the tag.
 		opts.To.RawReference = opts.To.Path
-		// An absent index can only be referenced by digest.
-		if descriptor.IsIndex(desc) && opts.From.Reference == desc.Digest.String() {
-			exists, err := src.Exists(ctx, desc)
-			if err != nil {
-				return &oras.CopyError{
-					Op:         "Exists",
-					Origin:     oras.CopyErrorOriginSource,
-					Descriptor: desc,
-					Err:        fmt.Errorf("failed to check if the source has %s: %w", desc.Digest, err),
-				}
-			}
-			if !exists {
-				logger.Warn("the source does not have the index itself, so referrers of the manifests it lists are not copied; copy them by the digest of each manifest")
-			}
-		}
 	}
 
 	// Scripts parse the lines that follow, so the summary goes before them.
@@ -374,7 +359,7 @@ func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandle
 	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource, dst, opts, false)
 }
 
-func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
+func doCopy(ctx context.Context, logger logrus.FieldLogger, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
 	// Prepare copy options
 	extendedCopyGraphOptions := oras.DefaultExtendedCopyGraphOptions
 	extendedCopyGraphOptions.Concurrency = opts.Concurrency.Concurrency
@@ -397,6 +382,14 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		// has been populated from a single platform).
 		dst = &contentutil.TraversingTarget{GraphTarget: dst}
 	}
+	subjectAbsent := false
+	defer func() {
+		// This runs after stopTrack, which is deferred later, so that the
+		// progress output does not overwrite the warning.
+		if err == nil && subjectAbsent && descriptor.IsIndex(desc) {
+			logger.Warn("the source does not have the index itself, so referrers of the manifests it lists are not copied; copy them by the digest of each manifest")
+		}
+	}()
 	dst, stopTrack, err := copyHandler.TrackTarget(dst)
 	if err != nil {
 		return desc, summary, err
@@ -426,8 +419,9 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 				if root, err = findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr); err != nil {
 					return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, err)
 				}
+				subjectAbsent = true
 			}
-			return root, copyReferrers(ctx, src, dst, root, resolveErr != nil, extendedCopyGraphOptions)
+			return root, copyReferrers(ctx, src, dst, root, subjectAbsent, extendedCopyGraphOptions)
 		}
 		if opts.recursive {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
@@ -590,6 +584,7 @@ func findReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocisp
 		subjects: []ocispec.Descriptor{root},
 		direct:   make(map[digest.Digest][]ocispec.Descriptor),
 	}
+	// listedManifests skips any absent index unless its digest is required; an empty one never is.
 	required := root
 	if rootAbsent {
 		required = ocispec.Descriptor{}

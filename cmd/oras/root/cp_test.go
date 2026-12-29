@@ -147,7 +147,7 @@ func Test_doCopy(t *testing.T) {
 	recorder := &displaytest.CallRecorder{}
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 	// test
-	_, _, err := doCopy(context.Background(), handler, memStore, dst, &opts)
+	_, _, err := doCopy(context.Background(), logrus.New(), handler, memStore, dst, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func Test_stopTrackingError(t *testing.T) {
 		"cp": func(_ *testing.T, handler *failingStatusHandler) error {
 			var opts copyOptions
 			opts.From.Reference = memDesc.Digest.String()
-			_, _, err := doCopy(ctx, handler, memStore, memory.New(), &opts)
+			_, _, err := doCopy(ctx, logrus.New(), handler, memStore, memory.New(), &opts)
 			return err
 		},
 		"backup": func(t *testing.T, handler *failingStatusHandler) error {
@@ -220,7 +220,7 @@ func Test_doCopy_skipped(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, _, err := doCopy(context.Background(), handler, memStore, memStore, &opts)
+	_, _, err := doCopy(context.Background(), logrus.New(), handler, memStore, memStore, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +399,7 @@ func Test_doCopy_mounted(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, summary, err := doCopy(context.Background(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), logrus.New(), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func Test_doCopy_mountFallback(t *testing.T) {
 	handler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
 
 	// test
-	_, summary, err := doCopy(context.Background(), handler, from, to, &opts)
+	_, summary, err := doCopy(context.Background(), logrus.New(), handler, from, to, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2935,42 +2935,6 @@ func Test_copyCmd_referrersOnlyAbsentSubject(t *testing.T) {
 				t.Fatalf("copy command error = %v, want %q", err, want)
 			}
 		})
-	}
-}
-
-// existsFailTarget is a memory store that fails to check whether content exists.
-type existsFailTarget struct {
-	*memory.Store
-	err error
-}
-
-func (t existsFailTarget) Exists(context.Context, ocispec.Descriptor) (bool, error) {
-	return false, t.err
-}
-
-func Test_copyAndFinalize_referrersOnlyExistsError(t *testing.T) {
-	ctx := context.Background()
-	src, root, _ := newMultiPlatformSource(t)
-	if err := src.Tag(ctx, root, root.Digest.String()); err != nil {
-		t.Fatal(err)
-	}
-	pushReferrer(t, src, root, "application/vnd.test.signature")
-
-	var opts copyOptions
-	opts.From.Reference = root.Digest.String()
-	opts.referrersOnly = true
-	recorder := &displaytest.CallRecorder{}
-	statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
-	metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
-
-	wantErr := errors.New("connection refused")
-	err := copyAndFinalize(ctx, logrus.New(), statusHandler, metadataHandler, existsFailTarget{Store: src, err: wantErr}, memory.New(), &opts, true)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("copyAndFinalize() error = %v, want %v", err, wantErr)
-	}
-	var copyErr *oras.CopyError
-	if !errors.As(err, &copyErr) || copyErr.Origin != oras.CopyErrorOriginSource {
-		t.Errorf("copyAndFinalize() error = %v, want an error from the source", err)
 	}
 }
 
