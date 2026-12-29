@@ -117,10 +117,12 @@ var _ = Describe("ORAS beginners:", func() {
 				contentDigest := digest.FromString(content).String()
 				ORAS("blob", "push", RegistryRef(ZOTHost, repo, ""), "-").
 					WithInput(strings.NewReader(content)).
-					MatchKeyWords("Uploaded", "Digest: "+contentDigest).Exec()
+					MatchKeyWords("Digest: " + contentDigest).
+					MatchErrKeyWords("Uploaded").Exec()
 				ORAS("blob", "push", RegistryRef(ZOTHost, repo, contentDigest), "-").
 					WithInput(strings.NewReader(content)).
-					MatchKeyWords("Exists", "Digest: "+contentDigest).Exec()
+					MatchKeyWords("Digest: " + contentDigest).
+					MatchErrKeyWords("Exists").Exec()
 			})
 
 			It("should fail to push a blob from stdin without a size if the content does not match the digest", func() {
@@ -316,7 +318,7 @@ var _ = Describe("1.1 registry users:", func() {
 			ORAS("blob", "push", RegistryRef(ZOTHost, repo, ""), blobPath).
 				WithDescription("skip the pushing if the blob already exists in the target repo").
 				MatchStatus([]match.StateKey{{Digest: "e1ca41574914", Name: "application/vnd.oci.image.layer.v1.tar"}}, true, 1).
-				MatchKeyWords("Exists").
+				MatchErrKeyWords("Exists").
 				Exec()
 		})
 
@@ -474,7 +476,7 @@ var _ = Describe("OCI image layout users:", func() {
 				MatchContent(fmt.Sprintf(pushDescFmt, mediaType)).Exec()
 			ORAS("blob", "push", Flags.Layout, LayoutRef(tmpRoot, pushDigest), blobPath).
 				WithDescription("skip pushing if the blob already exists in the target repo").
-				MatchKeyWords("Exists").Exec()
+				MatchErrKeyWords("Exists").Exec()
 			// validate
 			ORAS("blob", "fetch", LayoutRef(tmpRoot, pushDigest), Flags.Layout, "--output", "-").MatchContent(pushContent).Exec()
 		})

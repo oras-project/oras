@@ -39,15 +39,6 @@ import (
 
 // NewPushHandler returns status and metadata handlers for push command.
 func NewPushHandler(printer *output.Printer, format option.Format, tty console.Terminal, fetcher fetcher.Fetcher) (status.PushHandler, metadata.PushHandler, error) {
-	var statusHandler status.PushHandler
-	if tty != nil {
-		statusHandler = status.NewTTYPushHandler(tty, fetcher)
-	} else if format.Type == option.FormatTypeText.Name {
-		statusHandler = status.NewTextPushHandler(printer, fetcher)
-	} else {
-		statusHandler = status.NewDiscardHandler()
-	}
-
 	var metadataHandler metadata.PushHandler
 	switch format.Type {
 	case option.FormatTypeText.Name:
@@ -59,20 +50,18 @@ func NewPushHandler(printer *output.Printer, format option.Format, tty console.T
 	default:
 		return nil, nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
+
+	var statusHandler status.PushHandler
+	if tty != nil {
+		statusHandler = status.NewTTYPushHandler(tty, fetcher)
+	} else {
+		statusHandler = status.NewTextPushHandler(printer.Status(), fetcher)
+	}
 	return statusHandler, metadataHandler, nil
 }
 
 // NewAttachHandler returns status and metadata handlers for attach command.
 func NewAttachHandler(printer *output.Printer, format option.Format, tty console.Terminal, fetcher fetcher.Fetcher) (status.AttachHandler, metadata.AttachHandler, error) {
-	var statusHandler status.AttachHandler
-	if tty != nil {
-		statusHandler = status.NewTTYAttachHandler(tty, fetcher)
-	} else if format.Type == option.FormatTypeText.Name {
-		statusHandler = status.NewTextAttachHandler(printer, fetcher)
-	} else {
-		statusHandler = status.NewDiscardHandler()
-	}
-
 	var metadataHandler metadata.AttachHandler
 	switch format.Type {
 	case option.FormatTypeText.Name:
@@ -84,20 +73,18 @@ func NewAttachHandler(printer *output.Printer, format option.Format, tty console
 	default:
 		return nil, nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
+
+	var statusHandler status.AttachHandler
+	if tty != nil {
+		statusHandler = status.NewTTYAttachHandler(tty, fetcher)
+	} else {
+		statusHandler = status.NewTextAttachHandler(printer.Status(), fetcher)
+	}
 	return statusHandler, metadataHandler, nil
 }
 
 // NewPullHandler returns status and metadata handlers for pull command.
 func NewPullHandler(printer *output.Printer, format option.Format, path string, tty console.Terminal) (status.PullHandler, metadata.PullHandler, error) {
-	var statusHandler status.PullHandler
-	if tty != nil {
-		statusHandler = status.NewTTYPullHandler(tty)
-	} else if format.Type == option.FormatTypeText.Name {
-		statusHandler = status.NewTextPullHandler(printer)
-	} else {
-		statusHandler = status.NewDiscardHandler()
-	}
-
 	var metadataHandler metadata.PullHandler
 	switch format.Type {
 	case option.FormatTypeText.Name:
@@ -108,6 +95,13 @@ func NewPullHandler(printer *output.Printer, format option.Format, path string, 
 		metadataHandler = template.NewPullHandler(printer, path, format.Template)
 	default:
 		return nil, nil, errors.UnsupportedFormatTypeError(format.Type)
+	}
+
+	var statusHandler status.PullHandler
+	if tty != nil {
+		statusHandler = status.NewTTYPullHandler(tty)
+	} else {
+		statusHandler = status.NewTextPullHandler(printer.Status())
 	}
 	return statusHandler, metadataHandler, nil
 }
@@ -175,7 +169,7 @@ func NewManifestPushHandler(printer *output.Printer, outputDescriptor, pretty bo
 	if outputDescriptor {
 		return status.NewDiscardHandler(), descriptor.NewManifestPushHandler(printer, pretty)
 	}
-	return status.NewTextManifestPushHandler(printer, desc), text.NewManifestPushHandler(printer, target)
+	return status.NewTextManifestPushHandler(printer.Status(), desc), text.NewManifestPushHandler(printer, target)
 }
 
 // NewManifestDeleteHandler returns a manifest delete handler.
@@ -193,7 +187,7 @@ func NewManifestIndexCreateHandler(outputPath string, printer *output.Printer, p
 	var contentHandler content.ManifestIndexCreateHandler
 	switch outputPath {
 	case "":
-		statusHandler = status.NewTextManifestIndexCreateHandler(printer)
+		statusHandler = status.NewTextManifestIndexCreateHandler(printer.Status())
 		metadataHandler = text.NewManifestIndexCreateHandler(printer)
 		contentHandler = content.NewDiscardHandler()
 	case "-":
@@ -201,7 +195,7 @@ func NewManifestIndexCreateHandler(outputPath string, printer *output.Printer, p
 		metadataHandler = metadata.NewDiscardHandler()
 		contentHandler = content.NewManifestIndexCreateHandler(printer, pretty, outputPath)
 	default:
-		statusHandler = status.NewTextManifestIndexCreateHandler(printer)
+		statusHandler = status.NewTextManifestIndexCreateHandler(printer.Status())
 		metadataHandler = text.NewManifestIndexCreateHandler(printer)
 		contentHandler = content.NewManifestIndexCreateHandler(printer, pretty, outputPath)
 	}
@@ -213,7 +207,7 @@ func NewManifestIndexUpdateHandler(outputPath string, printer *output.Printer, p
 	status.ManifestIndexUpdateHandler,
 	metadata.ManifestIndexUpdateHandler,
 	content.ManifestIndexUpdateHandler) {
-	statusHandler := status.NewTextManifestIndexUpdateHandler(printer)
+	statusHandler := status.NewTextManifestIndexUpdateHandler(printer.Status())
 	metadataHandler := text.NewManifestIndexCreateHandler(printer)
 	contentHandler := content.NewManifestIndexCreateHandler(printer, pretty, outputPath)
 	switch outputPath {
@@ -231,7 +225,7 @@ func NewCopyHandler(printer *output.Printer, tty console.Terminal, fetcher fetch
 	if tty != nil {
 		return status.NewTTYCopyHandler(tty, fetcher), text.NewCopyHandler(printer)
 	}
-	return status.NewTextCopyHandler(printer, fetcher), text.NewCopyHandler(printer)
+	return status.NewTextCopyHandler(printer.Status(), fetcher), text.NewCopyHandler(printer)
 }
 
 // NewBackupHandler returns backup handlers.
@@ -239,7 +233,7 @@ func NewBackupHandler(printer *output.Printer, tty console.Terminal, repos []str
 	if tty != nil {
 		return status.NewTTYBackupHandler(tty, fetcher), text.NewBackupHandler(repos, printer, dryRun)
 	}
-	return status.NewTextBackupHandler(printer, fetcher), text.NewBackupHandler(repos, printer, dryRun)
+	return status.NewTextBackupHandler(printer.Status(), fetcher), text.NewBackupHandler(repos, printer, dryRun)
 }
 
 // NewRestoreHandler returns restore handlers.
@@ -247,7 +241,7 @@ func NewRestoreHandler(printer *output.Printer, tty console.Terminal, fetcher fe
 	if tty != nil {
 		return status.NewTTYRestoreHandler(tty, fetcher), text.NewRestoreHandler(printer, dryRun)
 	}
-	return status.NewTextRestoreHandler(printer, fetcher), text.NewRestoreHandler(printer, dryRun)
+	return status.NewTextRestoreHandler(printer.Status(), fetcher), text.NewRestoreHandler(printer, dryRun)
 }
 
 // NewBlobFetchHandler returns a blob fetch handler.
@@ -266,7 +260,7 @@ func NewBlobPushHandler(printer *output.Printer, outputDescriptor, pretty bool, 
 	if tty != nil {
 		return status.NewTTYBlobPushHandler(tty, desc), text.NewBlobPushHandler(printer, desc)
 	}
-	return status.NewTextBlobPushHandler(printer, desc), text.NewBlobPushHandler(printer, desc)
+	return status.NewTextBlobPushHandler(printer.Status(), desc), text.NewBlobPushHandler(printer, desc)
 }
 
 // NewResolveHandler returns a resolve metadata handler.
@@ -315,17 +309,13 @@ func NewRepoListHandler(out io.Writer, format option.Format, registry, namespace
 }
 
 // NewCheckStatusHandler returns a status handler for check command. A terminal
-// shows the progress of each node, and a text format without one prints a line
-// per node. Other formats print no status.
-func NewCheckStatusHandler(printer *output.Printer, tty console.Terminal, format option.Format) status.CheckHandler {
-	switch {
-	case tty != nil:
+// shows the progress of each node, and without one a line per node is printed
+// to the error stream.
+func NewCheckStatusHandler(printer *output.Printer, tty console.Terminal) status.CheckHandler {
+	if tty != nil {
 		return status.NewTTYCheckHandler(tty)
-	case format.Type == option.FormatTypeText.Name:
-		return status.NewTextCheckHandler(printer)
-	default:
-		return status.NewDiscardHandler()
 	}
+	return status.NewTextCheckHandler(printer.Status())
 }
 
 // NewCheckHandler returns a metadata handler for check command.

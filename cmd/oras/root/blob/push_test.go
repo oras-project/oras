@@ -307,14 +307,14 @@ func Test_reportStreamed(t *testing.T) {
 		exists bool
 		want   string
 	}{{false, "Uploaded"}, {true, "Exists"}} {
-		var out bytes.Buffer
-		printer := output.NewPrinter(&out, io.Discard)
+		var statusOut bytes.Buffer
+		printer := output.NewPrinter(io.Discard, &statusOut)
 		printer.Verbose = true // as `oras blob push` sets it for unnamed blobs
 		if _, err := reportStreamed(printer, false, false, desc, tc.exists); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(out.String(), tc.want) {
-			t.Errorf("reportStreamed(exists=%v) printed %q, want a line starting with %q", tc.exists, out.String(), tc.want)
+		if !strings.HasPrefix(statusOut.String(), tc.want) {
+			t.Errorf("reportStreamed(exists=%v) printed status %q, want a line starting with %q", tc.exists, statusOut.String(), tc.want)
 		}
 	}
 }

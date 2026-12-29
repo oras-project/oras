@@ -95,13 +95,13 @@ func (r *updateRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func runUpdate(args ...string) (string, error) {
-	var out bytes.Buffer
+	var out, status bytes.Buffer
 	cmd := updateCmd()
 	cmd.SetOut(&out)
-	cmd.SetErr(io.Discard)
+	cmd.SetErr(&status)
 	cmd.SetArgs(args)
 	err := cmd.Execute()
-	return out.String(), err
+	return out.String() + status.String(), err
 }
 
 func Test_updateCmd_registry(t *testing.T) {

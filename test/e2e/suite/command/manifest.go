@@ -584,7 +584,8 @@ var _ = Describe("1.1 registry users:", func() {
 			ref := RegistryRef(ZOTHost, fmt.Sprintf(repoFmt, "update", "annotations"), "v1")
 			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), ref)
 			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--annotation", "source=ci").
-				MatchKeyWords("Updated", "Pushed", ref, "Digest:").Exec()
+				MatchKeyWords("Digest:").
+				MatchErrKeyWords("Updated", "Pushed", ref).Exec()
 			ORAS("manifest", "update", ref, "--annotation", "version=", "--annotation", "url=https://example.com?a&b").Exec()
 			ORAS("manifest", "fetch", ref).
 				MatchContent(annotatedLinuxAMD64Manifest(`{"source":"ci","version":"","url":"https://example.com?a&b"}`)).Exec()
@@ -820,7 +821,8 @@ var _ = Describe("OCI image layout users:", func() {
 			ref := LayoutRef(PrepareTempOCI(ImageRepo), "v1")
 			ORAS("manifest", "push", Flags.Layout, ref, "-").WithInput(strings.NewReader(multi_arch.LinuxAMD64Manifest)).Exec()
 			ORAS("manifest", "update", Flags.Layout, ref, "--annotation", "version=v1").
-				MatchKeyWords("Updated", "Pushed", ref, "Digest:").Exec()
+				MatchKeyWords("Digest:").
+				MatchErrKeyWords("Updated", "Pushed", ref).Exec()
 			ORAS("manifest", "fetch", Flags.Layout, ref).MatchContent(annotatedLinuxAMD64Manifest(`{"version":"v1"}`)).Exec()
 			ORAS("manifest", "update", Flags.Layout, ref, "--remove-annotation", "version").Exec()
 			ORAS("manifest", "fetch", Flags.Layout, ref).MatchContent(multi_arch.LinuxAMD64Manifest).Exec()

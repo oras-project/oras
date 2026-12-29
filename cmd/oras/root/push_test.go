@@ -1267,13 +1267,14 @@ func Test_runPushRecursive_noTag(t *testing.T) {
 }
 
 // Test_runPushRecursive_jsonOutput verifies that --format json emits a single
-// valid JSON document: the plain-text summary must not be appended to it.
+// valid JSON document on stdout: the plain-text summary must not be appended to
+// it, and progress stays on stderr.
 func Test_runPushRecursive_jsonOutput(t *testing.T) {
 	srcDir := newRecursiveTestDir(t)
 	layoutDir := filepath.Join(t.TempDir(), "layout")
 
 	cmd := pushCmd()
-	var out strings.Builder
+	var out, statusOut strings.Builder
 	cmd.SetArgs([]string{
 		"--oci-layout",
 		"--recursive",
@@ -1283,7 +1284,7 @@ func Test_runPushRecursive_jsonOutput(t *testing.T) {
 		srcDir,
 	})
 	cmd.SetOut(&out)
-	cmd.SetErr(&strings.Builder{})
+	cmd.SetErr(&statusOut)
 	cmd.SetContext(context.Background())
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1292,6 +1293,9 @@ func Test_runPushRecursive_jsonOutput(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(out.String()), &doc); err != nil {
 		t.Fatalf("output is not a single JSON document: %v\noutput:\n%s", err, out.String())
+	}
+	if got := statusOut.String(); !strings.Contains(got, status.PushPromptUploading) {
+		t.Errorf("stderr = %q, want progress output", got)
 	}
 }
 
@@ -1817,7 +1821,7 @@ func Test_runPush_stdin_ociLayoutRoundTrip(t *testing.T) {
 	payload := `{"hello":"from stdin"}`
 
 	cmd := pushCmd()
-	var out strings.Builder
+	var out, statusOut strings.Builder
 	cmd.SetArgs([]string{
 		"--oci-layout",
 		"--stdin-name", "data.json",
@@ -1827,19 +1831,19 @@ func Test_runPush_stdin_ociLayoutRoundTrip(t *testing.T) {
 	})
 	cmd.SetIn(strings.NewReader(payload))
 	cmd.SetOut(&out)
-	cmd.SetErr(&strings.Builder{})
+	cmd.SetErr(&statusOut)
 	cmd.SetContext(context.Background())
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("push from stdin failed: %v", err)
 	}
-	if strings.Contains(out.String(), "Uploading empty artifact") {
-		t.Errorf("unexpected empty artifact message in output:\n%s", out.String())
+	if strings.Contains(statusOut.String(), "Uploading empty artifact") {
+		t.Errorf("unexpected empty artifact message in status:\n%s", statusOut.String())
 	}
-	if !strings.Contains(out.String(), "Uploaded") || !strings.Contains(out.String(), "data.json") {
-		t.Errorf("expected Uploaded status for data.json in output:\n%s", out.String())
+	if !strings.Contains(statusOut.String(), "Uploaded") || !strings.Contains(statusOut.String(), "data.json") {
+		t.Errorf("expected Uploaded status for data.json in stderr:\n%s", statusOut.String())
 	}
-	if strings.Contains(out.String(), "Exists") {
-		t.Errorf("unexpected Exists status for newly uploaded stdin layer:\n%s", out.String())
+	if strings.Contains(statusOut.String(), "Exists") {
+		t.Errorf("unexpected Exists status for newly uploaded stdin layer:\n%s", statusOut.String())
 	}
 
 	manifest := fetchOCIManifest(t, layoutDir, "v1")

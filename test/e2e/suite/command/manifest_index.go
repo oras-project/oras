@@ -63,9 +63,10 @@ var _ = Describe("1.1 registry users:", func() {
 			CopyZOTRepo(ImageRepo, testRepo)
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "latest"),
 				string(multi_arch.LinuxAMD64.Digest), string(multi_arch.LinuxARM64.Digest)).
-				MatchKeyWords("Fetched", "sha256:9d84a5716c66a1d1b9c13f8ed157ba7d1edfe7f9b8766728b8a1f25c0d9c14c1",
+				MatchKeyWords("Digest: sha256:cce9590b1193d8bcb70467e2381dc81e77869be4801c09abe9bc274b6a1d2001").
+				MatchErrKeyWords("Fetched", "sha256:9d84a5716c66a1d1b9c13f8ed157ba7d1edfe7f9b8766728b8a1f25c0d9c14c1",
 					"Fetched", "sha256:4f93460061882467e6fb3b772dc6ab72130d9ac1906aed2fc7589a5cd145433c",
-					"Pushed", "sha256:cce9590b1193d8bcb70467e2381dc81e77869be4801c09abe9bc274b6a1d2001").Exec()
+					"Pushed").Exec()
 			// verify
 			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "latest")).Exec().Out.Contents()
 			expectedManifests := []ocispec.Descriptor{multi_arch.LinuxAMD64, multi_arch.LinuxARM64}
@@ -77,9 +78,10 @@ var _ = Describe("1.1 registry users:", func() {
 			CopyZOTRepo(ImageRepo, testRepo)
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "latest"),
 				"linux-arm64", "linux-amd64").
-				MatchKeyWords("Fetched", "linux-arm64",
+				MatchKeyWords("Digest: sha256:5c98cfc90e390c575679370a5dc5e37b52e854bbb7b9cb80cc1f30b56b8d183e").
+				MatchErrKeyWords("Fetched", "linux-arm64",
 					"Fetched", "linux-amd64",
-					"Pushed", "sha256:5c98cfc90e390c575679370a5dc5e37b52e854bbb7b9cb80cc1f30b56b8d183e").Exec()
+					"Pushed").Exec()
 			// verify
 			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "latest")).Exec().Out.Contents()
 			expectedManifests := []ocispec.Descriptor{multi_arch.LinuxARM64, multi_arch.LinuxAMD64}
@@ -91,7 +93,8 @@ var _ = Describe("1.1 registry users:", func() {
 			CopyZOTRepo(ImageRepo, testRepo)
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, ""),
 				"linux-arm64", "linux-amd64", "sha256:58efe73e78fe043ca31b89007a025c594ce12aa7e6da27d21c7b14b50112e255").
-				MatchKeyWords("Pushed", "sha256:820503ae4fecfdb841b5b6acc8718c8c5b298cf6b8f2259010f370052341cec8").Exec()
+				MatchKeyWords("Digest: sha256:820503ae4fecfdb841b5b6acc8718c8c5b298cf6b8f2259010f370052341cec8").
+				MatchErrKeyWords("Pushed").Exec()
 			// verify
 			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "sha256:820503ae4fecfdb841b5b6acc8718c8c5b298cf6b8f2259010f370052341cec8")).
 				Exec().Out.Contents()
@@ -104,8 +107,8 @@ var _ = Describe("1.1 registry users:", func() {
 			CopyZOTRepo(ImageRepo, testRepo)
 			ORAS("manifest", "index", "create", fmt.Sprintf("%s,t1,t2,t3", RegistryRef(ZOTHost, testRepo, "t0")),
 				"sha256:58efe73e78fe043ca31b89007a025c594ce12aa7e6da27d21c7b14b50112e255", "linux-arm64", "linux-amd64").
-				MatchKeyWords("Fetched", "Pushed", "Tagged",
-					"sha256:bfa1728d6292d5fa7689f8f4daa145ee6f067b5779528c6e059d1132745ef508").Exec()
+				MatchKeyWords("Tagged", "sha256:bfa1728d6292d5fa7689f8f4daa145ee6f067b5779528c6e059d1132745ef508").
+				MatchErrKeyWords("Fetched", "Pushed").Exec()
 			// verify
 			expectedManifests := []ocispec.Descriptor{multi_arch.LinuxARMV7, multi_arch.LinuxARM64, multi_arch.LinuxAMD64}
 			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "t0")).Exec().Out.Contents()
@@ -129,7 +132,7 @@ var _ = Describe("1.1 registry users:", func() {
 				MatchKeyWords("Pushed",
 					"ArtifactType", artifactType).Exec()
 			ORAS("manifest", "index", "create", RegistryRef(ZOTHost, testRepo, "latest"), "with-artifact-type").
-				MatchKeyWords("Fetched", "with-artifact-type", "Pushed").Exec()
+				MatchErrKeyWords("Fetched", "with-artifact-type", "Pushed").Exec()
 			// verify
 			content := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "latest")).Exec().Out.Contents()
 			var index ocispec.Index
@@ -639,7 +642,7 @@ var _ = Describe("OCI image layout users:", func() {
 				MatchKeyWords("Pushed",
 					"ArtifactType", artifactType).Exec()
 			ORAS("manifest", "index", "create", Flags.Layout, LayoutRef(root, "latest"), "with-artifact-type").
-				MatchKeyWords("Fetched", "with-artifact-type", "Pushed").Exec()
+				MatchErrKeyWords("Fetched", "with-artifact-type", "Pushed").Exec()
 			// verify
 			content := ORAS("manifest", "fetch", Flags.Layout, LayoutRef(root, "latest")).Exec().Out.Contents()
 			var index ocispec.Index

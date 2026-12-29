@@ -102,3 +102,23 @@ func TestPrinter_PrintVerbose(t *testing.T) {
 		t.Error("Expected <" + expected + "> not equal to actual <" + actual + ">")
 	}
 }
+
+func TestPrinter_Status(t *testing.T) {
+	var out, errOut strings.Builder
+	printer := NewPrinter(&out, &errOut)
+	printer.Verbose = true
+
+	status := printer.Status()
+	if err := status.Println("Uploading"); err != nil {
+		t.Fatalf("Status().Println() error = %v", err)
+	}
+	if err := status.PrintVerbose("Preparing"); err != nil {
+		t.Fatalf("Status().PrintVerbose() error = %v", err)
+	}
+	if got := out.String(); got != "" {
+		t.Errorf("Status() wrote %q to stdout, want nothing", got)
+	}
+	if got, want := errOut.String(), "Uploading\nPreparing\n"; got != want {
+		t.Errorf("Status() wrote %q to stderr, want %q", got, want)
+	}
+}
