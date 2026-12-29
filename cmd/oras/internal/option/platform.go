@@ -149,6 +149,7 @@ type SourcePlatform struct {
 // ApplyFlags applies flags to a command flag set.
 func (opts *SourcePlatform) ApplyFlags(fs *pflag.FlagSet) {
 	fs.StringArrayVarP(&opts.sourcePlatforms, "artifact-platform", "", nil, "set the platform of a manifest added to the index in the form of `<source>=os[/arch][/variant][:os_version]`, repeatable")
+	MarkExperimental(fs, "artifact-platform")
 }
 
 // Parse parses the input platform flags to OCI platform types.
