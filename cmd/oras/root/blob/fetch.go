@@ -23,7 +23,6 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
-	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -33,7 +32,6 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
-	"oras.land/oras/internal/progress"
 )
 
 type fetchBlobOptions struct {
@@ -182,28 +180,5 @@ func (opts *fetchBlobOptions) doFetch(ctx context.Context, src oras.ReadOnlyTarg
 
 // copyBlob copies the content of desc from reader to writer and verifies it.
 func (opts *fetchBlobOptions) copyBlob(writer io.Writer, reader io.Reader, desc ocispec.Descriptor) error {
-	vr := content.NewVerifyReader(reader, desc)
-	if opts.TTY == nil {
-		// none TTY output
-		if _, err := io.Copy(writer, vr); err != nil {
-			return err
-		}
-	} else {
-		// TTY output
-		trackedReader, err := track.NewReader(vr, desc, "Downloading", "Downloaded ", opts.TTY)
-		if err != nil {
-			return err
-		}
-		defer trackedReader.StopManager()
-		if err := progress.Start(trackedReader.Tracker()); err != nil {
-			return err
-		}
-		if _, err = io.Copy(writer, trackedReader); err != nil {
-			return err
-		}
-		if err := progress.Done(trackedReader.Tracker()); err != nil {
-			return err
-		}
-	}
-	return vr.Verify()
+	return track.Download(writer, reader, desc, opts.TTY)
 }

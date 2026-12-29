@@ -347,6 +347,51 @@ var _ = Describe("OCI spec 1.1 registry users:", func() {
 			Expect(filepath.Join(pullRoot, "tool")).ShouldNot(BeAnExistingFile())
 		})
 
+		It("should write a single file to stdout", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			blobRef := RegistryRef(ZOTHost, ImageRepo, foobar.BarBlobDigest)
+			want := ORAS("blob", "fetch", "-o", "-", blobRef).Exec().Out.Contents()
+			out := ORAS("pull", "-o", "-", "--name", foobar.ImageLayerNames[2], ref).Exec().Out.Contents()
+			Expect(out).To(Equal(want))
+		})
+
+		It("should write the file of a platform to stdout", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, multi_arch.Tag)
+			blobRef := RegistryRef(ZOTHost, ImageRepo, multi_arch.LayerDigest)
+			want := ORAS("blob", "fetch", "-o", "-", blobRef).Exec().Out.Contents()
+			out := ORAS("pull", "-o", "-", "--platform", "linux/amd64", ref).Exec().Out.Contents()
+			Expect(out).To(Equal(want))
+		})
+
+		It("should write the file of a media type to stdout", func() {
+			tempDir := GinkgoT().TempDir()
+			for name, content := range map[string]string{"a.txt": "a\n", "b.txt": "b\n"} {
+				Expect(os.WriteFile(filepath.Join(tempDir, name), []byte(content), 0o600)).ShouldNot(HaveOccurred())
+			}
+			ref := RegistryRef(ZOTHost, fmt.Sprintf("command/pull/%d/stdout-media-type", GinkgoRandomSeed()), "v1")
+			ORAS("push", ref, "a.txt:text/a", "b.txt:text/b").WithWorkDir(tempDir).Exec()
+			out := ORAS("pull", "-o", "-", "--media-type", "text/b", ref).Exec().Out.Contents()
+			Expect(string(out)).To(Equal("b\n"))
+		})
+
+		It("should fail and write nothing to stdout if several files match", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			out := ORAS("pull", "-o", "-", ref).
+				ExpectFailure().
+				MatchErrKeyWords(append([]string{foobar.BarBlobDigest, "--name", "--media-type"}, foobar.ImageLayerNames...)...).
+				Exec().Out.Contents()
+			Expect(out).To(BeEmpty())
+		})
+
+		It("should fail and write nothing to stdout if no file matches", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, foobar.Tag)
+			out := ORAS("pull", "-o", "-", "--media-type", "application/unknown", ref).
+				ExpectFailure().
+				MatchErrKeyWords("no file").
+				Exec().Out.Contents()
+			Expect(out).To(BeEmpty())
+		})
+
 		It("should pull an artifact with blob", func() {
 			pullRoot := GinkgoT().TempDir()
 			ORAS("pull", RegistryRef(ZOTHost, ArtifactRepo, blob.Tag), "-o", pullRoot).Exec()
@@ -475,6 +520,13 @@ var _ = Describe("OCI image layout users:", func() {
 			root := PrepareTempOCI(ImageRepo)
 			ORAS("pull", Flags.Layout, LayoutRef(root, multi_arch.Tag), "--platform", "linux/amd64", "-o", root).
 				MatchStatus(multi_arch.LinuxAMD64StateKeys, true, len(multi_arch.LinuxAMD64StateKeys)).Exec()
+		})
+
+		It("should write a single file to stdout", func() {
+			root := PrepareTempOCI(ImageRepo)
+			want := ORAS("blob", "fetch", "-o", "-", Flags.Layout, LayoutRef(root, foobar.BarBlobDigest)).Exec().Out.Contents()
+			out := ORAS("pull", "-o", "-", "--name", foobar.ImageLayerNames[2], Flags.Layout, LayoutRef(root, foobar.Tag)).Exec().Out.Contents()
+			Expect(out).To(Equal(want))
 		})
 	})
 })

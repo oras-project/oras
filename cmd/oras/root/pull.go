@@ -65,6 +65,9 @@ type pullOptions struct {
 	// maxUnpackSize is maxUnpackSizeRaw in bytes. Zero means no limit, and the
 	// limit applies to each unpacked layer.
 	maxUnpackSize int64
+	// fileName and fileMediaTypes select the file that --output - streams.
+	fileName       string
+	fileMediaTypes []string
 }
 
 func pullCmd() *cobra.Command {
@@ -111,7 +114,17 @@ func pullCmd() *cobra.Command {
   oras pull --oci-layout layout.tar:v1
 
   # Pull artifact files tagged 'example.com:v1' from an OCI image layout folder 'layout-dir'
-  oras pull example.com:v1 --oci-layout-path layout-dir`,
+  oras pull example.com:v1 --oci-layout-path layout-dir
+
+  # Pull the only file of an artifact and write it to stdout. The content is
+  # verified at its end, so check the exit status, for example with 'set -o pipefail'
+  oras pull --output - localhost:5000/hello:v1 | tar -xz
+
+  # Pull a file by its name and write it to stdout
+  oras pull --output - --name hello.txt localhost:5000/hello:v1
+
+  # Pull the only file of a layer media type and write it to stdout
+  oras pull --output - --media-type application/vnd.oci.image.layer.v1.tar+gzip localhost:5000/hello:v1`,
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the artifact reference you want to pull"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
@@ -119,7 +132,10 @@ func pullCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opts.DisableTTY(opts.Debug, false)
+			if err := checkPullStreamFlags(cmd.Flags(), &opts); err != nil {
+				return err
+			}
+			opts.DisableTTY(opts.Debug, opts.output == pullStdout)
 			size, err := parseByteSize(opts.maxUnpackSizeRaw)
 			if err != nil {
 				return fmt.Errorf("invalid --max-unpack-size: %w", err)
@@ -128,6 +144,9 @@ func pullCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.output == pullStdout {
+				return runPullStream(cmd, &opts)
+			}
 			opts.Printer.Verbose = opts.Verbose
 			return runPull(cmd, &opts)
 		},
@@ -137,7 +156,9 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&opts.pathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
 	cmd.Flags().StringVar(&opts.maxUnpackSizeRaw, "max-unpack-size", "0", "maximum size of each unpacked layer, as bytes or with a B, KiB, MiB, GiB, or TiB suffix (for example 10GiB); 0 means no limit")
 	cmd.Flags().BoolVarP(&opts.includeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
-	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory, or - to write a single file to stdout")
+	cmd.Flags().StringVar(&opts.fileName, "name", "", "with --output -, select the file with this name")
+	cmd.Flags().StringSliceVar(&opts.fileMediaTypes, "media-type", nil, "with --output -, select the file whose layer has one of these media types, repeatable or comma-separated")
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "output manifest config file")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
