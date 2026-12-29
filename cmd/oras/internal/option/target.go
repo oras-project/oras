@@ -88,6 +88,10 @@ func (target *Target) setFlagDetails(prefix, description string) {
 // Since there is only one target type besides the default `registry` type,
 // the full form is not implemented until a new type comes in.
 func (target *Target) ApplyFlags(fs *pflag.FlagSet) {
+	if target.containersRegistryConfig {
+		target.Remote.ApplyFlags(fs)
+		return
+	}
 	target.ApplyFlagsWithPrefix(fs, target.flagPrefix, target.description)
 	if target.flagPrefix == "" {
 		target.applyStdinFlags(fs)
@@ -101,6 +105,9 @@ const errHeaderFlagsOnOCILayout = "custom header flags cannot be used on an OCI 
 
 // Parse gets target options from user input.
 func (target *Target) Parse(cmd *cobra.Command) error {
+	if target.containersRegistryConfig {
+		return target.Remote.Parse(cmd)
+	}
 	if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), target.flagPrefix+"oci-layout-path", target.flagPrefix+"oci-layout"); err != nil {
 		return err
 	}
@@ -367,6 +374,9 @@ func isNoMatchingPlatform(err error) bool {
 
 // ModifyError handles error during cmd execution.
 func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
+	if target.containersRegistryConfig {
+		return target.Remote.ModifyError(cmd, err)
+	}
 	if target.Type == TargetTypeOCILayout || target.IsOCILayout {
 		// short circuit for non-remote targets
 		return false, err

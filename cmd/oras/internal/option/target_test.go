@@ -1047,3 +1047,44 @@ func TestTarget_ModifyError_noMatchingPlatform(t *testing.T) {
 		})
 	}
 }
+
+func TestTarget_UseContainersRegistryConfig(t *testing.T) {
+	opts := Target{}
+	opts.UseContainersRegistryConfig()
+	cmd := &cobra.Command{Use: "backup"}
+	opts.ApplyFlags(cmd.Flags())
+
+	for _, name := range []string{"registry-config", "resolve", "tls-key-exchange"} {
+		if cmd.Flags().Lookup(name) == nil {
+			t.Errorf("flag --%s is not registered", name)
+		}
+	}
+	for _, name := range []string{"oci-layout", "oci-layout-path"} {
+		if cmd.Flags().Lookup(name) != nil {
+			t.Errorf("unexpected flag --%s registered in containers-registry-config mode", name)
+		}
+	}
+	if f := cmd.Flags().Lookup("password-stdin"); f == nil || !f.Hidden {
+		t.Errorf("flag --password-stdin = %v, want registered as hidden in containers-registry-config mode", f)
+	}
+
+	if err := opts.Parse(cmd); err != nil {
+		t.Fatalf("Target.Parse() without RawReference error = %v", err)
+	}
+
+	errResp := &errcode.ErrorResponse{
+		URL:        &url.URL{Host: "localhost:5000"},
+		StatusCode: http.StatusUnauthorized,
+	}
+	modified, got := opts.ModifyError(cmd, errResp)
+	if !modified {
+		t.Fatal("Target.ModifyError() modified = false, want true")
+	}
+	var oerr *oerrors.Error
+	if !errors.As(got, &oerr) {
+		t.Fatalf("Target.ModifyError() = %T, want *oerrors.Error", got)
+	}
+	if cmd.ErrPrefix() != oerrors.RegistryErrorPrefix {
+		t.Errorf("Target.ModifyError() cmd.ErrPrefix() = %q, want %q", cmd.ErrPrefix(), oerrors.RegistryErrorPrefix)
+	}
+}
