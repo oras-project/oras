@@ -477,3 +477,30 @@ func TestNewErrEmptyTagOrDigest(t *testing.T) {
 		})
 	}
 }
+
+type prefixModifier struct{}
+
+func (prefixModifier) ModifyError(_ *cobra.Command, err error) (bool, error) {
+	return true, fmt.Errorf("modified: %w", err)
+}
+
+func TestCommand_modifiesErrorsOfEveryStage(t *testing.T) {
+	want := errors.New("failed")
+	fail := func(*cobra.Command, []string) error { return want }
+	succeed := func(*cobra.Command, []string) error { return nil }
+	tests := map[string]*cobra.Command{
+		"Args":    {Args: fail, RunE: succeed},
+		"PreRunE": {PreRunE: fail, RunE: succeed},
+		"RunE":    {RunE: fail},
+	}
+	for name, cmd := range tests {
+		t.Run(name, func(t *testing.T) {
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			cmd.SetArgs([]string{})
+			err := Command(cmd, prefixModifier{}).Execute()
+			if !errors.Is(err, want) || err.Error() != "modified: failed" {
+				t.Errorf("Execute() error = %v, want modified: failed", err)
+			}
+		})
+	}
+}

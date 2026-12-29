@@ -34,7 +34,6 @@ import (
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
-	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
@@ -374,13 +373,6 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 	}
 
 	// handle errors for remote targets
-	if errors.Is(err, auth.ErrBasicCredentialNotFound) {
-		return true, target.DecorateCredentialError(err)
-	}
-	if decorated, ok := target.decorateKeyExchangeError(err); ok {
-		return true, decorated
-	}
-
 	if isNoMatchingPlatform(err) {
 		// the platform is selected by the client from the index it fetched,
 		// so the registry did not return this error
@@ -395,8 +387,8 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 
 	var errResp *errcode.ErrorResponse
 	if !errors.As(err, &errResp) {
-		// short circuit if the error is not an ErrorResponse
-		return false, err
+		// errors without a response are handled as for any remote
+		return target.Remote.ModifyError(cmd, err)
 	}
 
 	ref := properties.Reference{Registry: target.RawReference}
@@ -414,21 +406,14 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 		}
 	}
 
-	cmd.SetErrPrefix(oerrors.RegistryErrorPrefix)
-	ret := &oerrors.Error{
-		Err: oerrors.ReportErrResp(errResp),
-	}
-
-	if ref.Registry == "docker.io" && errResp.StatusCode == http.StatusUnauthorized {
+	modified, modifiedErr := target.Remote.ModifyError(cmd, err)
+	var ret *oerrors.Error
+	if ref.Registry == "docker.io" && errResp.StatusCode == http.StatusUnauthorized && errors.As(modifiedErr, &ret) {
 		if ref.Repository != "" && !strings.Contains(ref.Repository, "/") {
 			// docker.io/xxx -> docker.io/library/xxx
 			ref.Repository = "library/" + ref.Repository
 			ret.Recommendation = fmt.Sprintf("Namespace seems missing. Do you mean `%s %s`?", cmd.CommandPath(), ref)
 		}
 	}
-	if ret.Recommendation == "" {
-		// keep the recommendation that the command attached to err
-		ret.Recommendation = oerrors.RecommendationOf(err)
-	}
-	return true, ret
+	return modified, modifiedErr
 }
