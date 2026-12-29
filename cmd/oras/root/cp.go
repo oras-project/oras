@@ -210,7 +210,16 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 		opts.To.RawReference = opts.To.Path
 		// An absent index can only be referenced by digest.
 		if descriptor.IsIndex(desc) && opts.From.Reference == desc.Digest.String() {
-			if exists, err := src.Exists(ctx, desc); err == nil && !exists {
+			exists, err := src.Exists(ctx, desc)
+			if err != nil {
+				return &oras.CopyError{
+					Op:         "Exists",
+					Origin:     oras.CopyErrorOriginSource,
+					Descriptor: desc,
+					Err:        fmt.Errorf("failed to check if the source has %s: %w", desc.Digest, err),
+				}
+			}
+			if !exists {
 				logger.Warn("the source does not have the index itself, so referrers of the manifests it lists are not copied; copy them by the digest of each manifest")
 			}
 		}
@@ -413,11 +422,10 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		if opts.referrersOnly {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
-				subject, ok := findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr)
-				if !ok {
-					return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
+				var err error
+				if root, err = findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr); err != nil {
+					return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, err)
 				}
-				root = subject
 			}
 			return root, copyReferrers(ctx, src, dst, root, resolveErr != nil, extendedCopyGraphOptions)
 		}

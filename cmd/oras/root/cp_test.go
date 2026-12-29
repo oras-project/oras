@@ -2938,6 +2938,42 @@ func Test_copyCmd_referrersOnlyAbsentSubject(t *testing.T) {
 	}
 }
 
+// existsFailTarget is a memory store that fails to check whether content exists.
+type existsFailTarget struct {
+	*memory.Store
+	err error
+}
+
+func (t existsFailTarget) Exists(context.Context, ocispec.Descriptor) (bool, error) {
+	return false, t.err
+}
+
+func Test_copyAndFinalize_referrersOnlyExistsError(t *testing.T) {
+	ctx := context.Background()
+	src, root, _ := newMultiPlatformSource(t)
+	if err := src.Tag(ctx, root, root.Digest.String()); err != nil {
+		t.Fatal(err)
+	}
+	pushReferrer(t, src, root, "application/vnd.test.signature")
+
+	var opts copyOptions
+	opts.From.Reference = root.Digest.String()
+	opts.referrersOnly = true
+	recorder := &displaytest.CallRecorder{}
+	statusHandler := &displaytest.RecordingCopyStatusHandler{Recorder: recorder}
+	metadataHandler := &displaytest.RecordingCopyMetadataHandler{Recorder: recorder}
+
+	wantErr := errors.New("connection refused")
+	err := copyAndFinalize(ctx, logrus.New(), statusHandler, metadataHandler, existsFailTarget{Store: src, err: wantErr}, memory.New(), &opts, true)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("copyAndFinalize() error = %v, want %v", err, wantErr)
+	}
+	var copyErr *oras.CopyError
+	if !errors.As(err, &copyErr) || copyErr.Origin != oras.CopyErrorOriginSource {
+		t.Errorf("copyAndFinalize() error = %v, want an error from the source", err)
+	}
+}
+
 // Test_copyReferrers_dropsOwnChildren covers a registry without Referrers API
 // support that reports the children of an index as its referrers.
 func Test_copyReferrers_dropsOwnChildren(t *testing.T) {
