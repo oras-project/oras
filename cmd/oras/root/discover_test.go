@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -32,6 +34,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 )
 
@@ -216,11 +219,17 @@ func Test_findAbsentSubject(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := findAbsentSubject(ctx, repo, tt.reference, tt.resolveOpts, tt.resolveErr)
-			if ok != tt.want {
-				t.Fatalf("findAbsentSubject() ok = %v, want %v", ok, tt.want)
+			got, err := findAbsentSubject(ctx, repo, tt.reference, tt.resolveOpts, tt.resolveErr)
+			if !tt.want {
+				if !errors.Is(err, tt.resolveErr) {
+					t.Fatalf("findAbsentSubject() error = %v, want %v", err, tt.resolveErr)
+				}
+				return
 			}
-			if ok && !content.Equal(got, subject) {
+			if err != nil {
+				t.Fatalf("findAbsentSubject() error = %v", err)
+			}
+			if !content.Equal(got, subject) {
 				t.Errorf("findAbsentSubject() = %v, want %v", got, subject)
 			}
 		})
@@ -241,26 +250,124 @@ func (t *predecessorsTarget) Predecessors(context.Context, ocispec.Descriptor) (
 
 func Test_findAbsentSubject_lookupFailures(t *testing.T) {
 	ctx := context.Background()
-	dgst := digest.FromString("absent subject")
-	notFound := fmt.Errorf("%s: %w", dgst, errdef.ErrNotFound)
+	subject := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromString("absent subject"),
+		Size:      123,
+	}
+	notFound := fmt.Errorf("%s: %w", subject.Digest, errdef.ErrNotFound)
+	store := memory.New()
+	readable := pushReferrer(t, store, subject, "application/vnd.test.signature")
+	missing := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("missing referrer"))
+	malformedJSON := []byte("not a manifest")
+	malformed := content.NewDescriptorFromBytes("application/vnd.test.manifest", malformedJSON)
+	if err := store.Push(ctx, malformed, bytes.NewReader(malformedJSON)); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tt := range []struct {
-		name string
-		repo *predecessorsTarget
+		name    string
+		repo    *predecessorsTarget
+		wantErr string
 	}{
 		{
-			name: "predecessors lookup fails",
-			repo: &predecessorsTarget{Store: memory.New(), err: errors.New("lookup failed")},
+			name:    "referrers lookup fails",
+			repo:    &predecessorsTarget{Store: store, err: errors.New("lookup failed")},
+			wantErr: "not found, and failed to find its referrers: lookup failed",
 		},
 		{
-			name: "predecessor cannot be fetched",
-			repo: &predecessorsTarget{Store: memory.New(), predecessors: []ocispec.Descriptor{
-				content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("absent referrer")),
-			}},
+			name:    "referrer cannot be fetched",
+			repo:    &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{missing, malformed}},
+			wantErr: "not found, and failed to fetch its referrer " + missing.Digest.String(),
+		},
+		{
+			name:    "referrer cannot be decoded",
+			repo:    &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{malformed, missing}},
+			wantErr: "not found, and failed to decode its referrer " + malformed.Digest.String(),
+		},
+		{
+			name: "another referrer names the subject",
+			repo: &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{missing, malformed, readable}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, ok := findAbsentSubject(ctx, tt.repo, dgst.String(), oras.DefaultResolveOptions, notFound); ok {
-				t.Error("findAbsentSubject() ok = true, want false")
+			got, err := findAbsentSubject(ctx, tt.repo, subject.Digest.String(), oras.DefaultResolveOptions, notFound)
+			if tt.wantErr == "" {
+				if err != nil || !content.Equal(got, subject) {
+					t.Fatalf("findAbsentSubject() = %v, %v, want %v", got, err, subject)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("findAbsentSubject() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Test_absentSubject_registryErrors checks the errors that oras discover and
+// oras cp --referrers-only display for a digest the registry does not hold.
+func Test_absentSubject_registryErrors(t *testing.T) {
+	dgst := digest.FromString("absent subject").String()
+	for _, tt := range []struct {
+		name      string
+		referrers http.HandlerFunc
+		wantErr   string // follows "not found"
+	}{
+		{
+			name: "no referrers",
+			referrers: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+				_, _ = io.WriteString(w, `{"schemaVersion":2,"manifests":[]}`)
+			},
+		},
+		{
+			name: "referrers denied",
+			referrers: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"errors":[{"code":"DENIED","message":"no access"}]}`)
+			},
+			wantErr: "response status code 403: denied: no access",
+		},
+		{
+			name: "connection dropped",
+			referrers: func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			},
+			wantErr: "EOF",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/v2/test/referrers/") {
+					tt.referrers(w, r)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer ts.Close()
+			reference := strings.TrimPrefix(ts.URL, "http://") + "/test@" + dgst
+
+			discover := discoverCmd()
+			discover.SetArgs([]string{"--plain-http", reference})
+			cp := copyCmd()
+			cp.SetArgs([]string{"--referrers-only", "--from-plain-http", "--to-oci-layout", reference, t.TempDir()})
+			for _, cmd := range []*cobra.Command{discover, cp} {
+				cmd.SetContext(context.Background())
+				cmd.SetOut(io.Discard)
+				cmd.SetErr(io.Discard)
+				err := cmd.Execute()
+				if !errors.Is(err, errdef.ErrNotFound) {
+					t.Fatalf("%s error = %v, want %v", cmd.Name(), err, errdef.ErrNotFound)
+				}
+				_, got, _ := strings.Cut(err.Error(), "not found")
+				if tt.wantErr == "" {
+					if got != "" {
+						t.Errorf("%s error = %v, want only the not-found error", cmd.Name(), err)
+					}
+				} else if !strings.HasPrefix(got, ", and failed to find its referrers: ") || !strings.HasSuffix(got, tt.wantErr) {
+					t.Errorf("%s error = %v, want the cause %q", cmd.Name(), err, tt.wantErr)
+				}
 			}
 		})
 	}

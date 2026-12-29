@@ -149,11 +149,9 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	resolveOpts.TargetPlatform = opts.Platform.Platform
 	desc, err := oras.Resolve(ctx, repo, opts.Reference, resolveOpts)
 	if err != nil {
-		subject, ok := findAbsentSubject(ctx, repo, opts.Reference, resolveOpts, err)
-		if !ok {
+		if desc, err = findAbsentSubject(ctx, repo, opts.Reference, resolveOpts, err); err != nil {
 			return err
 		}
-		desc = subject
 	}
 
 	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.Verbose, opts.TTY != nil)
@@ -170,30 +168,45 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 // findAbsentSubject returns the descriptor of a subject that is not in repo
 // but has referrers there, e.g. after `oras cp --referrers-only`. The subject
 // must be referenced by digest, and its descriptor is read from the subject
-// field of a referrer. ok is false if resolveErr is not a not-found error or
-// no referrer names the subject.
-func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, reference string, resolveOpts oras.ResolveOptions, resolveErr error) (subject ocispec.Descriptor, ok bool) {
+// field of a referrer. It returns resolveErr if that is not a not-found error
+// or no referrer names the subject. If the referrers cannot be read, the error
+// wraps both resolveErr and the cause, as the subject may just not exist: some
+// registries reject a referrers request for a digest they do not hold.
+func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, reference string, resolveOpts oras.ResolveOptions, resolveErr error) (ocispec.Descriptor, error) {
 	dgst, err := digest.Parse(reference)
 	if err != nil || resolveOpts.TargetPlatform != nil || !errors.Is(resolveErr, errdef.ErrNotFound) {
-		return ocispec.Descriptor{}, false
+		return ocispec.Descriptor{}, resolveErr
 	}
 	predecessors, err := repo.Predecessors(ctx, ocispec.Descriptor{Digest: dgst})
 	if err != nil {
-		return ocispec.Descriptor{}, false
+		return ocispec.Descriptor{}, fmt.Errorf("%w, and failed to find its referrers: %w", resolveErr, err)
 	}
+	var readErr error // the first referrer that cannot be read
 	for _, predecessor := range predecessors {
 		manifestJSON, err := content.FetchAll(ctx, repo, predecessor)
 		if err != nil {
+			if readErr == nil {
+				readErr = fmt.Errorf("failed to fetch its referrer %s: %w", predecessor.Digest, err)
+			}
 			continue
 		}
 		var manifest struct {
 			Subject *ocispec.Descriptor `json:"subject"`
 		}
-		if json.Unmarshal(manifestJSON, &manifest) == nil && manifest.Subject != nil && manifest.Subject.Digest == dgst {
-			return *manifest.Subject, true
+		if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+			if readErr == nil {
+				readErr = fmt.Errorf("failed to decode its referrer %s: %w", predecessor.Digest, err)
+			}
+			continue
+		}
+		if manifest.Subject != nil && manifest.Subject.Digest == dgst {
+			return *manifest.Subject, nil
 		}
 	}
-	return ocispec.Descriptor{}, false
+	if readErr != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("%w, and %w", resolveErr, readErr)
+	}
+	return ocispec.Descriptor{}, resolveErr
 }
 
 func doDiscover(ctx context.Context, repo oras.ReadOnlyGraphTarget, desc ocispec.Descriptor, artifactType string, depth int, handler metadata.DiscoverHandler) error {

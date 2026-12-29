@@ -759,6 +759,20 @@ var _ = Describe("OCI layout users:", func() {
 				MatchKeyWords(foobar.SBOMImageReferrer.Digest.String(), foobar.SignatureImageReferrer.Digest.String()).Exec()
 		})
 
+		It("should copy only the referrers of an image from an OCI image layout without the image to a registry", func() {
+			toDir := GinkgoT().TempDir()
+			ORAS("cp", "--referrers-only", RegistryRef(ZOTHost, ArtifactRepo, foobar.Tag), toDir, Flags.ToLayout).
+				WithDescription("prepare a layout without the image").Exec()
+			dstRepo := cpTestRepo("referrers-only-absent-subject")
+			// test
+			ORAS("cp", "--referrers-only", Flags.FromLayout, LayoutRef(toDir, foobar.Digest), RegistryRef(ZOTHost, dstRepo, "")).
+				MatchKeyWords("Digest: " + foobar.Digest).Exec()
+			// validate
+			ORAS("discover", "--format", "tree", RegistryRef(ZOTHost, dstRepo, foobar.Digest)).
+				WithDescription("discover referrers via the absent subject").
+				MatchKeyWords(foobar.SBOMImageReferrer.Digest.String(), foobar.SignatureImageReferrer.Digest.String()).Exec()
+		})
+
 		It("should copy only the referrers of an artifact type from a fallback registry to an OCI image layout", func() {
 			toDir := GinkgoT().TempDir()
 			src := RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag)
