@@ -18,11 +18,14 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+
+	orasio "oras.land/oras/internal/io"
 )
 
 func Test_checkBackupOutput_readOnly(t *testing.T) {
@@ -79,4 +82,38 @@ func Test_checkBackupOutput_readOnly(t *testing.T) {
 			t.Fatalf("checkBackupOutput() error = %v, want %v", err, fs.ErrPermission)
 		}
 	})
+}
+
+func Test_finalizeBackupOutput_readOnlyDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+
+	dstRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dstRoot, "blob"), []byte("blob"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	opts := &backupOptions{
+		outputFormat: outputFormatTar,
+		output:       filepath.Join(dir, "backup.tar"),
+	}
+	if err := os.WriteFile(opts.output, []byte("old content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	if _, err := finalizeBackupOutput(dstRoot, opts, &mockLogger{}, &mockBackupHandler{}); err != nil {
+		t.Fatalf("finalizeBackupOutput() error = %v", err)
+	}
+	var want bytes.Buffer
+	if err := orasio.TarDirectory(&want, dstRoot); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(opts.output); err != nil || !bytes.Equal(got, want.Bytes()) {
+		t.Errorf("backup.tar = %q, %v, want the new archive", got, err)
+	}
 }

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -49,6 +51,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
@@ -1106,21 +1109,19 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 	// A failed print must not discard the backup, so report it after the
 	// archive is written.
 	printErr = metadataHandler.OnTarExporting(opts.output)
-	tarFile, err := os.Create(opts.output)
-	if err != nil {
-		return printErr, fmt.Errorf("failed to create output file %s: %w", opts.output, err)
+	writeTar := func(w io.Writer) error {
+		return orasio.TarDirectory(w, dstRoot)
 	}
-	defer func() {
-		err := tarFile.Close()
-		if returnErr == nil {
-			returnErr = err
+	err := output.WriteFile(opts.output, writeTar)
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EBUSY) {
+		// The file may be writable but not replaceable, e.g. in a read-only
+		// directory or when bind-mounted, so overwrite it in place.
+		var tarFile *os.File
+		if tarFile, err = os.Create(opts.output); err == nil {
+			err = errors.Join(writeTar(tarFile), tarFile.Close())
 		}
-	}()
-	if err := orasio.TarDirectory(tarFile, dstRoot); err != nil {
-		// remove the output file in case of error
-		if err := os.Remove(opts.output); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			logger.Debugf("failed to remove output file %s: %v", opts.output, err)
-		}
+	}
+	if err != nil {
 		return printErr, fmt.Errorf("failed to create tar archive at %s: %w", opts.output, err)
 	}
 	fi, err := os.Stat(opts.output)

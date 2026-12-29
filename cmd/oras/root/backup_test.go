@@ -1212,6 +1212,28 @@ func TestFinalizeBackupOutput(t *testing.T) {
 			t.Errorf("Expected error for non-existent output directory, got nil")
 		}
 	})
+
+	t.Run("Existing tar file is kept on failure", func(t *testing.T) {
+		tempDir := t.TempDir()
+		opts := &backupOptions{
+			outputFormat: outputFormatTar,
+			output:       filepath.Join(tempDir, "output.tar"),
+		}
+		if err := os.WriteFile(opts.output, []byte("old content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		missingRoot := filepath.Join(tempDir, "missing")
+		if _, err := finalizeBackupOutput(missingRoot, opts, mockLogger, &mockBackupHandler{}); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("finalizeBackupOutput() error = %v, want %v", err, os.ErrNotExist)
+		}
+		if got, err := os.ReadFile(opts.output); err != nil || string(got) != "old content" {
+			t.Errorf("output.tar = %q, %v, want the original content", got, err)
+		}
+		if entries, err := os.ReadDir(tempDir); err != nil || len(entries) != 1 {
+			t.Errorf("directory holds %v, %v, want only output.tar", entries, err)
+		}
+	})
 }
 
 func Test_resolveTags(t *testing.T) {
