@@ -1,0 +1,8 @@
+{
+  "registry": "localhost:5000",
+  "repository": "team/app",
+  "tags": [
+    "v1.0.0",
+    "latest"
+  ]
+}

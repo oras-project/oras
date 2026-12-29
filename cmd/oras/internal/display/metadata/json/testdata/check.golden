@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "complete": true,
+  "artifacts": [
+    {
+      "reference": "localhost:5000/hello@sha256:abc",
+      "tags": [
+        "v1"
+      ],
+      "mediaType": "",
+      "digest": "sha256:abc",
+      "size": 0,
+      "ok": false,
+      "verified": 0,
+      "skipped": 0,
+      "failures": [],
+      "warnings": []
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "reference": "localhost:5000/test@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "size": 100,
+  "artifactType": "application/vnd.example.signature",
+  "referrers": [
+    {
+      "reference": "localhost:5000/test@sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+      "size": 200,
+      "artifactType": "application/vnd.example.signature",
+      "referrers": [
+        {
+          "reference": "localhost:5000/test@sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9",
+          "mediaType": "application/vnd.oci.image.manifest.v1+json",
+          "digest": "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9",
+          "size": 300,
+          "artifactType": "application/vnd.example.sbom",
+          "referrers": []
+        }
+      ]
+    }
+  ]
+}
