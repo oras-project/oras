@@ -454,9 +454,9 @@ func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag stri
 
 // restoreReferrerPlan decides how many referrers of root to restore for
 // repository, and whether to copy them. Referrer lists are ignored when
-// excludeReferrers is set. When this repository has no list for root and the
-// layout still holds referrers of root that no list names, those referrers
-// are skipped and a warning recommends creating the backup again.
+// excludeReferrers is set. When the layout holds referrers of root that no
+// list names, those referrers are skipped and a warning recommends creating
+// the backup again.
 func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, excludeReferrers bool, src oras.ReadOnlyGraphTarget, lists referrerListSet, repository, srcRef string, root ocispec.Descriptor) (count int, copyReferrers bool, err error) {
 	if excludeReferrers {
 		return 0, false, nil
@@ -465,9 +465,15 @@ func restoreReferrerPlan(ctx context.Context, logger logrus.FieldLogger, exclude
 	if err != nil {
 		return 0, false, fmt.Errorf("failed to count referrers for %q: %w", srcRef, err)
 	}
-	unnamed, err := lists.hasUnnamedReferrers(ctx, src, repository, root)
+	unnamed, err := lists.hasUnnamedReferrers(ctx, src, root)
 	if err != nil {
 		return 0, false, fmt.Errorf("failed to count referrers for %q: %w", srcRef, err)
+	}
+	if _, hasList := lists.direct(repository, root.Digest); unnamed && hasList {
+		// This repository has a list, so the unnamed referrers were added after
+		// the backup rather than missing from an old one.
+		logger.Warnf("skipping referrers of %s: %s", srcRef, unnamedReferrersWarning)
+		unnamed = false
 	}
 	if unnamed {
 		logger.Warnf("skipping referrers of %s: %s", srcRef, skippedReferrersWarning)
