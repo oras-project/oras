@@ -16,14 +16,18 @@ limitations under the License.
 package root
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -149,8 +153,12 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	resolveOpts.TargetPlatform = opts.Platform.Platform
 	desc, err := oras.Resolve(ctx, repo, opts.Reference, resolveOpts)
 	if err != nil {
-		if desc, err = findAbsentSubject(ctx, repo, opts.Reference, resolveOpts, err); err != nil {
+		var warning string
+		if desc, warning, err = findAbsentSubject(ctx, repo, opts.Reference, resolveOpts, err, 0); err != nil {
 			return err
+		}
+		if warning != "" {
+			logger.Warn(warning)
 		}
 	}
 
@@ -168,45 +176,108 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 // findAbsentSubject returns the descriptor of a subject that is not in repo
 // but has referrers there, e.g. after `oras cp --referrers-only`. The subject
 // must be referenced by digest, and its descriptor is read from the subject
-// field of a referrer. It returns resolveErr if that is not a not-found error
-// or no referrer names the subject. If the referrers cannot be read, the error
-// wraps both resolveErr and the cause, as the subject may just not exist: some
-// registries reject a referrers request for a digest they do not hold.
-func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, reference string, resolveOpts oras.ResolveOptions, resolveErr error) (ocispec.Descriptor, error) {
+// field of its referrers, which must agree on the media type and size.
+// It returns resolveErr if that is not a not-found error or no referrer names
+// the subject. If the referrers cannot be read, the error wraps both resolveErr
+// and the cause, as the subject may just not exist: some registries reject a
+// referrers request for a digest they do not hold. If only some of them cannot
+// be read, it returns the subject and a warning.
+func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, reference string, resolveOpts oras.ResolveOptions, resolveErr error, concurrency int) (subject ocispec.Descriptor, warning string, err error) {
 	dgst, err := digest.Parse(reference)
 	if err != nil || resolveOpts.TargetPlatform != nil || !errors.Is(resolveErr, errdef.ErrNotFound) {
-		return ocispec.Descriptor{}, resolveErr
+		return ocispec.Descriptor{}, "", resolveErr
 	}
 	predecessors, err := repo.Predecessors(ctx, ocispec.Descriptor{Digest: dgst})
 	if err != nil {
-		return ocispec.Descriptor{}, fmt.Errorf("%w, and failed to find its referrers: %w", resolveErr, err)
+		return ocispec.Descriptor{}, "", fmt.Errorf("%w, and failed to find its referrers: %w", resolveErr, err)
 	}
+	// Sort the referrers so that the same ones are always reported: an OCI image
+	// layout lists them in random order.
+	referrers := slices.SortedFunc(slices.Values(predecessors), func(a, b ocispec.Descriptor) int {
+		return cmp.Compare(a.Digest, b.Digest)
+	})
+
+	if concurrency <= 0 {
+		concurrency = 8 // the default of --concurrency
+	}
+	subjects := make([]*ocispec.Descriptor, len(referrers))
+	readErrs := make([]error, len(referrers))
+	var g errgroup.Group
+	g.SetLimit(concurrency)
+	for i, referrer := range referrers {
+		g.Go(func() error {
+			subjects[i], readErrs[i] = fetchSubject(ctx, repo, referrer)
+			return nil // the other referrers are still needed
+		})
+	}
+	_ = g.Wait()
+	if err := ctx.Err(); err != nil {
+		return ocispec.Descriptor{}, "", fmt.Errorf("failed to read the referrers of %s: %w", dgst, err)
+	}
+
+	var first *ocispec.Descriptor // the subject as the first referrer describes it
+	var firstReferrer digest.Digest
 	var readErr error // the first referrer that cannot be read
-	for _, predecessor := range predecessors {
-		manifestJSON, err := content.FetchAll(ctx, repo, predecessor)
-		if err != nil {
+	unread := 0
+	for i, got := range subjects {
+		if err := readErrs[i]; err != nil {
 			if readErr == nil {
-				readErr = fmt.Errorf("failed to fetch its referrer %s: %w", predecessor.Digest, err)
+				readErr = err
 			}
+			unread++
 			continue
 		}
-		var manifest struct {
-			Subject *ocispec.Descriptor `json:"subject"`
-		}
-		if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
-			if readErr == nil {
-				readErr = fmt.Errorf("failed to decode its referrer %s: %w", predecessor.Digest, err)
-			}
+		if got == nil || got.Digest != dgst {
 			continue
 		}
-		if manifest.Subject != nil && manifest.Subject.Digest == dgst {
-			return *manifest.Subject, nil
+		if first == nil {
+			first, firstReferrer = got, referrers[i].Digest
+			continue
 		}
+		if diff := diffSubjects(*first, *got); diff != "" {
+			return ocispec.Descriptor{}, "", fmt.Errorf("%s is not found, and its referrers %s and %s give it different %s", dgst, firstReferrer, referrers[i].Digest, diff)
+		}
+	}
+
+	if first == nil {
+		if readErr != nil {
+			return ocispec.Descriptor{}, "", fmt.Errorf("%w, and %w", resolveErr, readErr)
+		}
+		return ocispec.Descriptor{}, "", resolveErr
 	}
 	if readErr != nil {
-		return ocispec.Descriptor{}, fmt.Errorf("%w, and %w", resolveErr, readErr)
+		warning = fmt.Sprintf("%d of the %d referrers of %s could not be read to check its media type and size: %v", unread, len(referrers), dgst, readErr)
 	}
-	return ocispec.Descriptor{}, resolveErr
+	// The other fields, such as the annotations, may well differ.
+	return ocispec.Descriptor{MediaType: first.MediaType, Digest: dgst, Size: first.Size}, warning, nil
+}
+
+// fetchSubject returns the subject field of a referrer, or nil if it has none.
+func fetchSubject(ctx context.Context, repo content.Fetcher, referrer ocispec.Descriptor) (*ocispec.Descriptor, error) {
+	manifestJSON, err := content.FetchAll(ctx, repo, referrer)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch its referrer %s: %w", referrer.Digest, err)
+	}
+	var manifest struct {
+		Subject *ocispec.Descriptor `json:"subject"`
+	}
+	if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+		return nil, fmt.Errorf("failed to decode its referrer %s: %w", referrer.Digest, err)
+	}
+	return manifest.Subject, nil
+}
+
+// diffSubjects describes how the media types and sizes of two descriptors of
+// the same subject differ. It returns "" if they are equal.
+func diffSubjects(a, b ocispec.Descriptor) string {
+	var diffs []string
+	if a.MediaType != b.MediaType {
+		diffs = append(diffs, fmt.Sprintf("media types (%q and %q)", a.MediaType, b.MediaType))
+	}
+	if a.Size != b.Size {
+		diffs = append(diffs, fmt.Sprintf("sizes (%d and %d)", a.Size, b.Size))
+	}
+	return strings.Join(diffs, " and ")
 }
 
 func doDiscover(ctx context.Context, repo oras.ReadOnlyGraphTarget, desc ocispec.Descriptor, artifactType string, depth int, handler metadata.DiscoverHandler) error {

@@ -18,13 +18,17 @@ package root
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -219,7 +223,7 @@ func Test_findAbsentSubject(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := findAbsentSubject(ctx, repo, tt.reference, tt.resolveOpts, tt.resolveErr)
+			got, _, err := findAbsentSubject(ctx, repo, tt.reference, tt.resolveOpts, tt.resolveErr, 0)
 			if !tt.want {
 				if !errors.Is(err, tt.resolveErr) {
 					t.Fatalf("findAbsentSubject() error = %v, want %v", err, tt.resolveErr)
@@ -266,9 +270,10 @@ func Test_findAbsentSubject_lookupFailures(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
-		name    string
-		repo    *predecessorsTarget
-		wantErr string
+		name        string
+		repo        *predecessorsTarget
+		wantErr     string
+		wantWarning string
 	}{
 		{
 			name:    "referrers lookup fails",
@@ -277,24 +282,28 @@ func Test_findAbsentSubject_lookupFailures(t *testing.T) {
 		},
 		{
 			name:    "referrer cannot be fetched",
-			repo:    &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{missing, malformed}},
+			repo:    &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{missing}},
 			wantErr: "not found, and failed to fetch its referrer " + missing.Digest.String(),
 		},
 		{
 			name:    "referrer cannot be decoded",
-			repo:    &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{malformed, missing}},
+			repo:    &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{malformed}},
 			wantErr: "not found, and failed to decode its referrer " + malformed.Digest.String(),
 		},
 		{
-			name: "another referrer names the subject",
-			repo: &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{missing, malformed, readable}},
+			name:        "another referrer names the subject",
+			repo:        &predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{missing, malformed, readable}},
+			wantWarning: "2 of the 3 referrers of " + subject.Digest.String() + " could not be read",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := findAbsentSubject(ctx, tt.repo, subject.Digest.String(), oras.DefaultResolveOptions, notFound)
+			got, warning, err := findAbsentSubject(ctx, tt.repo, subject.Digest.String(), oras.DefaultResolveOptions, notFound, 0)
 			if tt.wantErr == "" {
 				if err != nil || !content.Equal(got, subject) {
 					t.Fatalf("findAbsentSubject() = %v, %v, want %v", got, err, subject)
+				}
+				if !strings.HasPrefix(warning, tt.wantWarning) {
+					t.Errorf("findAbsentSubject() warning = %q, want %q", warning, tt.wantWarning)
 				}
 				return
 			}
@@ -303,6 +312,316 @@ func Test_findAbsentSubject_lookupFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_findAbsentSubject_compareReferrers(t *testing.T) {
+	ctx := context.Background()
+	const mediaType, otherMediaType = ocispec.MediaTypeImageManifest, ocispec.MediaTypeImageIndex
+	dgst := digest.FromString("absent subject")
+	describe := func(mediaType string, size int64) ocispec.Descriptor {
+		return ocispec.Descriptor{MediaType: mediaType, Digest: dgst, Size: size}
+	}
+	annotated := describe(mediaType, 123)
+	annotated.ArtifactType = "application/vnd.test"
+	annotated.Annotations = map[string]string{ocispec.AnnotationRefName: "v1"}
+	anotherSubject := describe(otherMediaType, 456)
+	anotherSubject.Digest = digest.FromString("another subject")
+	notFound := fmt.Errorf("%s: %w", dgst, errdef.ErrNotFound)
+
+	for _, tt := range []struct {
+		name       string
+		subjects   []ocispec.Descriptor // the subject field of each referrer
+		unreadable bool                 // adds a referrer that cannot be fetched
+		want       ocispec.Descriptor
+		wantDiff   string
+	}{
+		{
+			name:     "same descriptor",
+			subjects: []ocispec.Descriptor{describe(mediaType, 123), describe(mediaType, 123), describe(mediaType, 123)},
+			want:     describe(mediaType, 123),
+		},
+		{
+			name:     "other fields differ",
+			subjects: []ocispec.Descriptor{describe(mediaType, 123), annotated},
+			want:     describe(mediaType, 123),
+		},
+		{
+			name:     "another subject",
+			subjects: []ocispec.Descriptor{describe(mediaType, 123), anotherSubject},
+			want:     describe(mediaType, 123),
+		},
+		{
+			name:     "size omitted by all",
+			subjects: []ocispec.Descriptor{describe(mediaType, 0), describe(mediaType, 0)},
+			want:     describe(mediaType, 0),
+		},
+		{
+			name:     "media types differ",
+			subjects: []ocispec.Descriptor{describe(mediaType, 123), describe(otherMediaType, 123)},
+			wantDiff: `media types ("application/vnd.oci.image.manifest.v1+json" and "application/vnd.oci.image.index.v1+json")`,
+		},
+		{
+			name:     "sizes differ",
+			subjects: []ocispec.Descriptor{describe(mediaType, 123), describe(mediaType, 456)},
+			wantDiff: "sizes (123 and 456)",
+		},
+		{
+			name:     "media types and sizes differ",
+			subjects: []ocispec.Descriptor{describe(mediaType, 123), describe(otherMediaType, 456)},
+			wantDiff: `media types ("application/vnd.oci.image.manifest.v1+json" and "application/vnd.oci.image.index.v1+json") and sizes (123 and 456)`,
+		},
+		{
+			name:     "size omitted by one",
+			subjects: []ocispec.Descriptor{describe(mediaType, 0), describe(mediaType, 456)},
+			wantDiff: "sizes (456 and 0)",
+		},
+		{
+			name:       "sizes differ next to an unreadable referrer",
+			subjects:   []ocispec.Descriptor{describe(mediaType, 123), describe(mediaType, 456)},
+			unreadable: true,
+			wantDiff:   "sizes (123 and 456)",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := memory.New()
+			var referrers []ocispec.Descriptor
+			for i, subject := range tt.subjects {
+				referrers = append(referrers, pushReferrer(t, store, subject, fmt.Sprintf("application/vnd.test.%d", i)))
+			}
+			if tt.unreadable {
+				referrers = append(referrers, content.NewDescriptorFromBytes(mediaType, []byte("missing referrer")))
+			}
+			reversed := slices.Clone(referrers)
+			slices.Reverse(reversed)
+
+			for _, predecessors := range [][]ocispec.Descriptor{referrers, reversed} {
+				repo := &predecessorsTarget{Store: store, predecessors: predecessors}
+				got, warning, err := findAbsentSubject(ctx, repo, dgst.String(), oras.DefaultResolveOptions, notFound, 0)
+				if tt.wantDiff == "" {
+					if err != nil || warning != "" || !reflect.DeepEqual(got, tt.want) {
+						t.Errorf("findAbsentSubject() = %v, %q, %v, want %v", got, warning, err, tt.want)
+					}
+					continue
+				}
+				// The referrers are reported in the order of their digests.
+				first, second := referrers[0].Digest, referrers[1].Digest
+				if first > second {
+					first, second = second, first
+				}
+				want := fmt.Sprintf("%s is not found, and its referrers %s and %s give it different %s", dgst, first, second, tt.wantDiff)
+				if err == nil || err.Error() != want {
+					t.Errorf("findAbsentSubject() error = %v, want %s", err, want)
+				}
+			}
+		})
+	}
+}
+
+// Test_findAbsentSubject_canceled checks that a canceled lookup is reported as
+// such, and not as a missing subject or an unreadable referrer.
+func Test_findAbsentSubject_canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	store := memory.New()
+	subject := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("absent subject"))
+	referrer := pushReferrer(t, store, subject, "application/vnd.test.signature")
+	repo := &cancelingTarget{
+		predecessorsTarget: predecessorsTarget{Store: store, predecessors: []ocispec.Descriptor{
+			referrer,
+			content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("another referrer")),
+		}},
+		cancel:   cancel,
+		readable: referrer,
+	}
+	notFound := fmt.Errorf("%s: %w", subject.Digest, errdef.ErrNotFound)
+	_, _, err := findAbsentSubject(ctx, repo, subject.Digest.String(), oras.DefaultResolveOptions, notFound, 0)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errdef.ErrNotFound) {
+		t.Errorf("findAbsentSubject() error = %v, want %v", err, context.Canceled)
+	}
+}
+
+// cancelingTarget cancels the context when any content but readable is fetched.
+type cancelingTarget struct {
+	predecessorsTarget
+	cancel   context.CancelFunc
+	readable ocispec.Descriptor
+}
+
+func (t *cancelingTarget) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
+	if content.Equal(target, t.readable) {
+		return t.predecessorsTarget.Fetch(ctx, target)
+	}
+	t.cancel()
+	return nil, ctx.Err()
+}
+
+// Test_absentSubject_copyFetchesOnce checks that the referrers read to find the
+// subject are not requested again to copy them.
+func Test_absentSubject_copyFetchesOnce(t *testing.T) {
+	ctx := context.Background()
+	store := memory.New()
+	subject := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("absent subject"))
+	index := ocispec.Index{MediaType: ocispec.MediaTypeImageIndex}
+	blobs := map[string][]byte{ocispec.DescriptorEmptyJSON.Digest.String(): ocispec.DescriptorEmptyJSON.Data}
+	for i := range 3 {
+		referrer := pushReferrer(t, store, subject, fmt.Sprintf("application/vnd.test.%d", i))
+		manifest, err := content.FetchAll(ctx, store, referrer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blobs[referrer.Digest.String()] = manifest
+		index.Manifests = append(index.Manifests, referrer)
+	}
+	var lock sync.Mutex
+	requests := make(map[string]int)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reference := path.Base(r.URL.Path)
+		if strings.HasPrefix(r.URL.Path, "/v2/test/referrers/") {
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+			if reference == subject.Digest.String() {
+				_ = json.NewEncoder(w).Encode(index)
+			} else {
+				_ = json.NewEncoder(w).Encode(ocispec.Index{MediaType: ocispec.MediaTypeImageIndex})
+			}
+			return
+		}
+		blob, ok := blobs[reference]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		lock.Lock()
+		requests[reference]++
+		lock.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/v2/test/manifests/") {
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		}
+		_, _ = w.Write(blob)
+	}))
+	defer ts.Close()
+
+	dstPath := t.TempDir()
+	cmd := copyCmd()
+	cmd.SetContext(ctx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--referrers-only", "--from-plain-http", "--to-oci-layout", strings.TrimPrefix(ts.URL, "http://") + "/test@" + subject.Digest.String(), dstPath})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := oci.New(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, referrer := range index.Manifests {
+		if exists, err := dst.Exists(ctx, referrer); err != nil || !exists {
+			t.Errorf("Exists(%s) = %v, %v, want true", referrer.Digest, exists, err)
+		}
+		if got := requests[referrer.Digest.String()]; got != 1 {
+			t.Errorf("%s is requested %d times, want 1", referrer.Digest, got)
+		}
+	}
+}
+
+// Test_absentSubject_compared checks oras discover and oras cp --referrers-only
+// on an absent subject whose referrers may describe it differently.
+func Test_absentSubject_compared(t *testing.T) {
+	const signatureType = "application/vnd.test.signature"
+	layoutPath := t.TempDir()
+	store, err := oci.New(layoutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("absent subject"))
+	resized := subject
+	resized.Size++
+	signature := pushReferrer(t, store, subject, signatureType)
+	signature.ArtifactType = signatureType
+	sbom := pushReferrer(t, store, subject, "application/vnd.test.sbom")
+	conflicting := pushReferrer(t, store, resized, "application/vnd.test.sbom")
+	denied := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte("denied referrer"))
+	blobs := make(map[string][]byte)
+	for _, desc := range []ocispec.Descriptor{ocispec.DescriptorEmptyJSON, signature, sbom, conflicting} {
+		if blobs[desc.Digest.String()], err = content.FetchAll(context.Background(), store, desc); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const conflict = "give it different sizes ("
+	const warning = "1 of the 2 referrers of "
+	run := func(t *testing.T, cmd *cobra.Command, args []string, wantErr, wantWarning string) {
+		t.Helper()
+		var stderr bytes.Buffer
+		cmd.SetContext(context.Background())
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(&stderr)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		if wantErr == "" {
+			if err != nil {
+				t.Errorf("%s error = %v", cmd.Name(), err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), wantErr) {
+			t.Errorf("%s error = %v, want %q", cmd.Name(), err, wantErr)
+		} else if prefix := cmd.ErrPrefix(); prefix != "Error:" {
+			// The registry did not report the conflict.
+			t.Errorf("%s error prefix = %q, want %q", cmd.Name(), prefix, "Error:")
+		}
+		if got := stderr.String(); wantWarning == "" && strings.Contains(got, "WARNING") || !strings.Contains(got, wantWarning) {
+			t.Errorf("%s stderr = %q, want the warning %q", cmd.Name(), got, wantWarning)
+		}
+	}
+
+	for _, tt := range []struct {
+		name        string
+		referrers   []ocispec.Descriptor
+		wantErr     string
+		wantWarning string
+	}{
+		{name: "same descriptor", referrers: []ocispec.Descriptor{signature, sbom}},
+		{name: "conflict", referrers: []ocispec.Descriptor{signature, conflicting}, wantErr: conflict},
+		{name: "conflict in reverse order", referrers: []ocispec.Descriptor{conflicting, signature}, wantErr: conflict},
+		{name: "conflict and denied referrer", referrers: []ocispec.Descriptor{denied, signature, conflicting}, wantErr: conflict},
+		{name: "denied referrer", referrers: []ocispec.Descriptor{signature, denied}, wantWarning: warning},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reference := path.Base(r.URL.Path)
+				if strings.HasPrefix(r.URL.Path, "/v2/test/referrers/") {
+					index := ocispec.Index{MediaType: ocispec.MediaTypeImageIndex}
+					if reference == subject.Digest.String() {
+						index.Manifests = tt.referrers
+					}
+					w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+					_ = json.NewEncoder(w).Encode(index)
+					return
+				}
+				if reference == denied.Digest.String() {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				blob, ok := blobs[reference]
+				if !ok {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/v2/test/manifests/") {
+					w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+				}
+				_, _ = w.Write(blob)
+			}))
+			defer ts.Close()
+			reference := strings.TrimPrefix(ts.URL, "http://") + "/test@" + subject.Digest.String()
+			run(t, discoverCmd(), []string{"--plain-http", reference}, tt.wantErr, tt.wantWarning)
+			// The denied referrer is not copied, as it is of another type.
+			run(t, copyCmd(), []string{"--referrers-only", "--artifact-type", signatureType, "--from-plain-http", "--to-oci-layout", reference, t.TempDir()}, tt.wantErr, tt.wantWarning)
+		})
+	}
+
+	t.Run("conflict in an OCI image layout", func(t *testing.T) {
+		reference := layoutPath + "@" + subject.Digest.String()
+		run(t, discoverCmd(), []string{"--oci-layout", reference}, conflict, "")
+		run(t, copyCmd(), []string{"--referrers-only", "--from-oci-layout", "--to-oci-layout", reference, t.TempDir()}, conflict, "")
+	})
 }
 
 // Test_absentSubject_registryErrors checks the errors that oras discover and

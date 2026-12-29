@@ -16,9 +16,11 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -394,9 +396,13 @@ func doCopy(ctx context.Context, logger *slog.Logger, copyHandler status.CopyHan
 		dst = &contentutil.TraversingTarget{GraphTarget: dst}
 	}
 	subjectAbsent := false
+	var subjectWarning string
 	defer func() {
 		// This runs after stopTrack, which is deferred later, so that the
-		// progress output does not overwrite the warning.
+		// progress output does not overwrite the warnings.
+		if err == nil && subjectWarning != "" {
+			logger.Warn(subjectWarning)
+		}
 		if err == nil && subjectAbsent && descriptor.IsIndex(desc) {
 			logger.Warn("the source does not have the index itself, so referrers of the manifests it lists are not copied; copy them by the digest of each manifest")
 		}
@@ -425,9 +431,12 @@ func doCopy(ctx context.Context, logger *slog.Logger, copyHandler status.CopyHan
 	executeCopy := func() (ocispec.Descriptor, error) {
 		if opts.referrersOnly {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
+			src := src
 			if resolveErr != nil {
+				// The referrers are read to find the subject, and then copied.
+				src = &manifestCachingTarget{ReadOnlyGraphTarget: src}
 				var err error
-				if root, err = findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr); err != nil {
+				if root, subjectWarning, err = findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr, opts.Concurrency.Concurrency); err != nil {
 					return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, err)
 				}
 				subjectAbsent = true
@@ -466,6 +475,45 @@ func doCopy(ctx context.Context, logger *slog.Logger, copyHandler status.CopyHan
 		return desc, summary, err
 	}
 	return desc, counter.summarize(desc, opts), nil
+}
+
+// manifestCachingTarget keeps the manifests it fetches in memory, so that each
+// one is requested only once.
+type manifestCachingTarget struct {
+	oras.ReadOnlyGraphTarget
+	manifests sync.Map // manifestKey -> []byte
+}
+
+type manifestKey struct {
+	mediaType string
+	digest    digest.Digest
+	size      int64
+}
+
+// Fetch fetches a manifest from memory if possible.
+func (t *manifestCachingTarget) Fetch(ctx context.Context, target ocispec.Descriptor) (io.ReadCloser, error) {
+	if !descriptor.IsManifest(target) {
+		return t.ReadOnlyGraphTarget.Fetch(ctx, target)
+	}
+	key := manifestKey{target.MediaType, target.Digest, target.Size}
+	if manifest, ok := t.manifests.Load(key); ok {
+		return io.NopCloser(bytes.NewReader(manifest.([]byte))), nil
+	}
+	manifest, err := content.FetchAll(ctx, t.ReadOnlyGraphTarget, target)
+	if err != nil {
+		return nil, err
+	}
+	t.manifests.Store(key, manifest)
+	return io.NopCloser(bytes.NewReader(manifest)), nil
+}
+
+// Referrers lists the referrers as the underlying target does.
+func (t *manifestCachingTarget) Referrers(ctx context.Context, desc ocispec.Descriptor, artifactType string, fn func(referrers []ocispec.Descriptor) error) error {
+	referrers, err := registry.Referrers(ctx, t.ReadOnlyGraphTarget, desc, artifactType)
+	if err != nil || len(referrers) == 0 {
+		return err
+	}
+	return fn(referrers)
 }
 
 // recursiveCopy copies an artifact and its referrers from one target to another.
