@@ -106,6 +106,12 @@ const errHeaderFlagsOnOCILayout = "custom header flags cannot be used on an OCI 
 // Parse gets target options from user input.
 func (target *Target) Parse(cmd *cobra.Command) error {
 	if target.containersRegistryConfig {
+		target.Type = TargetTypeRemote
+		if target.RawReference != "" {
+			if err := target.parseRemoteReference(); err != nil {
+				return err
+			}
+		}
 		return target.Remote.Parse(cmd)
 	}
 	if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), target.flagPrefix+"oci-layout-path", target.flagPrefix+"oci-layout"); err != nil {
@@ -132,20 +138,27 @@ func (target *Target) Parse(cmd *cobra.Command) error {
 		return nil
 	default:
 		target.Type = TargetTypeRemote
-		ref, err := repository.ParseReference(target.RawReference)
-		if err != nil {
-			return &oerrors.Error{
-				OperationType:  oerrors.OperationTypeParseArtifactReference,
-				Err:            fmt.Errorf("%q: %w", target.RawReference, err),
-				Recommendation: "Please make sure the provided reference is in the form of <registry>/<repo>[:tag|@digest]",
-			}
+		if err := target.parseRemoteReference(); err != nil {
+			return err
 		}
-		target.Reference = ref.GetReference()
-		ref.Tag = ""
-		ref.Digest = ""
-		target.Path = ref.String()
 		return target.Remote.Parse(cmd)
 	}
+}
+
+func (target *Target) parseRemoteReference() error {
+	ref, err := repository.ParseReference(target.RawReference)
+	if err != nil {
+		return &oerrors.Error{
+			OperationType:  oerrors.OperationTypeParseArtifactReference,
+			Err:            fmt.Errorf("%q: %w", target.RawReference, err),
+			Recommendation: "Please make sure the provided reference is in the form of <registry>/<repo>[:tag|@digest]",
+		}
+	}
+	target.Reference = ref.GetReference()
+	ref.Tag = ""
+	ref.Digest = ""
+	target.Path = ref.String()
+	return nil
 }
 
 // ociLayoutDigestIndex returns the index of the "@" that separates the path
@@ -374,9 +387,6 @@ func isNoMatchingPlatform(err error) bool {
 
 // ModifyError handles error during cmd execution.
 func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
-	if target.containersRegistryConfig {
-		return target.Remote.ModifyError(cmd, err)
-	}
 	if target.Type == TargetTypeOCILayout || target.IsOCILayout {
 		// short circuit for non-remote targets
 		return false, err
@@ -389,7 +399,7 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 		return false, err
 	}
 
-	if errors.Is(err, errdef.ErrNotFound) {
+	if !target.containersRegistryConfig && errors.Is(err, errdef.ErrNotFound) {
 		// special handling for not found error returned by registry target
 		cmd.SetErrPrefix(oerrors.RegistryErrorPrefix)
 		return true, err
@@ -401,24 +411,26 @@ func (target *Target) ModifyError(cmd *cobra.Command, err error) (bool, error) {
 		return target.Remote.ModifyError(cmd, err)
 	}
 
-	ref := properties.Reference{Registry: target.RawReference}
-	if errResp.URL.Host != ref.Host() {
-		// raw reference is not registry host
-		var parseErr error
-		ref, parseErr = properties.NewReference(target.RawReference)
-		if parseErr != nil {
-			// this should not happen
-			return false, err
+	var ref properties.Reference
+	matchedTarget := false
+	if target.RawReference != "" {
+		ref = properties.Reference{Registry: target.RawReference}
+		matchedTarget = errResp.URL.Host == ref.Host()
+		if !matchedTarget {
+			// raw reference is not registry host
+			var parseErr error
+			ref, parseErr = properties.NewReference(target.RawReference)
+			matchedTarget = parseErr == nil && errResp.URL.Host == ref.Host()
 		}
-		if errResp.URL.Host != ref.Host() {
-			// not handle if the error is not from the target
-			return false, err
-		}
+	}
+	if !matchedTarget && !target.containersRegistryConfig {
+		// not handle if the error is not from the target
+		return false, err
 	}
 
 	modified, modifiedErr := target.Remote.ModifyError(cmd, err)
 	var ret *oerrors.Error
-	if ref.Registry == "docker.io" && errResp.StatusCode == http.StatusUnauthorized && errors.As(modifiedErr, &ret) {
+	if matchedTarget && ref.Registry == "docker.io" && errResp.StatusCode == http.StatusUnauthorized && errors.As(modifiedErr, &ret) {
 		if ref.Repository != "" && !strings.Contains(ref.Repository, "/") {
 			// docker.io/xxx -> docker.io/library/xxx
 			ref.Repository = "library/" + ref.Repository

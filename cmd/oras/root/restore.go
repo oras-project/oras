@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"regexp"
@@ -256,6 +257,11 @@ func doRestore(
 			return &oerrors.Error{
 				Err:            fmt.Errorf("failed to prepare OCI store from directory %q: %w", opts.input, err),
 				Recommendation: fmt.Sprintf(`Make sure %q is an OCI image layout, such as one created by "oras backup"`, opts.input),
+			}
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			if unwrapped := errors.Unwrap(err); unwrapped != nil {
+				err = unwrapped
 			}
 		}
 		return fmt.Errorf("failed to prepare OCI store from tar archive %q: %w", opts.input, err)

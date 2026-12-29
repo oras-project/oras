@@ -1185,3 +1185,32 @@ func Test_doRestore_mixedFullAndTagOnlyRefs(t *testing.T) {
 		}
 	})
 }
+
+func Test_doRestore_truncatedTarMessage(t *testing.T) {
+	tarPath := newRestoreTestTar(t)
+	info, err := os.Stat(tarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(tarPath, info.Size()/2+10); err != nil {
+		t.Fatal(err)
+	}
+	opts := &restoreOptions{input: tarPath, target: "registry.example.com"}
+	recorder := &displaytest.CallRecorder{}
+	newTarget, _ := newRestoreTestTargets()
+	err = doRestore(context.Background(), opts, slog.New(slog.DiscardHandler), newTarget, time.Now(),
+		&displaytest.RecordingRestoreStatusHandler{Recorder: recorder},
+		&displaytest.RecordingRestoreMetadataHandler{Recorder: recorder})
+	if err == nil {
+		t.Fatal("doRestore() on truncated tar = nil, want error")
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("doRestore() error = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if !strings.Contains(err.Error(), "failed to prepare OCI store from tar archive") {
+		t.Errorf("doRestore() error = %q, want 'failed to prepare OCI store from tar archive'", err)
+	}
+	if strings.Contains(err.Error(), "does not look like a tar archive") {
+		t.Errorf("doRestore() error = %q, should not contain 'does not look like a tar archive'", err)
+	}
+}

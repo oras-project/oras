@@ -1071,6 +1071,25 @@ func TestTarget_UseContainersRegistryConfig(t *testing.T) {
 	if err := opts.Parse(cmd); err != nil {
 		t.Fatalf("Target.Parse() without RawReference error = %v", err)
 	}
+	if opts.Type != TargetTypeRemote {
+		t.Errorf("Target.Parse() Type = %q, want %q", opts.Type, TargetTypeRemote)
+	}
+
+	opts.RawReference = "localhost:5000/hello:v1"
+	if err := opts.Parse(cmd); err != nil {
+		t.Fatalf("Target.Parse() with RawReference error = %v", err)
+	}
+	if opts.Path != "localhost:5000/hello" || opts.Reference != "v1" {
+		t.Errorf("Target.Parse() Path=%q Reference=%q, want localhost:5000/hello v1", opts.Path, opts.Reference)
+	}
+
+	badOpts := Target{RawReference: "localhost:5000/INVALID:v1"}
+	badOpts.UseContainersRegistryConfig()
+	err := badOpts.Parse(cmd)
+	var parseErr *oerrors.Error
+	if !errors.As(err, &parseErr) || parseErr.OperationType != oerrors.OperationTypeParseArtifactReference {
+		t.Errorf("Target.Parse() invalid reference = %v, want OperationTypeParseArtifactReference", err)
+	}
 
 	errResp := &errcode.ErrorResponse{
 		URL:        &url.URL{Host: "localhost:5000"},
@@ -1086,5 +1105,21 @@ func TestTarget_UseContainersRegistryConfig(t *testing.T) {
 	}
 	if cmd.ErrPrefix() != oerrors.RegistryErrorPrefix {
 		t.Errorf("Target.ModifyError() cmd.ErrPrefix() = %q, want %q", cmd.ErrPrefix(), oerrors.RegistryErrorPrefix)
+	}
+
+	dockerOpts := Target{RawReference: "docker.io/hello:v1"}
+	dockerOpts.UseContainersRegistryConfig()
+	dockerCmd := &cobra.Command{Use: "backup"}
+	_, gotOther := dockerOpts.ModifyError(dockerCmd, &errcode.ErrorResponse{
+		URL:        &url.URL{Host: "localhost:5001"},
+		StatusCode: http.StatusUnauthorized,
+	})
+	if strings.Contains(oerrors.RecommendationOf(gotOther), "Namespace seems missing") {
+		t.Errorf("Target.ModifyError() added docker.io recommendation for another host: %v", gotOther)
+	}
+
+	notFoundCmd := &cobra.Command{Use: "backup"}
+	if mod, _ := opts.ModifyError(notFoundCmd, errdef.ErrNotFound); mod || notFoundCmd.ErrPrefix() != "Error:" {
+		t.Errorf("Target.ModifyError(ErrNotFound) modified=%v prefix=%q, want false \"Error:\"", mod, notFoundCmd.ErrPrefix())
 	}
 }
