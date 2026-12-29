@@ -17,10 +17,8 @@ package root
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -32,7 +30,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
-	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -44,11 +41,11 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/internal/copyutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/graph"
 	"oras.land/oras/internal/listener"
-	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/registryutil"
 )
 
@@ -58,14 +55,13 @@ type copyOptions struct {
 	option.BinaryTarget
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
 	recursive     bool
 	referrersOnly bool
 	artifactType  string
 	force         bool
 	extraRefs     []string
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func copyCmd() *cobra.Command {
@@ -117,9 +113,7 @@ func copyCmd() *cobra.Command {
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the source and destination for copying"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.From.RawReference = args[0]
-			refs := strings.Split(args[1], ",")
-			opts.To.RawReference = refs[0]
-			opts.extraRefs = refs[1:]
+			opts.To.RawReference, opts.extraRefs = option.SplitTaggedReference(args[1])
 			err := option.Parse(cmd, &opts)
 			if err != nil {
 				return err
@@ -127,8 +121,7 @@ func copyCmd() *cobra.Command {
 			if err := opts.To.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
-			opts.extraRefs = opts.To.UniqueExtraTags(opts.extraRefs)
-			if err := option.ValidateExtraTags(opts.extraRefs); err != nil {
+			if opts.extraRefs, err = opts.To.ParseExtraTags(opts.extraRefs); err != nil {
 				return err
 			}
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "referrers-only", "include-referrers"); err != nil {
@@ -150,18 +143,19 @@ func copyCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runCopy(cmd, &opts)
 		},
 	}
-	cmd.Flags().BoolVar(&opts.recursive, "include-referrers", false, "[Preview] copy the artifact and its referrers (e.g., attestations, SBOMs)")
+	cmd.Flags().BoolVar(&opts.recursive, "include-referrers", false, "copy the artifact and its referrers (e.g., attestations, SBOMs)")
+	option.MarkPreview(cmd.Flags(), "include-referrers")
 	cmd.Flags().BoolVarP(&opts.recursive, "recursive", "r", false, "copy the artifact and its referrer artifacts")
 	_ = cmd.Flags().MarkDeprecated("recursive", "use --include-referrers instead")
-	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "[Preview] copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
-	cmd.Flags().StringVar(&opts.artifactType, "artifact-type", "", "[Preview] copy only referrers of this artifact type; requires --referrers-only")
+	cmd.Flags().BoolVar(&opts.referrersOnly, "referrers-only", false, "copy only the referrers of the artifact, without the artifact itself; the destination is not tagged")
+	option.MarkPreview(cmd.Flags(), "referrers-only")
+	cmd.Flags().StringVar(&opts.artifactType, "artifact-type", "", "copy only referrers of this artifact type; requires --referrers-only")
+	option.MarkPreview(cmd.Flags(), "artifact-type")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.BinaryTarget)
@@ -311,73 +305,46 @@ func copyMultiplePlatforms(ctx context.Context, logger logrus.FieldLogger, statu
 		return err
 	}
 
-	// If filtering retained every index entry, preserve the original root so
-	// that its digest, referrers, and all entries are kept.
-	if len(kept) == len(index.Manifests) {
+	selection := copyutil.PlatformSelection{Content: indexContent, Index: index, Kept: kept}
+	switch mode, platform := selection.Mode(); mode {
+	case copyutil.CopyRoot:
+		// Preserve the original root so that its digest, referrers, and all
+		// entries are kept.
 		return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
-	}
-
-	// Equivalent platform selectors can resolve to a single manifest. Keep the
-	// established single-platform result instead of wrapping it in a one-entry
-	// index merely because the request used more than one spelling.
-	if len(kept) == 1 && index.Manifests[kept[0]].Platform != nil {
+	case copyutil.CopySinglePlatform:
 		singleOpts := *opts
-		singleOpts.Platforms.Platforms = []*ocispec.Platform{index.Manifests[kept[0]].Platform}
+		singleOpts.Platforms.Platforms = []*ocispec.Platform{platform}
 		return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, &singleOpts, true)
+	default:
+		// Perform multiple copies
+		return doMultipleCopy(ctx, logger, statusHandler, metadataHandler, src, dst, opts, root, indexContent, kept)
 	}
-
-	// Perform multiple copies
-	return doMultipleCopy(ctx, logger, statusHandler, metadataHandler, src, dst, opts, root, indexContent, kept)
 }
 
 // filterManifestByPlatform returns the raw index bytes, the parsed index, and
-// the positions of the entries that survive filtering. Positions rather than
-// descriptors, because an index may list the same manifest under more than one
-// platform and descriptors carry no way to tell those entries apart.
+// the positions of the entries that survive filtering.
 func filterManifestByPlatform(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, opts *copyOptions) ([]byte, ocispec.Index, []int, error) {
-	// For indexes/lists, fetch the index content
-	indexContent, err := content.FetchAll(ctx, src, root)
-	if err != nil {
-		return nil, ocispec.Index{}, nil, &oras.CopyError{
-			Origin: oras.CopyErrorOriginSource,
-			Err:    fmt.Errorf("failed to fetch index: %w", err),
-		}
-	}
-
-	var index ocispec.Index
-	if err = json.Unmarshal(indexContent, &index); err != nil {
-		return nil, ocispec.Index{}, nil, &oras.CopyError{
-			Origin: oras.CopyErrorOriginSource,
-			Err:    fmt.Errorf("failed to parse index: %w", err),
-		}
-	}
-
-	kept, unmatched := manifestutil.FilterIndex(index, opts.Platforms.Platforms)
-	if len(unmatched) > 0 {
+	selection, err := copyutil.SelectPlatforms(ctx, src, root, opts.Platforms.Platforms)
+	var unmatched *copyutil.UnmatchedPlatformsError
+	if errors.As(err, &unmatched) {
 		return nil, ocispec.Index{}, nil, &oerrors.Error{
-			Err:            fmt.Errorf("unmatched platforms: [%s]", strings.Join(unmatched, ", ")),
-			Recommendation: fmt.Sprintf("available platforms in index: [%s]", strings.Join(manifestutil.AvailablePlatforms(index), ", ")),
+			Err:            unmatched,
+			Recommendation: fmt.Sprintf("available platforms in index: [%s]", strings.Join(unmatched.Available, ", ")),
 		}
 	}
-	return indexContent, index, kept, nil
+	if err != nil {
+		return nil, ocispec.Index{}, nil, err
+	}
+	return selection.Content, selection.Index, selection.Kept, nil
 }
 
 func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, root ocispec.Descriptor, originalIndexContent []byte, kept []int) error {
-	indexContent, err := manifestutil.FilterIndexContent(originalIndexContent, kept)
+	// The user-facing source reference is unchanged: only the reference used to
+	// copy the subset index differs when the source was named by digest.
+	filteredSource, reference, err := copyutil.SubsetSource(src, root, originalIndexContent, kept, opts.From.Reference)
 	if err != nil {
-		return fmt.Errorf("failed to filter index: %w", err)
+		return err
 	}
-
-	filteredSource := manifestutil.NewFilteredIndexSource(src)
-	filteredDesc := content.NewDescriptorFromBytes(root.MediaType, indexContent)
-	// oras-go rejects a digest reference that resolves to a different digest.
-	// A subset index has a new digest, so copy it by that digest. A tag still
-	// names the filtered index, and the user-facing source reference is unchanged.
-	reference := opts.From.Reference
-	if _, err := digest.Parse(reference); err == nil {
-		reference = filteredDesc.Digest.String()
-	}
-	filteredSource.Add(reference, filteredDesc, indexContent)
 	if reference != opts.From.Reference {
 		copied := *opts
 		copied.From.Reference = reference
@@ -389,7 +356,7 @@ func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandle
 			logger.Warn("referrers of the source index are not copied because selecting a subset of platforms produces a new index digest")
 		}
 	}
-	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource.Target(), dst, opts, false)
+	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource, dst, opts, false)
 }
 
 func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
@@ -415,12 +382,12 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		// has been populated from a single platform).
 		dst = &contentutil.TraversingTarget{GraphTarget: dst}
 	}
-	dst, err = copyHandler.StartTracking(dst)
+	dst, stopTrack, err := copyHandler.TrackTarget(dst)
 	if err != nil {
 		return desc, summary, err
 	}
 	defer func() {
-		stopErr := copyHandler.StopTracking()
+		stopErr := stopTrack()
 		if err == nil {
 			err = stopErr
 		}
@@ -428,10 +395,7 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 
 	// Hook up handlers
 	counter := newCopyCounter(copyHandler)
-	extendedCopyGraphOptions.OnCopySkipped = counter.OnCopySkipped
-	extendedCopyGraphOptions.PreCopy = counter.PreCopy
-	extendedCopyGraphOptions.PostCopy = counter.PostCopy
-	extendedCopyGraphOptions.OnMounted = counter.OnMounted
+	status.ApplyTo(counter, &extendedCopyGraphOptions.CopyGraphOptions)
 	extendedCopyGraphOptions.FindSuccessors = counter.findSuccessors
 
 	rOpts := oras.DefaultResolveOptions
@@ -439,21 +403,20 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		rOpts.TargetPlatform = opts.Platforms.Platforms[0]
 	}
 
-	// Define the execution logic as a closure so we can retry it
-	executeCopy := func(copyOpts oras.ExtendedCopyGraphOptions) (ocispec.Descriptor, error) {
+	executeCopy := func() (ocispec.Descriptor, error) {
 		if opts.referrersOnly {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
 				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
 			}
-			return root, copyReferrers(ctx, src, dst, root, copyOpts)
+			return root, copyReferrers(ctx, src, dst, root, extendedCopyGraphOptions)
 		}
 		if opts.recursive {
 			root, resolveErr := oras.Resolve(ctx, src, opts.From.Reference, rOpts)
 			if resolveErr != nil {
 				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
 			}
-			return root, recursiveCopy(ctx, src, dst, opts.To.Reference, root, copyOpts)
+			return root, recursiveCopy(ctx, src, dst, opts.To.Reference, root, extendedCopyGraphOptions)
 		}
 
 		if opts.To.Reference == "" {
@@ -461,12 +424,12 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 			if resolveErr != nil {
 				return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, resolveErr)
 			}
-			return root, oras.CopyGraph(ctx, src, dst, root, copyOpts.CopyGraphOptions)
+			return root, oras.CopyGraph(ctx, src, dst, root, extendedCopyGraphOptions.CopyGraphOptions)
 		}
 
 		// Standard copy
 		stdCopyOpts := oras.CopyOptions{
-			CopyGraphOptions: copyOpts.CopyGraphOptions,
+			CopyGraphOptions: extendedCopyGraphOptions.CopyGraphOptions,
 		}
 		if len(opts.Platforms.Platforms) == 1 {
 			stdCopyOpts.WithTargetPlatform(opts.Platforms.Platforms[0])
@@ -474,24 +437,7 @@ func doCopy(ctx context.Context, copyHandler status.CopyHandler, src oras.ReadOn
 		return oras.Copy(ctx, src, opts.From.Reference, dst, opts.To.Reference, stdCopyOpts)
 	}
 
-	desc, err = executeCopy(extendedCopyGraphOptions)
-
-	// Mount failed due to permissions, retry without mounting
-	if err != nil && extendedCopyGraphOptions.MountFrom != nil {
-		var copyErr *oras.CopyError
-		if errors.As(err, &copyErr) && copyErr.Op == "Mount" {
-			var errResp *errcode.ErrorResponse
-			if errors.As(copyErr.Err, &errResp) {
-				if errResp.StatusCode == http.StatusUnauthorized ||
-					errResp.StatusCode == http.StatusForbidden {
-					// Disable mounting and retry
-					extendedCopyGraphOptions.MountFrom = nil
-					counter.reset()
-					desc, err = executeCopy(extendedCopyGraphOptions)
-				}
-			}
-		}
-	}
+	desc, err = executeCopy()
 	if err != nil {
 		// leave the CopyError to oerrors.Modifier for prefix processing
 		return desc, summary, err

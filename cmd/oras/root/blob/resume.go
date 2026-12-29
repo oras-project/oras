@@ -35,6 +35,10 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
+// fsGroupHint explains why a directory on a Kubernetes volume can become
+// writable by its group when a pod starts.
+const fsGroupHint = "On a Kubernetes volume with `fsGroup`, Kubernetes makes the directory writable by the group whenever a pod mounts the volume, unless the pod sets `fsGroupChangePolicy: OnRootMismatch`."
+
 // doResumableFetch fetches a blob to the output path, continuing from the
 // partial file left by an interrupted run if there is one. src may be cached,
 // while origin is the target behind the cache.
@@ -43,11 +47,21 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 	if err != nil {
 		return ocispec.Descriptor{}, err
 	}
-	partial, err := output.OpenPartial(opts.outputPath, desc.Digest)
+	partial, err := output.OpenPartial(desc.Digest)
 	if errors.Is(err, output.ErrPartialInUse) {
 		return ocispec.Descriptor{}, &oerrors.Error{
-			Err:            fmt.Errorf("another run is already downloading %s to %s", desc.Digest, opts.outputPath),
-			Recommendation: "Wait for it to finish, or use a different output path.",
+			Err:            fmt.Errorf("another run is already downloading %s", desc.Digest),
+			Recommendation: "Wait for it to finish, or run the command without `--resume`.",
+		}
+	}
+	if errors.Is(err, output.ErrPartialDirUnusable) {
+		recommendation := fmt.Sprintf("Set %s to the absolute path of a directory that belongs to you and that other users cannot write to, or run the command without `--resume`.", output.PartialDirEnv)
+		if errors.Is(err, output.ErrPartialDirShared) {
+			recommendation += " " + fsGroupHint
+		}
+		return ocispec.Descriptor{}, &oerrors.Error{
+			Err:            err,
+			Recommendation: recommendation,
 		}
 	}
 	if err != nil {
@@ -99,7 +113,7 @@ func (opts *fetchBlobOptions) doResumableFetch(ctx context.Context, src, origin 
 	if err != nil {
 		return ocispec.Descriptor{}, keepOrDiscard(partial, err)
 	}
-	if err := partial.Commit(); err != nil {
+	if err := partial.Commit(ctx, opts.outputPath); err != nil {
 		return ocispec.Descriptor{}, err
 	}
 	return desc, nil

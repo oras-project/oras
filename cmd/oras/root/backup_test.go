@@ -52,179 +52,6 @@ import (
 	"oras.land/oras/internal/manifestutil"
 )
 
-func TestParseArtifactReferences(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		wantRepo string
-		wantTags []string
-		wantErr  bool
-	}{
-		// Valid cases
-		{
-			name:     "valid reference with single tag",
-			input:    "localhost:5000/repo:v1",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{"v1"},
-			wantErr:  false,
-		},
-		{
-			name:     "valid reference with multiple tags",
-			input:    "localhost:5000/repo:v1,v2,v3",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{"v1", "v2", "v3"},
-			wantErr:  false,
-		},
-		{
-			name:     "repeated tags are listed once",
-			input:    "localhost:5000/repo:v1,v2,v1,v2",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{"v1", "v2"},
-			wantErr:  false,
-		},
-		{
-			name:     "complex repository path",
-			input:    "localhost:5000/org/team/project:v1,v2",
-			wantRepo: "localhost:5000/org/team/project",
-			wantTags: []string{"v1", "v2"},
-			wantErr:  false,
-		},
-		{
-			name:     "reference without tag",
-			input:    "localhost:5000/repo",
-			wantRepo: "localhost:5000/repo",
-			wantTags: nil,
-			wantErr:  false,
-		},
-		{
-			name:     "reference with empty tag",
-			input:    "localhost:5000/repo:",
-			wantRepo: "localhost:5000/repo",
-			wantTags: nil,
-			wantErr:  false,
-		},
-		{
-			name:     "valid tag with allowed characters",
-			input:    "localhost:5000/repo:v1.0-beta_1",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{"v1.0-beta_1"},
-			wantErr:  false,
-		},
-		// Invalid cases
-		{
-			name:     "empty reference",
-			input:    "",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "empty tag in middle of list",
-			input:    "localhost:5000/repo:v1,,v2",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{},
-			wantErr:  true,
-		},
-		{
-			name:     "empty first tag with valid second tag",
-			input:    "localhost:5000/repo:,v1",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{},
-			wantErr:  true,
-		},
-		{
-			name:     "multiple empty tags",
-			input:    "localhost:5000/repo:,,",
-			wantRepo: "localhost:5000/repo",
-			wantTags: []string{},
-			wantErr:  true,
-		},
-		{
-			name:     "digest reference not supported",
-			input:    "localhost:5000/repo@sha256:a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "digest with additional tags",
-			input:    "localhost:5000/repo@sha256:a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447,v1",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "invalid tag format with special chars",
-			input:    "localhost:5000/repo:valid,invalid!tag",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "no repository and tag specified",
-			input:    "localhost:5000",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "no repository specified",
-			input:    "localhost:5000:v1",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "invalid repository format with space",
-			input:    "localhost:5000/repo space:v1",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "invalid tag starting with non-word character",
-			input:    "localhost:5000/repo:.invalid",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-		{
-			name:     "malformed reference with multiple colons",
-			input:    "localhost:5000:abc/repo:v1",
-			wantRepo: "",
-			wantTags: nil,
-			wantErr:  true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			repository, references, err := parseArtifactReferences(tt.input)
-
-			// Check error expectation
-			if tt.wantErr {
-				if err == nil {
-					t.Errorf("expected error but got nil")
-				}
-				return
-			}
-
-			if err != nil {
-				t.Errorf("unexpected error: %v", err)
-				return
-			}
-
-			// Validate results
-			if repository != tt.wantRepo {
-				t.Errorf("expected repository %q, got %q", tt.wantRepo, repository)
-			}
-			if !reflect.DeepEqual(references, tt.wantTags) {
-				t.Errorf("expected references %v, got %v", tt.wantTags, references)
-			}
-		})
-	}
-}
-
 // backupTestSources returns a function that returns src for every repository.
 func backupTestSources(src oras.ReadOnlyGraphTarget) func(string) (oras.ReadOnlyGraphTarget, error) {
 	return func(string) (oras.ReadOnlyGraphTarget, error) {
@@ -1533,6 +1360,33 @@ func Test_resolveTags(t *testing.T) {
 		}
 	})
 
+	t.Run("invalid tag returned by repository", func(t *testing.T) {
+		badTag := "x@" + desc2.Digest.String()
+		server := setupServer(map[string]http.HandlerFunc{
+			fmt.Sprintf("/v2/%s/tags/list", repoName): func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"name":"` + repoName + `","tags":["v1",` + fmt.Sprintf("%q", badTag) + `]}`))
+			},
+			fmt.Sprintf("/v2/%s/manifests/v1", repoName):                        manifestHandler(desc1),
+			fmt.Sprintf("/v2/%s/manifests/%s", repoName, desc2.Digest.String()): manifestHandler(desc2),
+		})
+		defer server.Close()
+
+		repo, err := remote.NewRepository(strings.TrimPrefix(server.URL, "http://") + "/" + repoName)
+		if err != nil {
+			t.Fatalf("failed to create remote repository: %v", err)
+		}
+		repo.Registry.PlainHTTP = true
+
+		_, _, err = resolveSourceTags(ctx, repo, nil)
+		if !errors.Is(err, errdef.ErrInvalidReference) {
+			t.Errorf("resolveSourceTags() error = %v, want %v", err, errdef.ErrInvalidReference)
+		}
+		if got := strings.Count(err.Error(), "invalid tag"); got != 1 {
+			t.Errorf("resolveSourceTags() error = %q, want \"invalid tag\" once, got %d", err.Error(), got)
+		}
+	})
+
 	t.Run("error resolving one of the listed tags", func(t *testing.T) {
 		server := setupServer(map[string]http.HandlerFunc{
 			fmt.Sprintf("/v2/%s/tags/list", repoName): func(w http.ResponseWriter, _ *http.Request) {
@@ -1649,16 +1503,6 @@ type mockBackupHandler struct {
 	tarExportingResult error
 	tarExportedResult  error
 	tagsFoundResult    error
-}
-
-func (m *mockBackupHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	m.calls = append(m.calls, "StartTracking")
-	return gt, nil
-}
-
-func (m *mockBackupHandler) StopTracking() error {
-	m.calls = append(m.calls, "StopTracking")
-	return nil
 }
 
 func (m *mockBackupHandler) OnCopySkipped(context.Context, ocispec.Descriptor) error {
@@ -2082,7 +1926,7 @@ func Test_doBackup_dryRun(t *testing.T) {
 		if want := imageSize + signature.Size; handler.size != want {
 			t.Errorf("estimated size = %d, want %d", handler.size, want)
 		}
-		if slices.Contains(calls, "StartTracking") || slices.Contains(calls, "OnTarExporting") {
+		if slices.Contains(calls, "TrackTarget") || slices.Contains(calls, "OnTarExporting") {
 			t.Errorf("handler calls = %v, want nothing copied", calls)
 		}
 		if got, want := calls[len(calls)-2:], []string{"OnBackupSizeEstimated", "OnBackupCompleted"}; !reflect.DeepEqual(got, want) {
@@ -2483,6 +2327,455 @@ func Test_doBackup_dryRunConcurrency(t *testing.T) {
 		}
 		if !reflect.DeepEqual(handler.pulled, want) {
 			t.Errorf("reported %v, want %v", handler.pulled, want)
+		}
+	})
+}
+
+type backupFetchCounter struct {
+	oras.GraphTarget
+	fetches map[digest.Digest]*atomic.Int32
+}
+
+func (t *backupFetchCounter) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
+	if c, ok := t.fetches[desc.Digest]; ok {
+		c.Add(1)
+	}
+	return t.GraphTarget.Fetch(ctx, desc)
+}
+
+func Test_doBackup_isolatesSharedLayoutAcrossSources(t *testing.T) {
+	run := func(t *testing.T, sources []backupSource, repos map[string]oras.ReadOnlyGraphTarget) (*oci.Store, error) {
+		t.Helper()
+		dstRoot := t.TempDir()
+		dst, err := oci.New(dstRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &backupOptions{output: dstRoot, outputFormat: outputFormatDir, sources: sources}
+		recorder := &displaytest.CallRecorder{}
+		err = doBackup(t.Context(), opts, logrus.New(), func(repo string) (oras.ReadOnlyGraphTarget, error) {
+			return repos[repo], nil
+		}, dst, dstRoot, time.Now(),
+			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+			&displaytest.RecordingBackupMetadataHandler{Recorder: recorder})
+		return dst, err
+	}
+
+	pushBlob := func(t *testing.T, store oras.Target, mediaType string, data []byte) ocispec.Descriptor {
+		t.Helper()
+		desc := content.NewDescriptorFromBytes(mediaType, data)
+		if err := store.Push(t.Context(), desc, bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+		return desc
+	}
+
+	t.Run("fake manifest blob in earlier source does not hide real manifest", func(t *testing.T) {
+		ctx := t.Context()
+		repoA, repoB := memory.New(), memory.New()
+
+		layerB := pushBlob(t, repoB, ocispec.MediaTypeImageLayer, []byte("real-layer-b"))
+		manifestB, err := oras.PackManifest(ctx, repoB, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{layerB},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoB.Tag(ctx, manifestB, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		manifestBBytes, err := content.FetchAll(ctx, repoB, manifestB)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// repoA stores the exact bytes of manifestB as an opaque layer blob.
+		fakeBlob := pushBlob(t, repoA, ocispec.MediaTypeImageLayer, manifestBBytes)
+		manifestA, err := oras.PackManifest(ctx, repoA, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{fakeBlob},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoA.Tag(ctx, manifestA, "v1"); err != nil {
+			t.Fatal(err)
+		}
+
+		dst, err := run(t,
+			[]backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB},
+		)
+		if err != nil {
+			t.Fatalf("doBackup() error = %v", err)
+		}
+		if ok, err := dst.Exists(ctx, layerB); err != nil || !ok {
+			t.Errorf("dst.Exists(layerB) = (%v, %v), want (true, nil)", ok, err)
+		}
+	})
+
+	t.Run("cross-repository subject missing from source fails", func(t *testing.T) {
+		ctx := t.Context()
+		repoA, repoB := memory.New(), memory.New()
+
+		layerA := pushBlob(t, repoA, ocispec.MediaTypeImageLayer, []byte("subject-layer"))
+		subjectA, err := oras.PackManifest(ctx, repoA, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{layerA},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoA.Tag(ctx, subjectA, "v1"); err != nil {
+			t.Fatal(err)
+		}
+
+		// repoB holds a referrer whose subject is subjectA, without holding subjectA.
+		if err := repoB.Push(ctx, ocispec.DescriptorEmptyJSON, bytes.NewReader(ocispec.DescriptorEmptyJSON.Data)); err != nil {
+			t.Fatal(err)
+		}
+		manifestJSON, err := json.Marshal(ocispec.Manifest{
+			Versioned:    specs.Versioned{SchemaVersion: 2},
+			MediaType:    ocispec.MediaTypeImageManifest,
+			ArtifactType: "application/vnd.example.sig",
+			Config:       ocispec.DescriptorEmptyJSON,
+			Subject:      &subjectA,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		referrerB := pushBlob(t, repoB, ocispec.MediaTypeImageManifest, manifestJSON)
+		if err := repoB.Tag(ctx, referrerB, "v1"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := run(t,
+			[]backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB},
+		); err == nil {
+			t.Fatal("doBackup() error = nil, want failure when subject is missing from repoB")
+		}
+	})
+
+	t.Run("cross-repository layer missing from source fails", func(t *testing.T) {
+		ctx := t.Context()
+		repoA, repoB := memory.New(), memory.New()
+
+		layerA := pushBlob(t, repoA, ocispec.MediaTypeImageLayer, []byte("repo-a-only-layer"))
+		manifestA, err := oras.PackManifest(ctx, repoA, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{layerA},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoA.Tag(ctx, manifestA, "v1"); err != nil {
+			t.Fatal(err)
+		}
+
+		// repoB manifest references layerA, which is absent from repoB.
+		if err := repoB.Push(ctx, ocispec.DescriptorEmptyJSON, bytes.NewReader(ocispec.DescriptorEmptyJSON.Data)); err != nil {
+			t.Fatal(err)
+		}
+		manifestJSON, err := json.Marshal(ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageManifest,
+			Config:    ocispec.DescriptorEmptyJSON,
+			Layers:    []ocispec.Descriptor{layerA},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifestB := pushBlob(t, repoB, ocispec.MediaTypeImageManifest, manifestJSON)
+		if err := repoB.Tag(ctx, manifestB, "v1"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := run(t,
+			[]backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": repoB},
+		); err == nil {
+			t.Fatal("doBackup() error = nil, want failure when layer is missing from repoB")
+		}
+	})
+
+	t.Run("legitimately shared base layers are not re-fetched", func(t *testing.T) {
+		ctx := t.Context()
+		repoA, repoB := memory.New(), memory.New()
+
+		sharedBytes := []byte("shared-base-layer")
+		sharedA := pushBlob(t, repoA, ocispec.MediaTypeImageLayer, sharedBytes)
+		sharedB := pushBlob(t, repoB, ocispec.MediaTypeImageLayer, sharedBytes)
+		uniqueA := pushBlob(t, repoA, ocispec.MediaTypeImageLayer, []byte("unique-a"))
+		uniqueB := pushBlob(t, repoB, ocispec.MediaTypeImageLayer, []byte("unique-b"))
+
+		manifestA, err := oras.PackManifest(ctx, repoA, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{sharedA, uniqueA},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoA.Tag(ctx, manifestA, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		manifestB, err := oras.PackManifest(ctx, repoB, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{sharedB, uniqueB},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repoB.Tag(ctx, manifestB, "v1"); err != nil {
+			t.Fatal(err)
+		}
+
+		sharedFetches := &atomic.Int32{}
+		countedB := &backupFetchCounter{
+			GraphTarget: repoB,
+			fetches:     map[digest.Digest]*atomic.Int32{sharedB.Digest: sharedFetches},
+		}
+		dst, err := run(t,
+			[]backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": repoA, "localhost:5000/b": countedB},
+		)
+		if err != nil {
+			t.Fatalf("doBackup() error = %v", err)
+		}
+		if got := sharedFetches.Load(); got != 0 {
+			t.Errorf("shared base layer fetched %d times from repoB, want 0", got)
+		}
+		for _, d := range []ocispec.Descriptor{sharedA, uniqueA, uniqueB} {
+			if ok, err := dst.Exists(ctx, d); err != nil || !ok {
+				t.Errorf("dst.Exists(%s) = (%v, %v), want (true, nil)", d.Digest, ok, err)
+			}
+		}
+	})
+
+	t.Run("doBackup rejects invalid tag returned by repository", func(t *testing.T) {
+		ctx := t.Context()
+		badTag := "x@sha256:a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447"
+		desc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    "sha256:d5b7c742df27379894518554b73f7a3a03b4440ea435151a8b525a8d2555a0b2",
+			Size:      123,
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v2/", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+			w.WriteHeader(http.StatusOK)
+		})
+		mux.HandleFunc("/v2/bad/tags/list", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"bad","tags":["v1",` + fmt.Sprintf("%q", badTag) + `]}`))
+		})
+		mux.HandleFunc("/v2/bad/manifests/v1", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", desc.MediaType)
+			w.Header().Set("Docker-Content-Digest", desc.Digest.String())
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(make([]byte, desc.Size))
+		})
+		server := httptest.NewServer(mux)
+		defer server.Close()
+
+		ref := strings.TrimPrefix(server.URL, "http://") + "/bad"
+		repo, err := remote.NewRepository(ref)
+		if err != nil {
+			t.Fatalf("failed to create remote repository: %v", err)
+		}
+		repo.Registry.PlainHTTP = true
+
+		dst, err := run(t,
+			[]backupSource{{repository: ref}},
+			map[string]oras.ReadOnlyGraphTarget{ref: repo},
+		)
+		if !errors.Is(err, errdef.ErrInvalidReference) {
+			t.Fatalf("doBackup() error = %v, want %v", err, errdef.ErrInvalidReference)
+		}
+		var refs []string
+		if err := dst.Tags(ctx, "", func(tags []string) error {
+			refs = append(refs, tags...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(refs) != 0 {
+			t.Errorf("dst references = %v, want none written after invalid tag rejection", refs)
+		}
+	})
+}
+
+func Test_doBackup_legacyTagOnlyUntagScoping(t *testing.T) {
+	makeSource := func(t *testing.T, payload string) (oras.GraphTarget, ocispec.Descriptor) {
+		t.Helper()
+		ctx := t.Context()
+		src := memory.New()
+		layer := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, []byte(payload))
+		if err := src.Push(ctx, layer, bytes.NewReader([]byte(payload))); err != nil {
+			t.Fatal(err)
+		}
+		desc, err := oras.PackManifest(ctx, src, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{
+			Layers: []ocispec.Descriptor{layer},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := src.Tag(ctx, desc, "v1"); err != nil {
+			t.Fatal(err)
+		}
+		return src, desc
+	}
+
+	runLegacy := func(t *testing.T, seed func(ctx context.Context, dst *oci.Store), sources []backupSource, repos map[string]oras.ReadOnlyGraphTarget) ([]string, []*logrus.Entry) {
+		t.Helper()
+		ctx := t.Context()
+		dstRoot := t.TempDir()
+		dst, err := oci.New(dstRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed(ctx, dst)
+
+		opts := &backupOptions{
+			output:       dstRoot,
+			outputFormat: outputFormatDir,
+			sources:      sources,
+		}
+		logger, hook := logrustest.NewNullLogger()
+		recorder := &displaytest.CallRecorder{}
+		if err := doBackup(ctx, opts, logger, func(repo string) (oras.ReadOnlyGraphTarget, error) {
+			return repos[repo], nil
+		}, dst, dstRoot, time.Now(),
+			&displaytest.RecordingBackupStatusHandler{Recorder: recorder},
+			&displaytest.RecordingBackupMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatal(err)
+		}
+
+		var refs []string
+		if err := dst.Tags(ctx, "", func(tags []string) error {
+			refs = append(refs, tags...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return refs, hook.AllEntries()
+	}
+
+	hasKeptLegacyWarning := func(entries []*logrus.Entry) bool {
+		for _, entry := range entries {
+			if entry.Level == logrus.WarnLevel && strings.Contains(entry.Message, `keeping existing tag-only entry "v1"`) {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("multi-source backup keeps unrelated tag-only entry", func(t *testing.T) {
+		legacySrc, legacyDesc := makeSource(t, "legacy")
+		srcA, _ := makeSource(t, "source-a")
+		srcB, _ := makeSource(t, "source-b")
+		got, entries := runLegacy(t,
+			func(ctx context.Context, dst *oci.Store) {
+				if err := oras.CopyGraph(ctx, legacySrc, dst, legacyDesc, oras.DefaultCopyGraphOptions); err != nil {
+					t.Fatal(err)
+				}
+				if err := dst.Tag(ctx, legacyDesc, "v1"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": srcA, "localhost:5000/b": srcB},
+		)
+		if !slices.Contains(got, "v1") {
+			t.Errorf("references = %v, want legacy tag-only entry v1 preserved", got)
+		}
+		if !hasKeptLegacyWarning(entries) {
+			t.Errorf("expected warning for kept tag-only entry v1, got entries: %v", entries)
+		}
+	})
+
+	t.Run("multi-source backup removes matching-digest tag-only entry", func(t *testing.T) {
+		srcA, descA := makeSource(t, "source-a")
+		srcB, _ := makeSource(t, "source-b")
+		got, entries := runLegacy(t,
+			func(ctx context.Context, dst *oci.Store) {
+				if err := oras.CopyGraph(ctx, srcA, dst, descA, oras.DefaultCopyGraphOptions); err != nil {
+					t.Fatal(err)
+				}
+				if err := dst.Tag(ctx, descA, "v1"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]backupSource{
+				{repository: "localhost:5000/a", tags: []string{"v1"}},
+				{repository: "localhost:5000/b", tags: []string{"v1"}},
+			},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/a": srcA, "localhost:5000/b": srcB},
+		)
+		if slices.Contains(got, "v1") {
+			t.Errorf("references = %v, want matching-digest legacy entry v1 removed", got)
+		}
+		if hasKeptLegacyWarning(entries) {
+			t.Errorf("unexpected warning when matching-digest legacy entry v1 was removed: %v", entries)
+		}
+	})
+
+	t.Run("single-source backup keeps unrelated tag-only entry when layout holds another repository", func(t *testing.T) {
+		legacySrc, legacyDesc := makeSource(t, "legacy-a")
+		srcB, _ := makeSource(t, "source-b")
+		got, entries := runLegacy(t,
+			func(ctx context.Context, dst *oci.Store) {
+				if err := oras.CopyGraph(ctx, legacySrc, dst, legacyDesc, oras.DefaultCopyGraphOptions); err != nil {
+					t.Fatal(err)
+				}
+				if err := dst.Tag(ctx, legacyDesc, "v1"); err != nil {
+					t.Fatal(err)
+				}
+				if err := dst.Tag(ctx, legacyDesc, "localhost:5000/a:v2"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]backupSource{{repository: "localhost:5000/b", tags: []string{"v1"}}},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/b": srcB},
+		)
+		if !slices.Contains(got, "v1") {
+			t.Errorf("references = %v, want unrelated legacy entry v1 preserved", got)
+		}
+		if !hasKeptLegacyWarning(entries) {
+			t.Errorf("expected warning for kept tag-only entry v1, got entries: %v", entries)
+		}
+	})
+
+	t.Run("single-source backup removes different-digest tag-only entry when layout has no other repository", func(t *testing.T) {
+		legacySrc, legacyDesc := makeSource(t, "legacy-b")
+		srcB, _ := makeSource(t, "updated-b")
+		got, entries := runLegacy(t,
+			func(ctx context.Context, dst *oci.Store) {
+				if err := oras.CopyGraph(ctx, legacySrc, dst, legacyDesc, oras.DefaultCopyGraphOptions); err != nil {
+					t.Fatal(err)
+				}
+				if err := dst.Tag(ctx, legacyDesc, "v1"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			[]backupSource{{repository: "localhost:5000/b", tags: []string{"v1"}}},
+			map[string]oras.ReadOnlyGraphTarget{"localhost:5000/b": srcB},
+		)
+		if slices.Contains(got, "v1") {
+			t.Errorf("references = %v, want upgraded single-repo legacy entry v1 removed", got)
+		}
+		if hasKeptLegacyWarning(entries) {
+			t.Errorf("unexpected warning when upgraded legacy entry v1 was removed: %v", entries)
 		}
 	})
 }

@@ -19,8 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
 
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -37,6 +35,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/manifest"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/file"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
@@ -48,12 +47,11 @@ type pushOptions struct {
 	option.Pretty
 	option.Target
 	option.Concurrency
+	option.DeprecatedVerbose
 
 	extraRefs []string
 	fileRef   string
 	mediaType string
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pushCmd() *cobra.Command {
@@ -100,9 +98,7 @@ func pushCmd() *cobra.Command {
 					return err
 				}
 			}
-			refs := strings.Split(args[0], ",")
-			opts.RawReference = refs[0]
-			opts.extraRefs = refs[1:]
+			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
 
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
@@ -110,11 +106,12 @@ func pushCmd() *cobra.Command {
 			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
-			opts.extraRefs = opts.UniqueExtraTags(opts.extraRefs)
-			return option.ValidateExtraTags(opts.extraRefs)
+			var err error
+			opts.extraRefs, err = opts.ParseExtraTags(opts.extraRefs)
+			return err
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return pushManifest(cmd, opts)
 		},
 	}
@@ -123,22 +120,11 @@ func pushCmd() *cobra.Command {
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", "", "media type of manifest")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
 	return oerrors.Command(cmd, &opts.Target)
 }
 
 func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	var target oras.Target
-	var err error
-	target, err = opts.NewTarget(opts.Common, logger)
-	if err != nil {
-		return err
-	}
-	if repo, ok := target.(*remote.Repository); ok {
-		target = repo.Manifests()
-	}
 
 	// prepare manifest content
 	contentBytes, err := file.PrepareManifestContent(opts.fileRef)
@@ -174,6 +160,22 @@ func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 
 	// prepare manifest descriptor
 	desc := content.NewDescriptorFromBytes(mediaType, contentBytes)
+	if contentutil.IsDigest(opts.Reference) && opts.Reference != desc.Digest.String() {
+		return &oerrors.Error{
+			Err:            fmt.Errorf("the target digest %s does not match the digest %s of the manifest", opts.Reference, desc.Digest),
+			Recommendation: "Remove the digest from the target to push the manifest without tagging it, or specify a tag instead",
+		}
+	}
+
+	var target oras.Target
+	target, err = opts.NewTarget(opts.Common, logger)
+	if err != nil {
+		return err
+	}
+	if repo, ok := target.(*remote.Repository); ok {
+		target = repo.Manifests()
+	}
+
 	statusHandler, metadataHandler := display.NewManifestPushHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, desc, &opts.Target)
 	return doPushManifest(ctx, opts, target, mediaType, contentBytes, desc, statusHandler, metadataHandler)
 }
@@ -204,19 +206,6 @@ func doPushManifest(
 	tagBytesNOpts.Concurrency = opts.Concurrency.Concurrency
 	extraTagTarget := opts.ExtraTagTarget(target)
 
-	// outputs manifest's descriptor
-	if opts.OutputDescriptor {
-		if len(opts.extraRefs) != 0 {
-			if _, err = oras.TagBytesN(ctx, extraTagTarget, mediaType, contentBytes, opts.extraRefs, tagBytesNOpts); err != nil {
-				return err
-			}
-		}
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		return opts.Output(os.Stdout, descJSON)
-	}
 	if err := metadataHandler.OnManifestPushed(desc); err != nil {
 		return err
 	}

@@ -30,13 +30,13 @@ import (
 
 // CopyZOTRepo copies oci layout data between repositories.
 func CopyZOTRepo(fromRepo string, toRepo string) {
-	// Check if zot PVC is mounted (Kubernetes environment)
-	zotDataMount := "/zot-data"
-	var zotRoot string
-	if fi, err := os.Stat(zotDataMount); err == nil && fi.IsDir() {
-		// Use mounted PVC in Kubernetes
-		zotRoot = zotDataMount
-	} else {
+	// The storage directory of zot: set by scripts/run-local.sh, or mounted in
+	// the Kubernetes environment.
+	zotRoot := os.Getenv("ORAS_E2E_ZOT_DATA")
+	if zotRoot == "" {
+		zotRoot = "/zot-data"
+	}
+	if fi, err := os.Stat(zotRoot); err != nil || !fi.IsDir() {
 		// Fallback to local testdata (for local testing)
 		zotRoot = filepath.Join(TestDataRoot, "zot")
 	}

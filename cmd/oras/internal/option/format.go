@@ -88,7 +88,7 @@ func (f *Format) SetTypes(defaultType *FormatType, otherTypes ...*FormatType) {
 
 // ApplyFlags implements FlagProvider.ApplyFlag.
 func (f *Format) ApplyFlags(fs *pflag.FlagSet) {
-	buf := bytes.NewBufferString("[Experimental] format output using a custom template:")
+	buf := bytes.NewBufferString("format output using a custom template:")
 	w := tabwriter.NewWriter(buf, 0, 0, 2, ' ', 0)
 	for _, t := range f.allowedTypes {
 		_, _ = fmt.Fprintf(w, "\n'%s':\t%s", t.Name, t.Usage)
@@ -96,7 +96,9 @@ func (f *Format) ApplyFlags(fs *pflag.FlagSet) {
 	_ = w.Flush()
 	// apply flags
 	fs.StringVar(&f.FormatFlag, "format", f.FormatFlag, buf.String())
-	fs.StringVar(&f.Template, "template", "", "[Experimental] template string used to format output")
+	MarkExperimental(fs, "format")
+	fs.StringVar(&f.Template, "template", "", "template string used to format output")
+	MarkExperimental(fs, "template")
 }
 
 // Parse parses the input format flag.

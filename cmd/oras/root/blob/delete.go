@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -77,7 +76,7 @@ func deleteCmd() *cobra.Command {
 
 func deleteBlob(cmd *cobra.Command, opts *deleteBlobOptions) (err error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	handler := display.NewBlobDeleteHandler(opts.Printer, &opts.Target)
+	handler := display.NewBlobDeleteHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty, &opts.Target)
 	blobs, err := opts.NewBlobDeleter(opts.Common, logger)
 	if err != nil {
 		if opts.Type == option.TargetTypeOCILayout && errors.Is(err, fs.ErrNotExist) {
@@ -131,13 +130,5 @@ func doDeleteBlob(
 		return fmt.Errorf("failed to delete %s: %w", opts.RawReference, err)
 	}
 
-	if opts.OutputDescriptor {
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		return opts.Output(os.Stdout, descJSON)
-	}
-
-	return metadataHandler.OnBlobDeleted()
+	return metadataHandler.OnBlobDeleted(desc)
 }

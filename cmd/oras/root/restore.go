@@ -68,8 +68,8 @@ func restoreCmd() *cobra.Command {
 	var opts restoreOptions
 	cmd := &cobra.Command{
 		Use:   "restore [flags] --input <path> {<registry>[/<namespace>]|--rules <file>}",
-		Short: "[Experimental] Restore artifacts to a registry from an OCI image layout",
-		Long: `[Experimental] Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
+		Short: "Restore artifacts to a registry from an OCI image layout",
+		Long: `Restore artifacts to a registry from an OCI image layout, which can be either a directory or a tar archive.
 
 Each artifact is restored to <registry>[/<namespace>]/<repository>, where <repository> is the repository path
 recorded in the backup. The source registry is dropped unless --preserve-source-registry is used.
@@ -187,6 +187,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 			return runRestore(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 
 	// required flag
 	cmd.Flags().StringVar(&opts.input, "input", "", "path to the OCI layout, either a tar archive (*.tar) or a directory")
@@ -225,7 +226,7 @@ func doRestore(
 	logger logrus.FieldLogger,
 	newTarget func(repo string) (oras.GraphTarget, error),
 	startTime time.Time,
-	statusHandler status.RestoreHandler,
+	statusHandler status.CopyStatusHandler,
 	metadataHandler metadata.RestoreHandler,
 ) error {
 	// prepare the source OCI store
@@ -266,6 +267,9 @@ func doRestore(
 	srcRefs, tags, roots, lists, err := resolveRestoreRefs(ctx, srcOCI)
 	if err != nil {
 		return err
+	}
+	if hasFullRestoreRef(srcRefs) && (opts.rules != nil || !strings.Contains(opts.target, "/")) {
+		srcRefs, tags, roots = skipTagOnlyRestoreRefs(logger, srcRefs, tags, roots)
 	}
 	if len(tags) == 0 {
 		return &oerrors.Error{
@@ -332,9 +336,7 @@ func doRestore(
 	// prepare copy options
 	copyOpts := oras.DefaultCopyOptions
 	copyOpts.Concurrency = opts.Concurrency.Concurrency
-	copyOpts.PreCopy = statusHandler.PreCopy
-	copyOpts.PostCopy = statusHandler.PostCopy
-	copyOpts.OnCopySkipped = statusHandler.OnCopySkipped
+	status.ApplyTo(statusHandler, &copyOpts.CopyGraphOptions)
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyOpts.CopyGraphOptions,
 	}
@@ -367,12 +369,12 @@ func doRestore(
 			continue
 		}
 		if err := func() (retErr error) {
-			trackedDst, err := statusHandler.StartTracking(dstRepo)
+			trackedDst, stopTrack, err := statusHandler.TrackTarget(dstRepo)
 			if err != nil {
 				return err
 			}
 			defer func() {
-				stopErr := statusHandler.StopTracking()
+				stopErr := stopTrack()
 				if retErr == nil {
 					retErr = stopErr
 				}
@@ -765,6 +767,36 @@ func encodeRegistryComponent(host string) (string, error) {
 // is a tag only, as written by backups created by earlier versions.
 func isTagOnlyRefName(name string) bool {
 	return !strings.ContainsAny(name, "/:@")
+}
+
+// hasFullRestoreRef reports whether srcRefs contains any full repository
+// reference (<registry>/<repository>:<tag>).
+func hasFullRestoreRef(srcRefs []string) bool {
+	return slices.ContainsFunc(srcRefs, func(srcRef string) bool {
+		return !isTagOnlyRefName(srcRef)
+	})
+}
+
+// skipTagOnlyRestoreRefs drops tag-only entries from a backup that also
+// contains full repository references, logging a warning for each skipped tag.
+// Earlier versions wrote tag-only entries without a source repository, so when
+// a layout also holds full references they cannot be mapped to a repository.
+func skipTagOnlyRestoreRefs(logger logrus.FieldLogger, srcRefs, tags []string, roots []ocispec.Descriptor) ([]string, []string, []ocispec.Descriptor) {
+	keptRefs := make([]string, 0, len(srcRefs))
+	keptTags := make([]string, 0, len(tags))
+	keptRoots := make([]ocispec.Descriptor, 0, len(roots))
+	for i, srcRef := range srcRefs {
+		if isTagOnlyRefName(srcRef) {
+			if logger != nil {
+				logger.Warnf("skipping tag-only entry %q: cannot determine target repository when the backup also contains repository references", srcRef)
+			}
+			continue
+		}
+		keptRefs = append(keptRefs, srcRef)
+		keptTags = append(keptTags, tags[i])
+		keptRoots = append(keptRoots, roots[i])
+	}
+	return keptRefs, keptTags, keptRoots
 }
 
 // tagFromRefName returns the tag in an org.opencontainers.image.ref.name value

@@ -33,7 +33,7 @@ type fakeTerminal struct {
 	err    error
 }
 
-func (f *fakeTerminal) size() (height, width int, err error) {
+func (f *fakeTerminal) Size() (height, width int, err error) {
 	return f.height, f.width, f.err
 }
 
@@ -42,10 +42,13 @@ func newFakeConsole(ft *fakeTerminal) *console {
 }
 
 func TestNewConsole(t *testing.T) {
-	if _, err := NewConsole(nil); err == nil {
-		t.Error("expected error creating console from nil file")
+	if got := NewFileTerminal(nil); got != nil {
+		t.Fatalf("NewFileTerminal(nil) = %v, want nil", got)
 	}
-	c, err := NewConsole(os.Stdin)
+	if _, err := NewConsole(nil); err == nil {
+		t.Error("expected error creating console from nil terminal")
+	}
+	c, err := NewConsole(NewFileTerminal(os.Stdin))
 	if err != nil {
 		t.Errorf("unexpected error creating console: %v", err)
 	}

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build unix
 
 /*
 Copyright The ORAS Authors.
@@ -19,232 +19,130 @@ package output
 
 import (
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
+	"oras.land/oras/internal/testutils"
 )
 
-func TestOpenPartial_mode(t *testing.T) {
-	tests := []struct {
-		name    string
-		output  fs.FileMode
-		partial fs.FileMode
-	}{
-		{name: "read-only", output: 0444, partial: 0644},
-		{name: "private", output: 0600, partial: 0600},
-		{name: "private read-only", output: 0400, partial: 0600},
+// Another user who can write to the partial directory, e.g. since the user
+// cache directory is shared, must not be able to redirect a download.
+func TestOpenPartial_sharedDir(t *testing.T) {
+	cacheDir := testutils.SetUserCacheDir(t)
+	dir := filepath.Join(cacheDir, "oras", "partial")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "out")
-			if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(path, tt.output); err != nil {
-				t.Fatal(err)
-			}
-			dgst := digest.FromString("new")
-
-			// interrupted after the first byte
-			p, err := OpenPartial(path, dgst)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := p.WriteString("n"); err != nil {
-				t.Fatal(err)
-			}
-			info, err := p.Stat()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := info.Mode().Perm(); got != tt.partial {
-				t.Errorf("partial file mode = %v, want %v", got, tt.partial)
-			}
-			if err := p.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			p, err = OpenPartial(path, dgst)
-			if err != nil {
-				t.Fatalf("cannot reopen the partial file: %v", err)
-			}
-			if p.Size() != 1 {
-				t.Errorf("Size() = %d, want 1", p.Size())
-			}
-			if _, err := p.WriteAt([]byte("ew"), p.Size()); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := os.ReadFile(path); err != nil || string(got) != "new" {
-				t.Errorf("output = %q, %v, want %q", got, err, "new")
-			}
-			info, err = os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := info.Mode().Perm(); got != tt.output {
-				t.Errorf("output mode = %v, want %v", got, tt.output)
-			}
-		})
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestOpenPartial_danglingSymlink(t *testing.T) {
-	tests := []struct {
-		name  string
-		links [][2]string // target and name of each link
-		want  string
-	}{
-		{name: "relative", links: [][2]string{{"missing", "link"}}, want: "missing"},
-		{name: "chain", links: [][2]string{{"sub/next", "link"}, {"missing", "sub/next"}}, want: "sub/missing"},
-		{name: "parent of a linked directory", links: [][2]string{{"sub/deep", "dir"}, {"dir/../missing", "link"}}, want: "sub/missing"},
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("victim"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "sub", "deep"), 0777); err != nil {
-				t.Fatal(err)
-			}
-			for _, l := range tt.links {
-				if err := os.Symlink(l[0], filepath.Join(dir, l[1])); err != nil {
-					t.Fatal(err)
-				}
-			}
-			link := filepath.Join(dir, "link")
-			p, err := OpenPartial(link, digest.FromString("new"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := p.WriteString("new"); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := os.ReadFile(filepath.Join(dir, tt.want)); err != nil || string(got) != "new" {
-				t.Errorf("target = %q, %v, want %q", got, err, "new")
-			}
-			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-				t.Errorf("link was replaced: %v, %v", info, err)
-			}
-		})
-	}
-}
-
-func TestOpenPartial_danglingSymlinkRejected(t *testing.T) {
-	for name, target := range map[string]string{
-		"missing directory": "missing/file",
-		"trailing slash":    "missing/",
-		"loop":              "link",
-	} {
-		t.Run(name, func(t *testing.T) {
-			link := filepath.Join(t.TempDir(), "link")
-			if err := os.Symlink(target, link); err != nil {
-				t.Fatal(err)
-			}
-			if p, err := OpenPartial(link, digest.FromString("new")); err == nil {
-				_ = p.Close()
-				t.Error("OpenPartial() error = nil, want an error")
-			}
-		})
-	}
-}
-
-func TestOpenPartial_hardLink(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "out")
 	dgst := digest.FromString("new")
-	other := filepath.Join(dir, "other")
-	if err := os.WriteFile(other, []byte("other"), 0600); err != nil {
+	if err := os.Symlink(victim, filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(other, partialPath(path, dgst)); err != nil {
-		t.Skipf("cannot create hard links: %v", err)
-	}
-	if p, err := OpenPartial(path, dgst); err == nil {
+	if p, err := OpenPartial(dgst); err == nil {
 		_ = p.Close()
-		t.Fatal("OpenPartial() used a hard link to another file")
-	} else if !strings.Contains(err.Error(), "hard link") {
-		t.Fatalf("OpenPartial() error = %v, want it to mention the hard link", err)
+		t.Fatal("OpenPartial() used a directory writable by other users")
 	}
-	if got, err := os.ReadFile(other); err != nil || string(got) != "other" {
-		t.Fatalf("other file = %q, %v, want it unchanged", got, err)
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "victim" {
+		t.Fatalf("victim = %q, %v, want it unchanged", got, err)
 	}
 }
 
-func Test_checkOwner(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
+// A symbolic link to another directory is not followed out of the partial
+// directory, even if the directory itself is private.
+func TestOpenPartial_linkOutOfDir(t *testing.T) {
+	cacheDir := testutils.SetUserCacheDir(t)
+	dir := filepath.Join(cacheDir, "oras", "partial")
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("victim"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dgst := digest.FromString("new")
+	if err := os.Symlink(victim, filepath.Join(dir, "sha256-"+dgst.Encoded()+".partial")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := OpenPartial(dgst); err == nil {
+		_ = p.Close()
+		t.Fatal("OpenPartial() followed a symbolic link out of the partial directory")
+	}
+}
+
+func Test_checkPrivateDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	stat := func() os.FileInfo {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	if err := checkPrivateDir(stat(), os.Geteuid()); err != nil {
+		t.Errorf("checkPrivateDir() error = %v for a private directory", err)
+	}
+	if err := checkPrivateDir(stat(), os.Geteuid()+1); err == nil {
+		t.Error("checkPrivateDir() accepted the directory of another user")
+	}
+	for _, mode := range []os.FileMode{0720, 0702} {
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkPrivateDir(stat(), os.Geteuid()); !errors.Is(err, ErrPartialDirShared) {
+			t.Errorf("checkPrivateDir() error = %v for mode %v, want %v", err, mode, ErrPartialDirShared)
+		}
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkOwner(info, os.Geteuid()); err != nil {
-		t.Errorf("checkOwner() error = %v for the owner", err)
-	}
-	if err := checkOwner(info, os.Geteuid()+1); err == nil {
-		t.Error("checkOwner() accepted the file of another user")
+	if err := checkPrivateDir(info, os.Geteuid()); err == nil {
+		t.Error("checkPrivateDir() accepted a file")
 	}
 }
 
-func TestOpenPartial_parentOfLink(t *testing.T) {
-	for _, exists := range []bool{false, true} {
-		t.Run(fmt.Sprintf("exists=%v", exists), func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "real", "sub"), 0700); err != nil {
+// Errors that a different directory would avoid are reported as
+// ErrPartialDirUnusable, so that the user is told to choose one.
+func TestOpenPartial_dirUnusable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permissions do not apply to root")
+	}
+	for name, mode := range map[string]os.FileMode{
+		"unreadable": 0000, // cannot be opened
+		"read-only":  0500, // the partial file cannot be created
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "partial")
+			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(filepath.Join("real", "sub"), filepath.Join(dir, "link")); err != nil {
+			if err := os.Chmod(dir, mode); err != nil {
 				t.Fatal(err)
 			}
-			want := filepath.Join(dir, "real", "out")
-			if exists {
-				if err := os.WriteFile(want, []byte("old"), 0600); err != nil {
-					t.Fatal(err)
-				}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+			t.Setenv(PartialDirEnv, dir)
+			p, err := OpenPartial(digest.FromString("new"))
+			if err == nil {
+				_ = p.Close()
 			}
-
-			// refers to real/out, while filepath.Join would return out
-			p, err := OpenPartial(dir+"/link/../out", digest.FromString("new"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = p.Close() }()
-			if _, err := os.Stat(filepath.Join(dir, "real", filepath.Base(p.Name()))); err != nil {
-				t.Fatalf("partial file %s is not next to the output file: %v", p.Name(), err)
-			}
-			if _, err := p.WriteString("new"); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.Commit(); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := os.ReadFile(want); err != nil || string(got) != "new" {
-				t.Fatalf("output = %q, %v, want %q", got, err, "new")
+			if !errors.Is(err, ErrPartialDirUnusable) {
+				t.Fatalf("OpenPartial() error = %v, want %v", err, ErrPartialDirUnusable)
 			}
 		})
-	}
-}
-
-func TestOpenPartial_parentOfMissing(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	path := "missing/../out"
-	_, err := OpenPartial(path, digest.FromString("new"))
-	var pathErr *fs.PathError
-	if !errors.As(err, &pathErr) || !errors.Is(err, fs.ErrNotExist) || pathErr.Path != path {
-		t.Fatalf("OpenPartial() error = %v, want %s not to exist", err, path)
-	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-		t.Fatalf("directory has %v, %v, want it empty", entries, err)
 	}
 }

@@ -21,13 +21,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
+
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 )
 
 const NoTTYFlag = "no-tty"
 
 // Terminal option struct.
 type Terminal struct {
-	TTY *os.File
+	TTY console.Terminal
 
 	noTTY       bool
 	ttyEnforced bool
@@ -35,7 +37,8 @@ type Terminal struct {
 
 // ApplyFlags applies flags to a command flag set.
 func (opts *Terminal) ApplyFlags(fs *pflag.FlagSet) {
-	fs.BoolVarP(&opts.noTTY, NoTTYFlag, "", false, "[Preview] disable progress bars")
+	fs.BoolVarP(&opts.noTTY, NoTTYFlag, "", false, "disable progress bars")
+	MarkPreview(fs, NoTTYFlag)
 }
 
 // Parse parses the input notty flag.
@@ -45,7 +48,7 @@ func (opts *Terminal) Parse(cmd *cobra.Command) error {
 	if !opts.noTTY {
 		f := os.Stderr
 		if term.IsTerminal(int(f.Fd())) {
-			opts.TTY = f
+			opts.TTY = console.NewFileTerminal(f)
 		}
 	}
 	return nil

@@ -51,6 +51,11 @@ func (Discard) OnTagged(ocispec.Descriptor, string) error {
 // OnIndexCreated implements ManifestIndexCreateHandler.
 func (Discard) OnIndexCreated(ocispec.Descriptor) {}
 
+// OnBlobFetched implements BlobFetchHandler.
+func (Discard) OnBlobFetched(ocispec.Descriptor) error {
+	return nil
+}
+
 // OnBlobPushed implements BlobPushHandler
 func (Discard) OnBlobPushed(*option.Target) error {
 	return nil

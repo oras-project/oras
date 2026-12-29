@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -284,17 +285,25 @@ func Test_copyCmd_summary(t *testing.T) {
 }
 
 // Test_copyCmd_summaryMissingArtifact copies an artifact whose referrers are
-// already at the destination. The artifact is not copied then, and the summary
-// must not claim that it exists.
+// already at the destination. The artifact must still be copied, and the summary
+// must not count it as existing.
 func Test_copyCmd_summaryMissingArtifact(t *testing.T) {
 	f := newSummaryFixture(t)
 	dst := filepath.Join(t.TempDir(), "dst")
 	src := f.path + "@" + f.amd64.Digest.String()
 	runCopyCommand(t, "--referrers-only", src, dst)
 	stdout := runCopyCommand(t, "--include-referrers", src, dst)
-	// The one existing manifest is the outermost referrer.
-	if got, want := summaryLines(t, stdout)[2], "Exists: 1 manifest (its content is not counted)"; got != want {
-		t.Errorf("summary line = %q, want %q", got, want)
+	lines := summaryLines(t, stdout)[:3]
+	for i, line := range lines {
+		lines[i] = sizePattern.ReplaceAllString(line, "")
+	}
+	// The existing manifests are the two referrers.
+	want := []string{"Copied: 1 manifest, 3 blobs", "Referrers: 0 manifests, 0 blobs", "Exists: 2 manifests (their content is not counted)"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("summary = %q, want %q", lines, want)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "blobs", "sha256", f.amd64.Digest.Encoded())); err != nil {
+		t.Errorf("the artifact is not at the destination: %v", err)
 	}
 }
 
@@ -334,9 +343,9 @@ func Test_doCopy_summary(t *testing.T) {
 	}
 }
 
-// Test_doCopy_summaryResetOnMountFallback mounts one blob and is denied mounting
-// the other, so that the copy starts over with a blob already mounted.
-func Test_doCopy_summaryResetOnMountFallback(t *testing.T) {
+// Test_doCopy_summaryMountDenied mounts one blob and is denied mounting the
+// other. Only the denied blob is copied, and the mounted one stays mounted.
+func Test_doCopy_summaryMountDenied(t *testing.T) {
 	config := content.NewDescriptorFromBytes(ocispec.MediaTypeImageConfig, []byte("{}"))
 	layer := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, []byte("layer"))
 	manifestBytes := mustMarshal(t, ocispec.Manifest{
@@ -397,13 +406,13 @@ func Test_doCopy_summaryResetOnMountFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !configMounted.Load() {
-		t.Fatal("the config was not mounted before the fallback")
+		t.Fatal("the config was not mounted")
 	}
 	got.Duration = 0
 	want := model.CopySummary{
 		ArtifactRequested: true,
 		Copied:            model.CopyCount{Manifests: 1, Blobs: 1, Bytes: manifest.Size + layer.Size},
-		Existing:          model.CopyCount{Blobs: 1, Bytes: config.Size},
+		Mounted:           model.CopyCount{Blobs: 1, Bytes: config.Size},
 	}
 	if got != want {
 		t.Errorf("summary = %+v, want %+v", got, want)
@@ -460,19 +469,6 @@ func Test_copyCounter(t *testing.T) {
 		want := model.CopySummary{ArtifactRequested: true, Copied: model.CopyCount{Manifests: 1, Blobs: 1, Bytes: root.Size + blob.Size}}
 		if got := summarize(c, false); got != want {
 			t.Errorf("summary = %+v, want %+v", got, want)
-		}
-	})
-	t.Run("reset drops the records and restarts the timer", func(t *testing.T) {
-		c := newCounter()
-		_ = c.PostCopy(ctx, blob)
-		start := c.start.Add(-1)
-		c.start = start
-		c.reset()
-		if !c.start.After(start) {
-			t.Error("reset() did not restart the timer")
-		}
-		if got := summarize(c, true); got != (model.CopySummary{ReferrersRequested: true}) {
-			t.Errorf("summary = %+v, want an empty summary", got)
 		}
 	})
 	t.Run("concurrent events", func(t *testing.T) {

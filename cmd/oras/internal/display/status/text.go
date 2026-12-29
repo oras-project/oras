@@ -114,12 +114,9 @@ func NewTextAttachHandler(printer *output.Printer, fetcher content.Fetcher) Atta
 
 // TextPullHandler handles text status output for pull events.
 type TextPullHandler struct {
-	printer *output.Printer
-}
+	noopTargetTracker
 
-// TrackTarget implements PullHandler.
-func (ph *TextPullHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
-	return gt, discardStopTrack, nil
+	printer *output.Printer
 }
 
 // OnNodeDownloading implements PullHandler.
@@ -170,14 +167,9 @@ func NewTextCopyHandler(printer *output.Printer, fetcher content.Fetcher) CopyHa
 	}
 }
 
-// StartTracking starts a tracked target from a graph target.
-func (ch *TextCopyHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	return gt, nil
-}
-
-// StopTracking ends the copy tracking for the target.
-func (ch *TextCopyHandler) StopTracking() error {
-	return nil
+// TrackTarget returns the original target.
+func (ch *TextCopyHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
+	return gt, discardStopTrack, nil
 }
 
 // OnCopySkipped is called when an object already exists.
@@ -220,7 +212,7 @@ type TextBackupHandler struct {
 }
 
 // NewTextBackupHandler returns a new text handler for backup command.
-func NewTextBackupHandler(printer *output.Printer, fetcher content.Fetcher) BackupHandler {
+func NewTextBackupHandler(printer *output.Printer, fetcher content.Fetcher) CopyStatusHandler {
 	return &TextBackupHandler{
 		printer:   printer,
 		fetcher:   fetcher,
@@ -228,18 +220,18 @@ func NewTextBackupHandler(printer *output.Printer, fetcher content.Fetcher) Back
 	}
 }
 
-// OnCopySkipped implements OnCopySkipped of BackupHandler.
+// OnCopySkipped implements OnCopySkipped of CopyStatusHandler.
 func (tbh *TextBackupHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
 	tbh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
 	return tbh.printer.PrintStatus(desc, backupPromptExists)
 }
 
-// PreCopy implements PreCopy of BackupHandler.
+// PreCopy implements PreCopy of CopyStatusHandler.
 func (tbh *TextBackupHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
 	return tbh.printer.PrintStatus(desc, backupPromptPulling)
 }
 
-// PostCopy implements PostCopy of BackupHandler.
+// PostCopy implements PostCopy of CopyStatusHandler.
 func (tbh *TextBackupHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
 	tbh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
 	deduplicated, err := graph.FilteredSuccessors(ctx, desc, tbh.fetcher, DeduplicatedFilter(tbh.committed))
@@ -254,14 +246,9 @@ func (tbh *TextBackupHandler) PostCopy(ctx context.Context, desc ocispec.Descrip
 	return tbh.printer.PrintStatus(desc, backupPromptPulled)
 }
 
-// StartTracking implements StartTracking of BackupHandler.
-func (tbh *TextBackupHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	return gt, nil
-}
-
-// StopTracking implements StopTracking of BackupHandler.
-func (tbh *TextBackupHandler) StopTracking() error {
-	return nil
+// TrackTarget returns the original target.
+func (tbh *TextBackupHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
+	return gt, discardStopTrack, nil
 }
 
 // TextRestoreHandler handles text status output for restore events.
@@ -272,7 +259,7 @@ type TextRestoreHandler struct {
 }
 
 // NewTextRestoreHandler returns a new text handler for restore command.
-func NewTextRestoreHandler(printer *output.Printer, fetcher content.Fetcher) RestoreHandler {
+func NewTextRestoreHandler(printer *output.Printer, fetcher content.Fetcher) CopyStatusHandler {
 	return &TextRestoreHandler{
 		printer:   printer,
 		fetcher:   fetcher,
@@ -280,18 +267,18 @@ func NewTextRestoreHandler(printer *output.Printer, fetcher content.Fetcher) Res
 	}
 }
 
-// OnCopySkipped implements OnCopySkipped of RestoreHandler.
+// OnCopySkipped implements OnCopySkipped of CopyStatusHandler.
 func (trh *TextRestoreHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
 	trh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
 	return trh.printer.PrintStatus(desc, restorePromptExists)
 }
 
-// PreCopy implements PreCopy of RestoreHandler.
+// PreCopy implements PreCopy of CopyStatusHandler.
 func (trh *TextRestoreHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
 	return trh.printer.PrintStatus(desc, restorePromptPushing)
 }
 
-// PostCopy implements PostCopy of RestoreHandler.
+// PostCopy implements PostCopy of CopyStatusHandler.
 func (trh *TextRestoreHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
 	trh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
 	deduplicated, err := graph.FilteredSuccessors(ctx, desc, trh.fetcher, DeduplicatedFilter(trh.committed))
@@ -306,16 +293,11 @@ func (trh *TextRestoreHandler) PostCopy(ctx context.Context, desc ocispec.Descri
 	return trh.printer.PrintStatus(desc, restorePromptPushed)
 }
 
-// StartTracking implements StartTracking of RestoreHandler.
-func (trh *TextRestoreHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
+// TrackTarget returns the original target.
+func (trh *TextRestoreHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
 	// artifacts may be restored to different repositories
 	trh.fetcher = gt
-	return gt, nil
-}
-
-// StopTracking implements StopTracking of RestoreHandler.
-func (trh *TextRestoreHandler) StopTracking() error {
-	return nil
+	return gt, discardStopTrack, nil
 }
 
 // TextManifestPushHandler handles text status output for manifest push events.
@@ -439,6 +421,8 @@ func (miuh *TextManifestIndexUpdateHandler) OnIndexPushed(indexRef string) error
 
 // TextBlobPushHandler handles text status output for blob push events.
 type TextBlobPushHandler struct {
+	noopTargetTracker
+
 	desc    ocispec.Descriptor
 	printer *output.Printer
 }
@@ -464,16 +448,6 @@ func (bph *TextBlobPushHandler) OnBlobUploading() error {
 // OnBlobUploaded implements BlobPushHandler.
 func (bph *TextBlobPushHandler) OnBlobUploaded() error {
 	return bph.printer.PrintStatus(bph.desc, PushPromptUploaded)
-}
-
-// StartTracking implements BlobPushHandler.
-func (bph *TextBlobPushHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
-	return gt, nil
-}
-
-// StopTracking implements BlobPushHandler.
-func (bph *TextBlobPushHandler) StopTracking() error {
-	return nil
 }
 
 // TextCheckHandler handles text status output for check events.

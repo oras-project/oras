@@ -208,7 +208,7 @@ func TestDoPull_TracksFilePath(t *testing.T) {
 		Target: option.Target{
 			Reference: "test",
 		},
-		Output: output,
+		output: output,
 	}
 
 	_, err = doPull(
@@ -290,7 +290,7 @@ func TestDoPull_OnNodeProcessingError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newPullCleanup() error = %v", err)
 	}
-	po := &pullOptions{Target: option.Target{Reference: "test"}, Output: output}
+	po := &pullOptions{Target: option.Target{Reference: "test"}, output: output}
 	_, err = doPull(ctx, src, dst, oras.CopyOptions{}, pullMetadataHandler{}, statusHandler, po, cleanup)
 	if !errors.Is(err, wantedErr) {
 		t.Fatalf("doPull() error = %v, want %v", err, wantedErr)
@@ -391,7 +391,7 @@ func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 		Target: option.Target{
 			Reference: "test",
 		},
-		Output: output,
+		output: output,
 	}
 
 	_, err = doPull(
@@ -496,8 +496,8 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 	metadataHandler := metadatajson.NewPullHandler(&out, "src")
 	po := &pullOptions{
 		Target:            option.Target{Reference: "test"},
-		Output:            output,
-		ManifestConfigRef: "config.json",
+		output:            output,
+		manifestConfigRef: "config.json",
 	}
 	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
 	if err != nil {
@@ -611,8 +611,8 @@ func TestDoPull_ConfigMediaTypeInIndex(t *testing.T) {
 				}
 				po := &pullOptions{
 					Target:            option.Target{Reference: tag},
-					Output:            output,
-					ManifestConfigRef: "config.json:" + configType,
+					output:            output,
+					manifestConfigRef: "config.json:" + configType,
 				}
 				copyOpts := oras.CopyOptions{}
 				copyOpts.Concurrency = 1
@@ -739,8 +739,8 @@ func TestDoPull_ConfigSharesContentWithLayer(t *testing.T) {
 			}
 			po := &pullOptions{
 				Target:            option.Target{Reference: "test"},
-				Output:            output,
-				ManifestConfigRef: configPath + ":application/json",
+				output:            output,
+				manifestConfigRef: configPath + ":application/json",
 			}
 			dst.DisableOverwrite = true // as with --keep-old-files
 			copyOpts := oras.CopyOptions{}
@@ -870,7 +870,7 @@ func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
 	metadataHandler := metadatajson.NewPullHandler(&out, "src")
 	po := &pullOptions{
 		Target: option.Target{Reference: "test"},
-		Output: output,
+		output: output,
 	}
 	desc, err := doPull(ctx, src, dst, oras.CopyOptions{}, metadataHandler, status.NewDiscardHandler(), po, cleanup)
 	if err != nil {
@@ -999,7 +999,7 @@ func TestDoPull_UnnamedConfigIsNotASkippedLayer(t *testing.T) {
 			handler := &layerSkipCounter{}
 			po := &pullOptions{
 				Target: option.Target{Reference: "test"},
-				Output: output,
+				output: output,
 			}
 			if _, err := doPull(ctx, src, dst, oras.CopyOptions{}, handler, status.NewDiscardHandler(), po, cleanup); err != nil {
 				t.Fatalf("doPull() error = %v", err)

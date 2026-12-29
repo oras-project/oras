@@ -94,7 +94,8 @@ func (target *Target) ApplyFlags(fs *pflag.FlagSet) {
 		target.applyStdinFlags(fs)
 	}
 	fs.BoolVarP(&target.IsOCILayout, target.flagPrefix+"oci-layout", "", false, "set "+target.description+"target as an OCI image layout")
-	fs.StringVar(&target.Path, target.flagPrefix+"oci-layout-path", "", "[Experimental] set the path for the "+target.description+"OCI image layout target")
+	fs.StringVar(&target.Path, target.flagPrefix+"oci-layout-path", "", "set the path for the "+target.description+"OCI image layout target")
+	MarkExperimental(fs, target.flagPrefix+"oci-layout-path")
 }
 
 const errHeaderFlagsOnOCILayout = "custom header flags cannot be used on an OCI image layout target"

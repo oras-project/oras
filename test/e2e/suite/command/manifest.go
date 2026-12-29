@@ -39,6 +39,12 @@ func prepare(src string, dst string) {
 	ORAS("cp", src, dst).WithDescription("prepare test env").Exec()
 }
 
+// annotatedLinuxAMD64Manifest returns multi_arch.LinuxAMD64Manifest with the
+// annotations, given as a JSON object.
+func annotatedLinuxAMD64Manifest(annotations string) string {
+	return strings.TrimSuffix(multi_arch.LinuxAMD64Manifest, "}") + `,"annotations":` + annotations + "}"
+}
+
 func validateTag(repoRef string, tag string, gone bool) {
 	session := ORAS("repo", "tags", repoRef).Exec()
 	quoted := regexp.QuoteMeta(tag + "\n")
@@ -237,6 +243,42 @@ var _ = Describe("ORAS beginners:", func() {
 
 			})
 		})
+
+		When("running `manifest update`", func() {
+			It("should show the side effects in the help doc", func() {
+				ORAS("manifest", "update", "--help").
+					MatchKeyWords("Signatures", "Other tags", "subject", "oras attach", "--annotation", "--remove-annotation", "--tag", "--output").Exec()
+			})
+
+			It("should fail and show detailed error description if no argument provided", func() {
+				err := ORAS("manifest", "update").ExpectFailure().Exec().Err
+				gomega.Expect(err).Should(gbytes.Say("Error"))
+				gomega.Expect(err).Should(gbytes.Say("\nUsage: oras manifest update"))
+				gomega.Expect(err).Should(gbytes.Say("\n"))
+				gomega.Expect(err).Should(gbytes.Say(`Run "oras manifest update -h"`))
+			})
+
+			It("should fail if no tag or digest is provided", func() {
+				ORAS("manifest", "update", RegistryRef(ZOTHost, ImageRepo, ""), "--annotation", "version=v1").
+					ExpectFailure().MatchErrKeyWords("Error:", "no tag or digest specified", "oras manifest update").Exec()
+			})
+
+			It("should fail if an annotation is both set and removed", func() {
+				ORAS("manifest", "update", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--annotation", "version=", "--remove-annotation", "version").
+					ExpectFailure().MatchErrKeyWords("Error:", `annotation "version" cannot be both set and removed`).Exec()
+			})
+
+			It("should fail if --tag and --output are used together", func() {
+				ORAS("manifest", "update", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--annotation", "version=v1", "--tag", "v1", "--output", "-").
+					ExpectFailure().MatchErrKeyWords("Error:", "--tag, --output cannot be used at the same time").Exec()
+			})
+
+			It("should tell user nothing to update if no update flags are used", func() {
+				ORAS("manifest", "update", RegistryRef(ZOTHost, ImageRepo, foobar.Tag)).
+					MatchKeyWords("nothing to update").Exec()
+			})
+		})
+
 		When("running `manifest fetch-config`", func() {
 			It("should show preview hint in the doc", func() {
 				ORAS("manifest", "fetch-config", "--help").
@@ -534,6 +576,78 @@ var _ = Describe("1.1 registry users:", func() {
 				Exec()
 		})
 	})
+
+	When("running `manifest update`", func() {
+		amd64 := multi_arch.LinuxAMD64.Digest.String()
+
+		It("should set, overwrite and preserve annotations", func() {
+			ref := RegistryRef(ZOTHost, fmt.Sprintf(repoFmt, "update", "annotations"), "v1")
+			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), ref)
+			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--annotation", "source=ci").
+				MatchKeyWords("Updated", "Pushed", ref, "Digest:").Exec()
+			ORAS("manifest", "update", ref, "--annotation", "version=", "--annotation", "url=https://example.com?a&b").Exec()
+			ORAS("manifest", "fetch", ref).
+				MatchContent(annotatedLinuxAMD64Manifest(`{"source":"ci","version":"","url":"https://example.com?a&b"}`)).Exec()
+		})
+
+		It("should remove annotations and restore the original manifest", func() {
+			ref := RegistryRef(ZOTHost, fmt.Sprintf(repoFmt, "update", "remove-annotations"), "v1")
+			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), ref)
+			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--annotation", "source=ci").Exec()
+			ORAS("manifest", "update", ref, "--remove-annotation", "source").Exec()
+			ORAS("manifest", "fetch", ref).MatchContent(annotatedLinuxAMD64Manifest(`{"version":"v1"}`)).Exec()
+			ORAS("manifest", "update", ref, "--remove-annotation", "version").MatchKeyWords(amd64).Exec()
+			ORAS("manifest", "fetch", ref).MatchContent(multi_arch.LinuxAMD64Manifest).Exec()
+		})
+
+		It("should update by digest, tag the updated manifest and keep the original", func() {
+			dstRepo := fmt.Sprintf(repoFmt, "update", "by-digest")
+			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), RegistryRef(ZOTHost, dstRepo, "original"))
+			ORAS("manifest", "update", RegistryRef(ZOTHost, dstRepo, amd64), "--annotation", "version=v1", "--tag", "v1", "--tag", "latest").
+				MatchKeyWords("Tagged v1", "Tagged latest").Exec()
+			for _, tag := range []string{"v1", "latest"} {
+				ORAS("manifest", "fetch", RegistryRef(ZOTHost, dstRepo, tag)).
+					MatchContent(annotatedLinuxAMD64Manifest(`{"version":"v1"}`)).Exec()
+			}
+			ORAS("manifest", "fetch", RegistryRef(ZOTHost, dstRepo, "original")).MatchContent(multi_arch.LinuxAMD64Manifest).Exec()
+		})
+
+		It("should not push if the annotations are unchanged", func() {
+			dstRepo := fmt.Sprintf(repoFmt, "update", "unchanged")
+			ref := RegistryRef(ZOTHost, dstRepo, "v1")
+			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), ref)
+			ORAS("manifest", "update", ref, "--annotation", "version=v1").Exec()
+			updated := string(ORAS("resolve", ref).Exec().Out.Contents())
+			ORAS("manifest", "update", ref, "--annotation", "version=v1").
+				MatchKeyWords("nothing to update", strings.TrimSpace(updated)).Exec()
+			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--tag", "v2").MatchKeyWords("Tagged v2").Exec()
+			ORAS("resolve", RegistryRef(ZOTHost, dstRepo, "v2")).MatchContent(updated).Exec()
+		})
+
+		It("should output the updated manifest without pushing it", func() {
+			updated := annotatedLinuxAMD64Manifest(`{"version":"v1"}`)
+			filePath := filepath.Join(GinkgoT().TempDir(), "manifest.json")
+			ref := RegistryRef(ZOTHost, fmt.Sprintf(repoFmt, "update", "output"), "v1")
+			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), ref)
+			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--output", "-").MatchContent(updated).Exec()
+			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--output", filePath).Exec()
+			MatchFile(filePath, updated, DefaultTimeout)
+			ORAS("manifest", "fetch", ref).MatchContent(multi_arch.LinuxAMD64Manifest).Exec()
+		})
+
+		It("should fail to remove an annotation that does not exist", func() {
+			ref := RegistryRef(ZOTHost, fmt.Sprintf(repoFmt, "update", "remove-missing"), "v1")
+			prepare(RegistryRef(ZOTHost, ImageRepo, amd64), ref)
+			ORAS("manifest", "update", ref, "--annotation", "version=v1", "--remove-annotation", "missing").
+				ExpectFailure().MatchErrKeyWords("Error:", `annotation "missing" does not exist`).Exec()
+			ORAS("manifest", "fetch", ref).MatchContent(multi_arch.LinuxAMD64Manifest).Exec()
+		})
+
+		It("should fail to update an index", func() {
+			ORAS("manifest", "update", RegistryRef(ZOTHost, ImageRepo, multi_arch.Tag), "--annotation", "version=v1").
+				ExpectFailure().MatchErrKeyWords("Error:", "is an index", "oras manifest index update").Exec()
+		})
+	})
 })
 
 var _ = Describe("OCI image layout users:", func() {
@@ -698,6 +812,36 @@ var _ = Describe("OCI image layout users:", func() {
 			ORAS("manifest", "delete", Flags.Layout, toDeleteRef, "--force").
 				MatchKeyWords("Missing", toDeleteRef).
 				Exec()
+		})
+	})
+
+	When("running `manifest update`", func() {
+		It("should set and remove annotations", func() {
+			ref := LayoutRef(PrepareTempOCI(ImageRepo), "v1")
+			ORAS("manifest", "push", Flags.Layout, ref, "-").WithInput(strings.NewReader(multi_arch.LinuxAMD64Manifest)).Exec()
+			ORAS("manifest", "update", Flags.Layout, ref, "--annotation", "version=v1").
+				MatchKeyWords("Updated", "Pushed", ref, "Digest:").Exec()
+			ORAS("manifest", "fetch", Flags.Layout, ref).MatchContent(annotatedLinuxAMD64Manifest(`{"version":"v1"}`)).Exec()
+			ORAS("manifest", "update", Flags.Layout, ref, "--remove-annotation", "version").Exec()
+			ORAS("manifest", "fetch", Flags.Layout, ref).MatchContent(multi_arch.LinuxAMD64Manifest).Exec()
+		})
+
+		It("should update by digest and tag the updated manifest", func() {
+			root := PrepareTempOCI(ImageRepo)
+			ORAS("manifest", "update", Flags.Layout, LayoutRef(root, multi_arch.LinuxAMD64.Digest.String()), "--annotation", "version=v1", "--tag", "v1").
+				MatchKeyWords("Tagged v1").Exec()
+			ORAS("manifest", "fetch", Flags.Layout, LayoutRef(root, "v1")).
+				MatchContent(annotatedLinuxAMD64Manifest(`{"version":"v1"}`)).Exec()
+			ORAS("manifest", "fetch", Flags.Layout, LayoutRef(root, multi_arch.LinuxAMD64.Digest.String())).
+				MatchContent(multi_arch.LinuxAMD64Manifest).Exec()
+		})
+
+		It("should fail to update a docker manifest", func() {
+			ref := LayoutRef(PrepareTempOCI(ImageRepo), "docker")
+			manifest := `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{"mediaType":"application/vnd.docker.container.image.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`
+			ORAS("manifest", "push", Flags.Layout, ref, "-").WithInput(strings.NewReader(manifest)).Exec()
+			ORAS("manifest", "update", Flags.Layout, ref, "--annotation", "version=v1").
+				ExpectFailure().MatchErrKeyWords("Error:", "does not support annotations").Exec()
 		})
 	})
 })

@@ -321,22 +321,18 @@ func TestTextBackupHandler(t *testing.T) {
 		validatePrinted(t, "Skipped   f6b87e8e0fe1 layer\nPulled    0b442c23c1dd oci-image")
 	})
 
-	t.Run("StartTracking", func(t *testing.T) {
+	t.Run("TrackTarget", func(t *testing.T) {
 		bh := NewTextBackupHandler(printer, mockFetcher.Fetcher)
 		gt := memory.New()
-		result, err := bh.StartTracking(gt)
+		tracked, stop, err := bh.TrackTarget(gt)
 		if err != nil {
-			t.Error("StartTracking() should not return an error")
+			t.Fatalf("TrackTarget() error = %v", err)
 		}
-		if result != gt {
-			t.Error("StartTracking() should return the same GraphTarget")
+		if tracked != gt {
+			t.Error("TrackTarget() should return the original target")
 		}
-	})
-
-	t.Run("StopTracking", func(t *testing.T) {
-		bh := NewTextBackupHandler(printer, mockFetcher.Fetcher)
-		if bh.StopTracking() != nil {
-			t.Error("StopTracking() should not return an error")
+		if err := stop(); err != nil {
+			t.Errorf("stop() error = %v", err)
 		}
 	})
 }
@@ -383,22 +379,18 @@ func TestTextRestoreHandler(t *testing.T) {
 		validatePrinted(t, "Skipped   f6b87e8e0fe1 layer\nPushed    0b442c23c1dd oci-image")
 	})
 
-	t.Run("StartTracking", func(t *testing.T) {
+	t.Run("TrackTarget", func(t *testing.T) {
 		rh := NewTextRestoreHandler(printer, mockFetcher.Fetcher)
 		gt := memory.New()
-		result, err := rh.StartTracking(gt)
+		tracked, stop, err := rh.TrackTarget(gt)
 		if err != nil {
-			t.Error("StartTracking() should not return an error")
+			t.Fatalf("TrackTarget() error = %v", err)
 		}
-		if result != gt {
-			t.Error("StartTracking() should return the same GraphTarget")
+		if tracked != gt {
+			t.Error("TrackTarget() should return the original target")
 		}
-	})
-
-	t.Run("StopTracking", func(t *testing.T) {
-		rh := NewTextRestoreHandler(printer, mockFetcher.Fetcher)
-		if rh.StopTracking() != nil {
-			t.Error("StopTracking() should not return an error")
+		if err := stop(); err != nil {
+			t.Errorf("stop() error = %v", err)
 		}
 	})
 }
@@ -442,18 +434,18 @@ func TestTextPullHandler_TrackTarget(t *testing.T) {
 	}
 }
 
-func TestTextCopyHandler_StartStopTracking(t *testing.T) {
+func TestTextCopyHandler_TrackTarget(t *testing.T) {
 	ch := NewTextCopyHandler(printer, mockFetcher.Fetcher)
 	gt := memory.New()
-	tracked, err := ch.StartTracking(gt)
+	tracked, stop, err := ch.TrackTarget(gt)
 	if err != nil {
-		t.Fatalf("StartTracking() error = %v", err)
+		t.Fatalf("TrackTarget() error = %v", err)
 	}
 	if tracked != gt {
-		t.Error("StartTracking() should return the original target")
+		t.Error("TrackTarget() should return the original target")
 	}
-	if err := ch.StopTracking(); err != nil {
-		t.Errorf("StopTracking() error = %v", err)
+	if err := stop(); err != nil {
+		t.Errorf("stop() error = %v", err)
 	}
 }
 
@@ -554,18 +546,18 @@ func TestTextBlobPushHandler(t *testing.T) {
 	}
 }
 
-func TestTextBlobPushHandler_StartStopTracking(t *testing.T) {
+func TestTextBlobPushHandler_TrackTarget(t *testing.T) {
 	bh := NewTextBlobPushHandler(printer, mockFetcher.OciImage)
 	gt := memory.New()
-	tracked, err := bh.StartTracking(gt)
+	tracked, stop, err := bh.TrackTarget(gt)
 	if err != nil {
-		t.Fatalf("StartTracking() error = %v", err)
+		t.Fatalf("TrackTarget() error = %v", err)
 	}
 	if tracked != gt {
-		t.Error("StartTracking() should return the original target")
+		t.Error("TrackTarget() should return the original target")
 	}
-	if err := bh.StopTracking(); err != nil {
-		t.Errorf("StopTracking() error = %v", err)
+	if err := stop(); err != nil {
+		t.Errorf("stop() error = %v", err)
 	}
 }
 

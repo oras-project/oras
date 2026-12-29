@@ -30,24 +30,38 @@ type StopTrackTargetFunc func() error
 // StopTrackSourceFunc is the function type to stop tracking a source.
 type StopTrackSourceFunc func() error
 
-// PushHandler handles status output for push command.
-type PushHandler interface {
-	OnFileLoading(name string) error
-	OnEmptyArtifact() error
+// TargetTracker tracks the content copied to a target.
+type TargetTracker interface {
+	// TrackTarget returns a tracked target.
+	// If no TTY is available, it returns the original target.
 	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
+}
+
+// CopyGraphHandler handles status output for the nodes of a copied graph.
+type CopyGraphHandler interface {
 	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
 	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
 	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
 }
 
+// FileLoadHandler handles status output for loading the files of an artifact.
+type FileLoadHandler interface {
+	OnFileLoading(name string) error
+	OnEmptyArtifact() error
+}
+
+// PushHandler handles status output for push command.
+type PushHandler interface {
+	FileLoadHandler
+	TargetTracker
+	CopyGraphHandler
+}
+
 // AttachHandler handles text status output for attach command.
 type AttachHandler PushHandler
 
-// PullHandler handles status output for pull command.
-type PullHandler interface {
-	// TrackTarget returns a tracked target.
-	// If no TTY is available, it returns the original target.
-	TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error)
+// NodeHandler handles status output for the nodes of a pulled artifact.
+type NodeHandler interface {
 	// OnNodeProcessing is called when processing a manifest.
 	OnNodeProcessing(desc ocispec.Descriptor) error
 	// OnNodeDownloading is called before downloading a node.
@@ -60,32 +74,23 @@ type PullHandler interface {
 	OnNodeSkipped(desc ocispec.Descriptor) error
 }
 
+// PullHandler handles status output for pull command.
+type PullHandler interface {
+	TargetTracker
+	NodeHandler
+}
+
+// CopyStatusHandler handles status output for commands that copy artifacts,
+// such as backup and restore.
+type CopyStatusHandler interface {
+	TargetTracker
+	CopyGraphHandler
+}
+
 // CopyHandler handles status output for cp command.
 type CopyHandler interface {
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
+	CopyStatusHandler
 	OnMounted(ctx context.Context, desc ocispec.Descriptor) error
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-}
-
-// BackupHandler handles status output for backup command.
-type BackupHandler interface {
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
-}
-
-// RestoreHandler handles status output for restore command.
-type RestoreHandler interface {
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
-	OnCopySkipped(ctx context.Context, desc ocispec.Descriptor) error
-	PreCopy(ctx context.Context, desc ocispec.Descriptor) error
-	PostCopy(ctx context.Context, desc ocispec.Descriptor) error
 }
 
 // ManifestPushHandler handles status output for manifest push command.
@@ -111,13 +116,17 @@ type ManifestIndexUpdateHandler interface {
 	OnIndexMerged(indexRef string, desc ocispec.Descriptor) error
 }
 
-// BlobPushHandler handles status output for blob push command.
-type BlobPushHandler interface {
+// BlobUploadHandler handles status output for the upload of a blob.
+type BlobUploadHandler interface {
 	OnBlobExists() error
 	OnBlobUploading() error
 	OnBlobUploaded() error
-	StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error)
-	StopTracking() error
+}
+
+// BlobPushHandler handles status output for blob push command.
+type BlobPushHandler interface {
+	TargetTracker
+	BlobUploadHandler
 }
 
 // CheckHandler handles status output for check command.

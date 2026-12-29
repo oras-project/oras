@@ -22,7 +22,7 @@ import (
 	"sync"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/oras-project/oras-go/v3/content/file"
+	"oras.land/oras/internal/descriptor"
 )
 
 // File records metadata of a pulled file.
@@ -45,24 +45,13 @@ func newFile(name string, outputDir string, desc ocispec.Descriptor, descPath st
 	} else {
 		path = filepath.Clean(path)
 	}
-	if IsUnpacked(desc.Annotations) {
+	if descriptor.IsUnpacked(desc.Annotations) {
 		path += string(filepath.Separator)
 	}
 	return File{
 		Path:       path,
 		Descriptor: FromDescriptor(descPath, desc),
 	}, nil
-}
-
-// IsUnpacked reports whether the file store unpacks a layer into a directory,
-// falling back to the pre-v3 annotation as the file store does. It doesn't check
-// for the two disagreeing: the file store refuses such a layer before this runs.
-func IsUnpacked(annotations map[string]string) bool {
-	unpack := annotations[file.AnnotationUnpack]
-	if unpack == "" {
-		unpack = annotations[file.AnnotationUnpackLegacy] //nolint:staticcheck // artifacts pushed before oras-go v3 carry only this key
-	}
-	return unpack == "true"
 }
 
 type pull struct {

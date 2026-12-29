@@ -38,6 +38,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
@@ -48,11 +49,11 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
 	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/manifestutil"
-	"oras.land/oras/internal/repository"
 )
 
 // outputFormat defines the format of the backup output.
@@ -97,8 +98,8 @@ func backupCmd() *cobra.Command {
 	var opts backupOptions
 	cmd := &cobra.Command{
 		Use:   "backup [flags] --output <path> <registry>/<repository>[:<ref1>[,<ref2>...]] [...]",
-		Short: "[Experimental] Back up artifacts from a registry into an OCI image layout",
-		Long: `[Experimental] Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
+		Short: "Back up artifacts from a registry into an OCI image layout",
+		Long: `Back up artifacts from a registry into an OCI image layout, saved either as a directory or a tar archive.
 The output format is determined by the file extension of the specified output path: if it ends with ".tar", the output will be a tar archive; otherwise, it will be a directory.
 
 Credentials come from "oras login" or --registry-config. --registry-config uses only that file, not auth.json or the default Docker config. TLS, plain HTTP, and referrers API support are read per host from registries.conf and certs.d. A host marked insecure = true in registries.conf tries unverified HTTPS first and falls back to plain HTTP.
@@ -172,6 +173,7 @@ When a repository fails, the run stops and that repository is restored to the ta
 			return runBackup(cmd, &opts)
 		},
 	}
+	option.MarkCommandExperimental(cmd)
 
 	// required flags
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "path to the target output, either a tar archive (*.tar) or a directory")
@@ -279,7 +281,7 @@ func doBackup(
 	dstOCI oras.GraphTarget,
 	dstRoot string,
 	startTime time.Time,
-	statusHandler status.BackupHandler,
+	statusHandler status.CopyStatusHandler,
 	metadataHandler metadata.BackupHandler,
 ) error {
 	// Resolve every repository before copying so a missing tag fails before
@@ -296,9 +298,7 @@ func doBackup(
 
 	copyGraphOpts := oras.DefaultCopyGraphOptions
 	copyGraphOpts.Concurrency = opts.Concurrency.Concurrency
-	copyGraphOpts.PreCopy = statusHandler.PreCopy
-	copyGraphOpts.PostCopy = statusHandler.PostCopy
-	copyGraphOpts.OnCopySkipped = statusHandler.OnCopySkipped
+	status.ApplyTo(statusHandler, &copyGraphOpts)
 	extCopyGraphOpts := oras.ExtendedCopyGraphOptions{
 		CopyGraphOptions: copyGraphOpts,
 	}
@@ -380,7 +380,7 @@ func doBackup(
 			}
 		} else {
 			for j, tag := range set.tags {
-				referrerCount, nodes, err := backupOneTag(ctx, opts, statusHandler, dstOCI, dstRoot, set, j, copyGraphOpts, extCopyGraphOpts)
+				referrerCount, nodes, err := backupOneTag(ctx, opts, logger, statusHandler, dstOCI, dstRoot, set, j, copyGraphOpts, extCopyGraphOpts)
 				if err != nil {
 					return fail(i, before, err)
 				}
@@ -434,7 +434,8 @@ func doBackup(
 func backupOneTag(
 	ctx context.Context,
 	opts *backupOptions,
-	statusHandler status.BackupHandler,
+	logger logrus.FieldLogger,
+	statusHandler status.CopyStatusHandler,
 	dstOCI oras.GraphTarget,
 	dstRoot string,
 	set backupSet,
@@ -453,12 +454,12 @@ func backupOneTag(
 	var referrerCount int
 	var seen *referrerSeen
 	if err := func() (retErr error) {
-		trackedDst, err := statusHandler.StartTracking(dstOCI)
+		trackedDst, stopTrack, err := statusHandler.TrackTarget(newBackupTarget(dstOCI, set.src))
 		if err != nil {
 			return err
 		}
 		defer func() {
-			stopErr := statusHandler.StopTracking()
+			stopErr := stopTrack()
 			if retErr == nil {
 				retErr = stopErr
 			}
@@ -491,7 +492,7 @@ func backupOneTag(
 		}
 		nodes = append(nodes, refs...)
 	}
-	if err := untagLegacyRef(ctx, dstOCI, tag); err != nil {
+	if err := untagLegacyRef(ctx, logger, dstOCI, set.repository, tag, root, len(opts.sources) > 1); err != nil {
 		return 0, nil, fmt.Errorf("failed to remove tag-only entry %q from %q: %w", tag, dstRoot, err)
 	}
 	return referrerCount, nodes, nil
@@ -895,7 +896,7 @@ func resolveBackupSet(ctx context.Context, opts *backupOptions, logger logrus.Fi
 	if err != nil {
 		return backupSet{}, fmt.Errorf("failed to prepare repository %s for backup: %w", source.repository, err)
 	}
-	tags, roots, err := resolveTags(ctx, srcRepo, source.tags)
+	tags, roots, err := resolveSourceTags(ctx, srcRepo, source.tags)
 	if err != nil {
 		return backupSet{}, err
 	}
@@ -948,7 +949,7 @@ func parseBackupSources(artifactRefs []string) ([]backupSource, error) {
 	var sources []backupSource
 	index := make(map[string]int) // repository -> index in sources
 	for _, artifactRef := range artifactRefs {
-		repo, tags, err := parseArtifactReferences(artifactRef)
+		repo, tags, err := option.ParseTaggedRepository(artifactRef)
 		if err != nil {
 			return nil, err
 		}
@@ -972,20 +973,108 @@ func parseBackupSources(artifactRefs []string) ([]backupSource, error) {
 	return sources, nil
 }
 
-// untagLegacyRef removes a tag-only entry for tag from dst. Backups created by
-// earlier versions store only the tag, so backing up into such an output would
-// otherwise leave two entries that restore to the same tag.
-func untagLegacyRef(ctx context.Context, dst oras.GraphTarget, tag string) error {
+// backupTarget wraps dst for a single source repository so manifests are always
+// traversed from src rather than skipped via another repository's entries in
+// the shared layout, while blobs skip re-copying only if both dst and src hold
+// them.
+type backupTarget struct {
+	oras.GraphTarget
+	src content.ReadOnlyStorage
+}
+
+type unsafePusherBackupTarget struct {
+	*backupTarget
+	content.UnsafePusher
+}
+
+func newBackupTarget(dst oras.GraphTarget, src content.ReadOnlyStorage) oras.GraphTarget {
+	bt := &backupTarget{GraphTarget: dst, src: src}
+	if up, ok := dst.(content.UnsafePusher); ok {
+		return &unsafePusherBackupTarget{
+			backupTarget: bt,
+			UnsafePusher: up,
+		}
+	}
+	return bt
+}
+
+// Exists reports manifests as absent so copy traversal checks every successor in
+// src, and reports non-manifest blobs as present only when both dst and src
+// hold them.
+func (t *backupTarget) Exists(ctx context.Context, target ocispec.Descriptor) (bool, error) {
+	if contentutil.IsManifestMediaType(target.MediaType) {
+		return false, nil
+	}
+	exists, err := t.GraphTarget.Exists(ctx, target)
+	if err != nil || !exists {
+		return false, err
+	}
+	return t.src.Exists(ctx, target)
+}
+
+// untagLegacyRef removes a tag-only entry for tag from dst when it is known to
+// belong to repository: either it points to root.Digest, or this is a
+// single-source backup into a layout with no entries from other repositories.
+// Backups created by earlier versions store only the tag, so backing up into
+// such an output would otherwise leave two entries that restore to the same tag.
+func untagLegacyRef(ctx context.Context, logger logrus.FieldLogger, dst oras.GraphTarget, repository, tag string, root ocispec.Descriptor, multiple bool) error {
 	untagger, ok := dst.(interface {
 		Untag(ctx context.Context, reference string) error
 	})
 	if !ok {
 		return nil
 	}
+	legacy, err := dst.Resolve(ctx, tag)
+	if errors.Is(err, errdef.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if legacy.Digest != root.Digest {
+		keep := multiple
+		if !keep {
+			hasOther, err := hasOtherBackupRepository(ctx, dst, repository)
+			if err != nil {
+				return err
+			}
+			keep = hasOther
+		}
+		if keep {
+			if logger != nil {
+				logger.Warnf("keeping existing tag-only entry %q (%s): cannot verify whether it belongs to %q", tag, legacy.Digest, repository)
+			}
+			return nil
+		}
+	}
 	if err := untagger.Untag(ctx, tag); err != nil && !errors.Is(err, errdef.ErrNotFound) {
 		return err
 	}
 	return nil
+}
+
+var errOtherBackupRepo = errors.New("other backup repository")
+
+// hasOtherBackupRepository reports whether target contains any full reference
+// belonging to a repository other than repository (or an unreadable reference).
+func hasOtherBackupRepository(ctx context.Context, target oras.ReadOnlyTarget, repository string) (bool, error) {
+	tagLister, ok := target.(registry.TagLister)
+	if !ok {
+		return false, nil
+	}
+	err := tagLister.Tags(ctx, "", func(tags []string) error {
+		for _, ref := range tags {
+			repo, parseErr := repositoryFromBackupRef(ref)
+			if parseErr != nil || (repo != "" && repo != repository) {
+				return errOtherBackupRepo
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errOtherBackupRepo) {
+		return true, nil
+	}
+	return false, err
 }
 
 // backupTag copies the artifact identified by the tag from src to dst.
@@ -1259,12 +1348,29 @@ func fetchJSON(ctx context.Context, src content.ReadOnlyStorage, desc ocispec.De
 	return nil
 }
 
-// resolveTags resolves tags to their descriptors.
+// resolveSourceTags resolves tags from a source repository, rejecting any tag
+// that does not match the OCI tag grammar before using it in a reference.
+func resolveSourceTags(ctx context.Context, target oras.ReadOnlyTarget, specifiedTags []string) ([]string, []ocispec.Descriptor, error) {
+	return resolveTagsWithValidator(ctx, target, specifiedTags, func(tag string) error {
+		return (properties.Reference{Tag: tag}).ValidateTag()
+	})
+}
+
+// resolveTags resolves tags or full layout references to their descriptors.
 // It returns the resolved tags and their corresponding descriptors.
 func resolveTags(ctx context.Context, target oras.ReadOnlyTarget, specifiedTags []string) ([]string, []ocispec.Descriptor, error) {
+	return resolveTagsWithValidator(ctx, target, specifiedTags, nil)
+}
+
+func resolveTagsWithValidator(ctx context.Context, target oras.ReadOnlyTarget, specifiedTags []string, validate func(string) error) ([]string, []ocispec.Descriptor, error) {
 	var descs []ocispec.Descriptor
 	resolve := func(tags []string) error {
 		for _, tag := range tags {
+			if validate != nil {
+				if err := validate(tag); err != nil {
+					return err
+				}
+			}
 			desc, err := oras.Resolve(ctx, target, tag, oras.DefaultResolveOptions)
 			if err != nil {
 				return fmt.Errorf("failed to resolve tag %q: %w", tag, err)
@@ -1298,53 +1404,4 @@ func resolveTags(ctx context.Context, target oras.ReadOnlyTarget, specifiedTags 
 		return nil, nil, fmt.Errorf("failed to find tags: %w", err)
 	}
 	return tags, descs, nil
-}
-
-// parseArtifactReferences parses the input string into a repository
-// and a slice of tags.
-func parseArtifactReferences(artifactRefs string) (string, []string, error) {
-	// validate input
-	if artifactRefs == "" {
-		return "", nil, errors.New("artifact reference cannot be empty")
-	}
-	// reject digest references early
-	if strings.ContainsRune(artifactRefs, '@') {
-		return "", nil, fmt.Errorf("digest references are not supported: %q", artifactRefs)
-	}
-	refParts := strings.Split(artifactRefs, ",")
-	// A trailing ':' denotes an empty tag. oras-go v3 rejects it as a missing
-	// tag, so strip it before parsing; an empty main tag combined with extra
-	// tags is still rejected below.
-	mainRef := strings.TrimSuffix(refParts[0], ":")
-	extraTags := refParts[1:]
-
-	// validate repository
-	parsedRepo, err := repository.ParseReference(mainRef)
-	if err != nil {
-		return "", nil, fmt.Errorf("invalid reference %q: %w", mainRef, err)
-	}
-	mainTag := parsedRepo.Tag
-	parsedRepo.Tag = "" // clear the tag
-	repository := parsedRepo.String()
-	if mainTag == "" && len(extraTags) == 0 {
-		// no tags
-		return repository, nil, nil
-	}
-
-	// validate each tag
-	var tags []string
-	for _, tag := range append([]string{mainTag}, extraTags...) {
-		if tag == "" {
-			return "", nil, fmt.Errorf("empty tag in reference %q", artifactRefs)
-		}
-		parsedRepo.Tag = tag
-		if err := parsedRepo.ValidateTag(); err != nil {
-			return "", nil, fmt.Errorf("invalid tag %q in reference %q: %w", tag, artifactRefs, err)
-		}
-		parsedRepo.Tag = ""
-		if !slices.Contains(tags, tag) {
-			tags = append(tags, tag)
-		}
-	}
-	return repository, tags, nil
 }

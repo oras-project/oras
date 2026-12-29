@@ -17,9 +17,9 @@ package track
 
 import (
 	"io"
-	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	sprogress "oras.land/oras/cmd/oras/internal/display/status/progress"
 	"oras.land/oras/internal/progress"
 )
@@ -32,7 +32,7 @@ type Reader struct {
 }
 
 // NewReader returns a new reader with tracked progress.
-func NewReader(r io.Reader, descriptor ocispec.Descriptor, actionPrompt string, donePrompt string, tty *os.File) (*Reader, error) {
+func NewReader(r io.Reader, descriptor ocispec.Descriptor, actionPrompt string, donePrompt string, tty console.Terminal) (*Reader, error) {
 	prompt := map[progress.State]string{
 		progress.StateInitialized:  actionPrompt,
 		progress.StateTransmitting: actionPrompt,

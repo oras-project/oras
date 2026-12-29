@@ -31,19 +31,20 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/memory"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/testutils"
 )
 
 func TestTTYPushHandler_OnFileLoading(t *testing.T) {
-	ph := NewTTYPushHandler(os.Stdout, mockFetcher.Fetcher)
+	ph := NewTTYPushHandler(console.NewFileTerminal(os.Stdout), mockFetcher.Fetcher)
 	if ph.OnFileLoading("test") != nil {
 		t.Error("OnFileLoading() should not return an error")
 	}
 }
 
 func TestTTYPushHandler_OnEmptyArtifact(t *testing.T) {
-	ph := NewTTYAttachHandler(os.Stdout, mockFetcher.Fetcher)
+	ph := NewTTYAttachHandler(console.NewFileTerminal(os.Stdout), mockFetcher.Fetcher)
 	if ph.OnEmptyArtifact() != nil {
 		t.Error("OnEmptyArtifact() should not return an error")
 	}
@@ -118,17 +119,24 @@ func TestTTYPushHandler_PostCopy_errPrompt(t *testing.T) {
 }
 
 func TestNewTTYBackupHandler(t *testing.T) {
-	handler := NewTTYBackupHandler(os.Stdout, nil)
+	handler := NewTTYBackupHandler(console.NewFileTerminal(os.Stdout), nil)
 	if handler == nil {
 		t.Error("NewTTYBackupHandler() should not return nil")
 	}
 }
 
-func TestTTYBackupHandler_StartTracking_invalidTTY(t *testing.T) {
+func TestTTYCopyHandler_TrackTarget_invalidTTY(t *testing.T) {
+	ch := NewTTYCopyHandler(nil, nil)
+	if _, _, err := ch.TrackTarget(memory.New()); err == nil {
+		t.Error("TrackTarget() should return an error for nil tty")
+	}
+}
+
+func TestTTYBackupHandler_TrackTarget_invalidTTY(t *testing.T) {
 	bh := NewTTYBackupHandler(nil, nil)
 	gt := memory.New()
-	if _, err := bh.StartTracking(gt); err == nil {
-		t.Error("StartTracking() should return an error for nil tty")
+	if _, _, err := bh.TrackTarget(gt); err == nil {
+		t.Error("TrackTarget() should return an error for nil tty")
 	}
 }
 
@@ -205,17 +213,17 @@ func TestTTYBackupHandler_PostCopy_errPrompt(t *testing.T) {
 }
 
 func TestNewTTYRestoreHandler(t *testing.T) {
-	handler := NewTTYRestoreHandler(os.Stdout, nil)
+	handler := NewTTYRestoreHandler(console.NewFileTerminal(os.Stdout), nil)
 	if handler == nil {
 		t.Error("NewTTYRestoreHandler() should not return nil")
 	}
 }
 
-func TestTTYRestoreHandler_StartTracking_invalidTTY(t *testing.T) {
+func TestTTYRestoreHandler_TrackTarget_invalidTTY(t *testing.T) {
 	rh := NewTTYRestoreHandler(nil, nil)
 	gt := memory.New()
-	if _, err := rh.StartTracking(gt); err == nil {
-		t.Error("StartTracking() should return an error for nil tty")
+	if _, _, err := rh.TrackTarget(gt); err == nil {
+		t.Error("TrackTarget() should return an error for nil tty")
 	}
 }
 
@@ -292,12 +300,10 @@ func TestTTYRestoreHandler_PostCopy_errPrompt(t *testing.T) {
 }
 
 // recordingTrackedTarget records the progress states reported to a tracked
-// target and whether it was closed.
+// target.
 type recordingTrackedTarget struct {
 	oras.GraphTarget
-	states   []progress.State
-	closed   bool
-	closeErr error
+	states []progress.State
 }
 
 func (r *recordingTrackedTarget) Report(_ ocispec.Descriptor, state progress.State) error {
@@ -305,9 +311,8 @@ func (r *recordingTrackedTarget) Report(_ ocispec.Descriptor, state progress.Sta
 	return nil
 }
 
-func (r *recordingTrackedTarget) Close() error {
-	r.closed = true
-	return r.closeErr
+func (*recordingTrackedTarget) Close() error {
+	return nil
 }
 
 func TestTTYPushHandler_OnCopySkipped(t *testing.T) {
@@ -354,34 +359,10 @@ func TestTTYPullHandler_OnNodeRestoredAndSkipped(t *testing.T) {
 	}
 }
 
-func TestTTYBackupHandler_StopTracking(t *testing.T) {
-	wantErr := errors.New("close failed")
-	tracked := &recordingTrackedTarget{closeErr: wantErr}
-	bh := &TTYBackupHandler{tracked: tracked}
-	if err := bh.StopTracking(); !errors.Is(err, wantErr) {
-		t.Fatalf("StopTracking() error = %v, want %v", err, wantErr)
-	}
-	if !tracked.closed {
-		t.Error("StopTracking() should close the tracked target")
-	}
-}
-
-func TestTTYRestoreHandler_StopTracking(t *testing.T) {
-	wantErr := errors.New("close failed")
-	tracked := &recordingTrackedTarget{closeErr: wantErr}
-	rh := &TTYRestoreHandler{tracked: tracked}
-	if err := rh.StopTracking(); !errors.Is(err, wantErr) {
-		t.Fatalf("StopTracking() error = %v, want %v", err, wantErr)
-	}
-	if !tracked.closed {
-		t.Error("StopTracking() should close the tracked target")
-	}
-}
-
-func TestTTYBlobPushHandler_StartTracking_invalidTTY(t *testing.T) {
+func TestTTYBlobPushHandler_TrackTarget_invalidTTY(t *testing.T) {
 	bh := NewTTYBlobPushHandler(nil, mockFetcher.OciImage)
-	if _, err := bh.StartTracking(memory.New()); err == nil {
-		t.Error("StartTracking() should return an error for nil tty")
+	if _, _, err := bh.TrackTarget(memory.New()); err == nil {
+		t.Error("TrackTarget() should return an error for nil tty")
 	}
 }
 
@@ -429,9 +410,6 @@ func TestTTYHandlers_unstartedTrackingReturnsError(t *testing.T) {
 
 	t.Run("TTYCopyHandler", func(t *testing.T) {
 		ch := NewTTYCopyHandler(nil, fetcher.Fetcher)
-		if err := ch.StopTracking(); !errors.Is(err, errTrackingNotStarted) {
-			t.Errorf("StopTracking() error = %v, want %v", err, errTrackingNotStarted)
-		}
 		if err := ch.OnCopySkipped(ctx, fetcher.OciImage); !errors.Is(err, errTrackingNotStarted) {
 			t.Errorf("OnCopySkipped() error = %v, want %v", err, errTrackingNotStarted)
 		}
@@ -445,9 +423,6 @@ func TestTTYHandlers_unstartedTrackingReturnsError(t *testing.T) {
 
 	t.Run("TTYBackupHandler", func(t *testing.T) {
 		bh := NewTTYBackupHandler(nil, fetcher.Fetcher)
-		if err := bh.StopTracking(); !errors.Is(err, errTrackingNotStarted) {
-			t.Errorf("StopTracking() error = %v, want %v", err, errTrackingNotStarted)
-		}
 		if err := bh.OnCopySkipped(ctx, fetcher.OciImage); !errors.Is(err, errTrackingNotStarted) {
 			t.Errorf("OnCopySkipped() error = %v, want %v", err, errTrackingNotStarted)
 		}
@@ -458,9 +433,6 @@ func TestTTYHandlers_unstartedTrackingReturnsError(t *testing.T) {
 
 	t.Run("TTYRestoreHandler", func(t *testing.T) {
 		rh := NewTTYRestoreHandler(nil, fetcher.Fetcher)
-		if err := rh.StopTracking(); !errors.Is(err, errTrackingNotStarted) {
-			t.Errorf("StopTracking() error = %v, want %v", err, errTrackingNotStarted)
-		}
 		if err := rh.OnCopySkipped(ctx, fetcher.OciImage); !errors.Is(err, errTrackingNotStarted) {
 			t.Errorf("OnCopySkipped() error = %v, want %v", err, errTrackingNotStarted)
 		}
@@ -471,9 +443,6 @@ func TestTTYHandlers_unstartedTrackingReturnsError(t *testing.T) {
 
 	t.Run("TTYBlobPushHandler", func(t *testing.T) {
 		bph := NewTTYBlobPushHandler(nil, fetcher.OciImage)
-		if err := bph.StopTracking(); !errors.Is(err, errTrackingNotStarted) {
-			t.Errorf("StopTracking() error = %v, want %v", err, errTrackingNotStarted)
-		}
 		if err := bph.OnBlobExists(); !errors.Is(err, errTrackingNotStarted) {
 			t.Errorf("OnBlobExists() error = %v, want %v", err, errTrackingNotStarted)
 		}
@@ -529,7 +498,7 @@ func newTestCheckTTYHandler(t *testing.T, src content.ReadOnlyStorage) (CheckHan
 		_ = device.Close()
 		_ = reader.Close()
 	})
-	h := NewTTYCheckHandler(device)
+	h := NewTTYCheckHandler(console.NewFileTerminal(device))
 	tracked, stop, err := h.TrackSource(src)
 	if err != nil {
 		t.Fatal(err)

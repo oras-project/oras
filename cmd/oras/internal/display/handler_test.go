@@ -16,6 +16,7 @@ limitations under the License.
 package display
 
 import (
+	"io"
 	"os"
 	"reflect"
 	"testing"
@@ -33,9 +34,18 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/display/metadata/tree"
 	"oras.land/oras/cmd/oras/internal/display/status"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 )
+
+type testTerminal struct {
+	io.Writer
+}
+
+func (testTerminal) Size() (height, width int, err error) {
+	return 24, 80, nil
+}
 
 func TestNewPushHandler(t *testing.T) {
 	mockFetcher := testutils.NewMockFetcher()
@@ -44,7 +54,7 @@ func TestNewPushHandler(t *testing.T) {
 	tests := []struct {
 		name           string
 		format         option.Format
-		tty            *os.File
+		tty            console.Terminal
 		wantStatusType reflect.Type
 		wantMetaType   reflect.Type
 		wantError      bool
@@ -58,7 +68,7 @@ func TestNewPushHandler(t *testing.T) {
 		{
 			name:           "text with TTY",
 			format:         option.Format{Type: option.FormatTypeText.Name},
-			tty:            os.Stdout,
+			tty:            testTerminal{io.Discard},
 			wantStatusType: reflect.TypeOf(&status.TTYPushHandler{}),
 			wantMetaType:   reflect.TypeOf(&text.PushHandler{}),
 		},
@@ -71,7 +81,7 @@ func TestNewPushHandler(t *testing.T) {
 		{
 			name:           "JSON with TTY",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
-			tty:            os.Stdout,
+			tty:            testTerminal{io.Discard},
 			wantStatusType: reflect.TypeOf(&status.TTYPushHandler{}),
 			wantMetaType:   reflect.TypeOf(&json.PushHandler{}),
 		},
@@ -124,7 +134,7 @@ func TestNewAttachHandler(t *testing.T) {
 	tests := []struct {
 		name           string
 		format         option.Format
-		tty            *os.File
+		tty            console.Terminal
 		wantStatusType reflect.Type
 		wantMetaType   reflect.Type
 		wantErr        bool
@@ -138,7 +148,7 @@ func TestNewAttachHandler(t *testing.T) {
 		{
 			name:           "text with tty",
 			format:         option.Format{Type: option.FormatTypeText.Name},
-			tty:            os.Stdout,
+			tty:            testTerminal{io.Discard},
 			wantStatusType: reflect.TypeOf((*status.TTYPushHandler)(nil)),
 			wantMetaType:   reflect.TypeOf(text.NewAttachHandler(printer)),
 		},
@@ -195,7 +205,7 @@ func TestNewPullHandler(t *testing.T) {
 	tests := []struct {
 		name           string
 		format         option.Format
-		tty            *os.File
+		tty            console.Terminal
 		wantStatusType reflect.Type
 		wantMetaType   reflect.Type
 		wantErr        bool
@@ -209,7 +219,7 @@ func TestNewPullHandler(t *testing.T) {
 		{
 			name:           "text with tty",
 			format:         option.Format{Type: option.FormatTypeText.Name},
-			tty:            os.Stdout,
+			tty:            testTerminal{io.Discard},
 			wantStatusType: reflect.TypeOf((*status.TTYPullHandler)(nil)),
 			wantMetaType:   reflect.TypeOf(text.NewPullHandler(printer)),
 		},
@@ -262,7 +272,7 @@ func TestNewPullHandler(t *testing.T) {
 
 func TestNewCopyHandler(t *testing.T) {
 	printer := output.NewPrinter(os.Stdout, os.Stderr)
-	copyHandler, copyMetadataHandler := NewCopyHandler(printer, os.Stdout, nil)
+	copyHandler, copyMetadataHandler := NewCopyHandler(printer, testTerminal{io.Discard}, nil)
 	if _, ok := copyHandler.(*status.TTYCopyHandler); !ok {
 		t.Errorf("expected *status.TTYCopyHandler actual %v", reflect.TypeOf(copyHandler))
 	}
@@ -295,12 +305,12 @@ func TestNewRepoTagsHandler(t *testing.T) {
 		{
 			name:     "json",
 			format:   option.Format{Type: option.FormatTypeJSON.Name},
-			wantType: reflect.TypeOf(json.NewRepoTagsHandler(out)),
+			wantType: reflect.TypeOf(json.NewRepoTagsHandler(out, "", "")),
 		},
 		{
 			name:     "template",
 			format:   option.Format{Type: option.FormatTypeGoTemplate.Name},
-			wantType: reflect.TypeOf(template.NewRepoTagsHandler(out, "")),
+			wantType: reflect.TypeOf(template.NewRepoTagsHandler(out, "", "", "")),
 		},
 		{
 			name:    "unsupported format",
@@ -312,7 +322,7 @@ func TestNewRepoTagsHandler(t *testing.T) {
 	// Test with stdout
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler, err := NewRepoTagsHandler(out, tt.format)
+			handler, err := NewRepoTagsHandler(out, tt.format, "", "")
 
 			if tt.wantErr {
 				if err == nil {
@@ -398,7 +408,7 @@ func TestNewBackupHandler(t *testing.T) {
 	mockFetcher := testutils.NewMockFetcher()
 
 	t.Run("with TTY", func(t *testing.T) {
-		statusHandler, metadataHandler := NewBackupHandler(printer, os.Stdout, []string{repo}, mockFetcher.Fetcher, false)
+		statusHandler, metadataHandler := NewBackupHandler(printer, testTerminal{io.Discard}, []string{repo}, mockFetcher.Fetcher, false)
 		if _, ok := statusHandler.(*status.TTYBackupHandler); !ok {
 			t.Errorf("expected *status.TTYBackupHandler actual %v", reflect.TypeOf(statusHandler))
 		}
@@ -423,7 +433,7 @@ func TestNewRestoreHandler(t *testing.T) {
 	mockFetcher := testutils.NewMockFetcher()
 
 	t.Run("with TTY", func(t *testing.T) {
-		statusHandler, metadataHandler := NewRestoreHandler(printer, os.Stdout, mockFetcher.Fetcher, false)
+		statusHandler, metadataHandler := NewRestoreHandler(printer, testTerminal{io.Discard}, mockFetcher.Fetcher, false)
 		if _, ok := statusHandler.(*status.TTYRestoreHandler); !ok {
 			t.Errorf("expected *status.TTYRestoreHandler actual %v", reflect.TypeOf(statusHandler))
 		}
@@ -496,18 +506,18 @@ func TestNewDiscoverHandler(t *testing.T) {
 	tests := []struct {
 		name     string
 		format   option.Format
-		tty      *os.File
+		isTTY    bool
 		wantType reflect.Type
 	}{
-		{name: "tree", format: option.Format{Type: option.FormatTypeTree.Name}, wantType: reflect.TypeOf(tree.NewDiscoverHandler(out, "", desc, false, nil))},
-		{name: "tree with TTY", format: option.Format{Type: option.FormatTypeTree.Name}, tty: os.Stdout, wantType: reflect.TypeOf(tree.NewDiscoverHandler(out, "", desc, false, os.Stdout))},
+		{name: "tree", format: option.Format{Type: option.FormatTypeTree.Name}, wantType: reflect.TypeOf(tree.NewDiscoverHandler(out, "", desc, false, false))},
+		{name: "tree with TTY", format: option.Format{Type: option.FormatTypeTree.Name}, isTTY: true, wantType: reflect.TypeOf(tree.NewDiscoverHandler(out, "", desc, false, true))},
 		{name: "table", format: option.Format{Type: option.FormatTypeTable.Name}, wantType: reflect.TypeOf(table.NewDiscoverHandler(out, "ref", desc, false))},
 		{name: "json", format: option.Format{Type: option.FormatTypeJSON.Name}, wantType: reflect.TypeOf(json.NewDiscoverHandler(out, desc, ""))},
 		{name: "template", format: option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.digest}}"}, wantType: reflect.TypeOf(template.NewDiscoverHandler(out, desc, "", "{{.digest}}"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := NewDiscoverHandler(out, tt.format, "", "ref", desc, false, tt.tty)
+			got, err := NewDiscoverHandler(out, tt.format, "", "ref", desc, false, tt.isTTY)
 			if err != nil {
 				t.Fatalf("NewDiscoverHandler() error = %v", err)
 			}
@@ -526,10 +536,18 @@ func TestNewTagHandler(t *testing.T) {
 	}
 }
 
+func TestNewManifestDeleteHandler_outputDescriptor(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	handler := NewManifestDeleteHandler(printer, true, false, &option.Target{})
+	if got, want := reflect.TypeOf(handler), reflect.TypeOf(descriptor.NewManifestDeleteHandler(printer, false)); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
+	}
+}
+
 func TestNewManifestDeleteHandler(t *testing.T) {
 	printer := output.NewPrinter(os.Stdout, os.Stderr)
 	target := &option.Target{Reference: "example:v1"}
-	handler := NewManifestDeleteHandler(printer, target)
+	handler := NewManifestDeleteHandler(printer, false, false, target)
 	if got, want := reflect.TypeOf(handler), reflect.TypeOf(text.NewManifestDeleteHandler(printer, target)); got != want {
 		t.Errorf("handler type = %v, want %v", got, want)
 	}
@@ -543,12 +561,30 @@ func TestNewResolveHandler(t *testing.T) {
 	}
 }
 
+func TestNewBlobDeleteHandler_outputDescriptor(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	handler := NewBlobDeleteHandler(printer, true, false, &option.Target{})
+	if got, want := reflect.TypeOf(handler), reflect.TypeOf(descriptor.NewBlobDeleteHandler(printer, false)); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
+	}
+}
+
 func TestNewBlobDeleteHandler(t *testing.T) {
 	printer := output.NewPrinter(os.Stdout, os.Stderr)
 	target := &option.Target{Reference: "example:v1"}
-	handler := NewBlobDeleteHandler(printer, target)
+	handler := NewBlobDeleteHandler(printer, false, false, target)
 	if got, want := reflect.TypeOf(handler), reflect.TypeOf(text.NewBlobDeleteHandler(printer, target)); got != want {
 		t.Errorf("handler type = %v, want %v", got, want)
+	}
+}
+
+func TestNewBlobFetchHandler(t *testing.T) {
+	printer := output.NewPrinter(os.Stdout, os.Stderr)
+	if got, want := reflect.TypeOf(NewBlobFetchHandler(printer, true, false)), reflect.TypeOf(descriptor.NewBlobFetchHandler(printer, false)); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
+	}
+	if got, want := reflect.TypeOf(NewBlobFetchHandler(printer, false, false)), reflect.TypeOf(metadata.NewDiscardHandler()); got != want {
+		t.Errorf("metadata handler type = %v, want %v", got, want)
 	}
 }
 
@@ -558,7 +594,7 @@ func TestNewBlobPushHandler_outputDescriptor(t *testing.T) {
 	if got, want := reflect.TypeOf(statusHandler), reflect.TypeOf(status.NewDiscardHandler()); got != want {
 		t.Errorf("status handler type = %v, want %v", got, want)
 	}
-	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(metadata.NewDiscardHandler()); got != want {
+	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(descriptor.NewBlobPushHandler(printer, false, ocispec.Descriptor{})); got != want {
 		t.Errorf("metadata handler type = %v, want %v", got, want)
 	}
 }
@@ -568,12 +604,12 @@ func TestNewBlobPushHandler_output(t *testing.T) {
 	desc := ocispec.Descriptor{}
 	tests := []struct {
 		name             string
-		tty              *os.File
+		tty              console.Terminal
 		wantStatusType   reflect.Type
 		wantMetadataType reflect.Type
 	}{
 		{name: "text", wantStatusType: reflect.TypeOf(status.NewTextBlobPushHandler(printer, desc)), wantMetadataType: reflect.TypeOf(text.NewBlobPushHandler(printer, desc))},
-		{name: "TTY", tty: os.Stdout, wantStatusType: reflect.TypeOf(status.NewTTYBlobPushHandler(os.Stdout, desc)), wantMetadataType: reflect.TypeOf(text.NewBlobPushHandler(printer, desc))},
+		{name: "TTY", tty: testTerminal{io.Discard}, wantStatusType: reflect.TypeOf(status.NewTTYBlobPushHandler(testTerminal{io.Discard}, desc)), wantMetadataType: reflect.TypeOf(text.NewBlobPushHandler(printer, desc))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -594,7 +630,7 @@ func TestNewManifestPushHandler_outputDescriptor(t *testing.T) {
 	if got, want := reflect.TypeOf(statusHandler), reflect.TypeOf(status.NewDiscardHandler()); got != want {
 		t.Errorf("status handler type = %v, want %v", got, want)
 	}
-	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(metadata.NewDiscardHandler()); got != want {
+	if got, want := reflect.TypeOf(metadataHandler), reflect.TypeOf(descriptor.NewManifestPushHandler(printer, false)); got != want {
 		t.Errorf("metadata handler type = %v, want %v", got, want)
 	}
 }

@@ -23,12 +23,14 @@ import (
 	"syscall"
 )
 
-// openNoFollowFlag makes opening a symbolic link fail.
-const openNoFollowFlag = syscall.O_NOFOLLOW
-
-// checkOwner ensures that the file described by info belongs to the user uid and
-// has no other hard links.
-func checkOwner(info fs.FileInfo, uid int) error {
+// checkPrivateDir ensures that the directory described by info belongs to the
+// user uid and that no other user can create, replace or remove files in it.
+// Otherwise another user could plant a symbolic link at the predictable name of
+// a partial file, and the download would be written to its target.
+func checkPrivateDir(info fs.FileInfo, uid int) error {
+	if !info.IsDir() {
+		return errors.New("it is not a directory")
+	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return errors.New("its owner is unknown")
@@ -36,8 +38,8 @@ func checkOwner(info fs.FileInfo, uid int) error {
 	if int(stat.Uid) != uid {
 		return errors.New("it belongs to another user")
 	}
-	if stat.Nlink > 1 {
-		return errors.New("it is a hard link to another file")
+	if info.Mode().Perm()&0022 != 0 {
+		return ErrPartialDirShared
 	}
 	return nil
 }

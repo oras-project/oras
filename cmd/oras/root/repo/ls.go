@@ -131,8 +131,10 @@ func listCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&opts.last, "last", "", "start after the repository specified by `last`")
-	cmd.Flags().IntVar(&opts.limit, "limit", 0, "[Experimental] maximum number of repositories to list")
-	cmd.Flags().StringVar(&opts.layout, "oci-layout-path", "", "[Experimental] list the repositories in the OCI image layout at `path`")
+	cmd.Flags().IntVar(&opts.limit, "limit", 0, "maximum number of repositories to list")
+	option.MarkExperimental(cmd.Flags(), "limit")
+	cmd.Flags().StringVar(&opts.layout, "oci-layout-path", "", "list the repositories in the OCI image layout at `path`")
+	option.MarkExperimental(cmd.Flags(), "oci-layout-path")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())

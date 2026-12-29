@@ -34,6 +34,7 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/testutils"
@@ -113,7 +114,7 @@ func Test_referenceGraphTarget_PushReference(t *testing.T) {
 	prompt := map[progress.State]string{
 		progress.StateTransmitted: donePrompt,
 	}
-	target, err := NewTarget(&testReferenceGraphTarget{src}, prompt, device)
+	target, err := NewTarget(&testReferenceGraphTarget{src}, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestNewTarget_mountCapabilityMatchesUnderlyingTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = device.Close() }()
-			tracked, err := NewTarget(tc.underlying, nil, device)
+			tracked, err := NewTarget(tc.underlying, nil, console.NewFileTerminal(device))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -226,7 +227,7 @@ func Test_graphTarget_Push_alreadyExists(t *testing.T) {
 	prompt := map[progress.State]string{
 		progress.StateTransmitted: donePrompt,
 	}
-	target, err := NewTarget(&testGraphTarget{src}, prompt, device)
+	target, err := NewTarget(&testGraphTarget{src}, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +280,7 @@ func Test_unsafePusherGraphTarget_UnsafePush_liveProgress(t *testing.T) {
 		progress.StateTransmitted:  "Uploaded",
 		progress.StateExists:       "Exists",
 	}
-	target, err := NewTarget(src, prompt, device)
+	target, err := NewTarget(src, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +397,7 @@ func Test_unsafePusherGraphTarget_UnsafePush_alreadyExists(t *testing.T) {
 		progress.StateTransmitted:  "Uploaded",
 		progress.StateExists:       "Exists",
 	}
-	target, err := NewTarget(src, prompt, device)
+	target, err := NewTarget(src, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +442,7 @@ func Test_unsafePusherGraphTarget_UnsafePush_error(t *testing.T) {
 		progress.StateTransmitting: "Uploading",
 		progress.StateTransmitted:  "Uploaded",
 	}
-	target, err := NewTarget(src, prompt, device)
+	target, err := NewTarget(src, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +487,7 @@ func Test_unsafePusherGraphTarget_UnsafePush_alreadyExistsZeroDescriptor(t *test
 		progress.StateTransmitted:  "Uploaded",
 		progress.StateExists:       "Exists",
 	}
-	target, err := NewTarget(src, prompt, device)
+	target, err := NewTarget(src, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +577,7 @@ func Test_graphTarget_Push_errorReportsFailure(t *testing.T) {
 		progress.StateTransmitting: "Uploading",
 		progress.StateTransmitted:  "Uploaded",
 	}
-	target, err := NewTarget(&failingGraphTarget{GraphTarget: memory.New(), pushErr: wantErr}, prompt, device)
+	target, err := NewTarget(&failingGraphTarget{GraphTarget: memory.New(), pushErr: wantErr}, prompt, console.NewFileTerminal(device))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +614,7 @@ func Test_referenceGraphTarget_PushReference_errorAndAlreadyExists(t *testing.T)
 			progress.StateTransmitting: "Uploading",
 			progress.StateTransmitted:  "Uploaded",
 		}
-		target, err := NewTarget(&failingReferenceGraphTarget{GraphTarget: memory.New(), pushRefErr: wantErr}, prompt, device)
+		target, err := NewTarget(&failingReferenceGraphTarget{GraphTarget: memory.New(), pushRefErr: wantErr}, prompt, console.NewFileTerminal(device))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -649,7 +650,7 @@ func Test_referenceGraphTarget_PushReference_errorAndAlreadyExists(t *testing.T)
 			progress.StateTransmitting: "Uploading",
 			progress.StateTransmitted:  "Uploaded",
 		}
-		target, err := NewTarget(&failingReferenceGraphTarget{GraphTarget: memory.New(), pushRefErr: errdef.ErrAlreadyExists}, prompt, device)
+		target, err := NewTarget(&failingReferenceGraphTarget{GraphTarget: memory.New(), pushRefErr: errdef.ErrAlreadyExists}, prompt, console.NewFileTerminal(device))
 		if err != nil {
 			t.Fatal(err)
 		}

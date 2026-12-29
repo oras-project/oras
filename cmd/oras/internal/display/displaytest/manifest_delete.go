@@ -15,7 +15,11 @@ limitations under the License.
 
 package displaytest
 
-import "oras.land/oras/cmd/oras/internal/display/metadata"
+import (
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"oras.land/oras/cmd/oras/internal/display/metadata"
+)
 
 // RecordingManifestDeleteHandler records manifest-delete metadata handler calls.
 type RecordingManifestDeleteHandler struct {
@@ -31,7 +35,7 @@ func (h *RecordingManifestDeleteHandler) OnManifestMissing() error {
 }
 
 // OnManifestDeleted records the deleted event.
-func (h *RecordingManifestDeleteHandler) OnManifestDeleted() error {
+func (h *RecordingManifestDeleteHandler) OnManifestDeleted(ocispec.Descriptor) error {
 	h.Recorder.Record("OnManifestDeleted")
 	return nil
 }

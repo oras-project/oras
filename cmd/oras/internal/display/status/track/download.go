@@ -16,17 +16,17 @@ package track
 
 import (
 	"io"
-	"os"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3/content"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/internal/progress"
 )
 
 // Download copies the content of desc from reader to writer and verifies it,
 // showing the progress on tty unless tty is nil. The content is verified at
 // its end, after it has been written.
-func Download(writer io.Writer, reader io.Reader, desc ocispec.Descriptor, tty *os.File) error {
+func Download(writer io.Writer, reader io.Reader, desc ocispec.Descriptor, tty console.Terminal) error {
 	vr := content.NewVerifyReader(reader, desc)
 	if tty == nil {
 		// none TTY output

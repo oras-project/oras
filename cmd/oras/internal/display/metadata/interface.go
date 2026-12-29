@@ -40,7 +40,7 @@ type PushHandler interface {
 type AttachHandler interface {
 	Renderer
 
-	OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor)
+	OnAttached(target *option.Target, root ocispec.Descriptor, subject ocispec.Descriptor) error
 }
 
 // DiscoverHandler handles metadata output for discover events.
@@ -163,6 +163,12 @@ type RestoreRegistryResult struct {
 	Failed bool
 }
 
+// BlobFetchHandler handles metadata output for blob fetch events.
+type BlobFetchHandler interface {
+	// OnBlobFetched is called after the blob is fetched.
+	OnBlobFetched(desc ocispec.Descriptor) error
+}
+
 // BlobPushHandler handles metadata output for blob push events.
 type BlobPushHandler interface {
 	Renderer
@@ -178,13 +184,13 @@ type ResolveHandler interface {
 // ManifestDeleteHandler handles metadata output for manifest delete events.
 type ManifestDeleteHandler interface {
 	OnManifestMissing() error
-	OnManifestDeleted() error
+	OnManifestDeleted(desc ocispec.Descriptor) error
 }
 
 // BlobDeleteHandler handles metadata output for blob delete events.
 type BlobDeleteHandler interface {
 	OnBlobMissing() error
-	OnBlobDeleted() error
+	OnBlobDeleted(desc ocispec.Descriptor) error
 }
 
 // RepoTagsHandler handles metadata output for repo tags command.

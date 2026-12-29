@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"sync"
 
 	sprogress "oras.land/oras/cmd/oras/internal/display/status/progress"
@@ -29,6 +28,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
+	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/cmd/oras/internal/display/status/track"
 	"oras.land/oras/internal/progress"
 )
@@ -44,13 +44,6 @@ func reportTracked(tracked track.GraphTarget, desc ocispec.Descriptor, state pro
 		return errTrackingNotStarted
 	}
 	return tracked.Report(desc, state)
-}
-
-func closeTracked(tracked track.GraphTarget) error {
-	if tracked == nil {
-		return errTrackingNotStarted
-	}
-	return tracked.Close()
 }
 
 func reportSkippedSuccessors(ctx context.Context, fetcher content.Fetcher, tracked track.GraphTarget, committed *sync.Map, desc ocispec.Descriptor) error {
@@ -72,14 +65,14 @@ func reportSkippedSuccessors(ctx context.Context, fetcher content.Fetcher, track
 
 // TTYPushHandler handles TTY status output for push command.
 type TTYPushHandler struct {
-	tty       *os.File
+	tty       console.Terminal
 	tracked   track.GraphTarget
 	committed *sync.Map
 	fetcher   content.Fetcher
 }
 
 // NewTTYPushHandler returns a new handler for push status events.
-func NewTTYPushHandler(tty *os.File, fetcher content.Fetcher) PushHandler {
+func NewTTYPushHandler(tty console.Terminal, fetcher content.Fetcher) PushHandler {
 	return &TTYPushHandler{
 		tty:       tty,
 		fetcher:   fetcher,
@@ -131,36 +124,23 @@ func (ph *TTYPushHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor)
 }
 
 // NewTTYAttachHandler returns a new handler for attach status events.
-func NewTTYAttachHandler(tty *os.File, fetcher content.Fetcher) AttachHandler {
+func NewTTYAttachHandler(tty console.Terminal, fetcher content.Fetcher) AttachHandler {
 	return NewTTYPushHandler(tty, fetcher)
 }
 
 // TTYPullHandler handles TTY status output for pull events.
 type TTYPullHandler struct {
-	tty     *os.File
+	noopNodeHandler
+
+	tty     console.Terminal
 	tracked track.GraphTarget
 }
 
 // NewTTYPullHandler returns a new handler for Pull status events.
-func NewTTYPullHandler(tty *os.File) PullHandler {
+func NewTTYPullHandler(tty console.Terminal) PullHandler {
 	return &TTYPullHandler{
 		tty: tty,
 	}
-}
-
-// OnNodeDownloading implements PullHandler.
-func (ph *TTYPullHandler) OnNodeDownloading(_ ocispec.Descriptor) error {
-	return nil
-}
-
-// OnNodeDownloaded implements PullHandler.
-func (ph *TTYPullHandler) OnNodeDownloaded(_ ocispec.Descriptor) error {
-	return nil
-}
-
-// OnNodeProcessing implements PullHandler.
-func (ph *TTYPullHandler) OnNodeProcessing(_ ocispec.Descriptor) error {
-	return nil
 }
 
 // OnNodeRestored implements PullHandler.
@@ -192,22 +172,22 @@ func (ph *TTYPullHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, St
 
 // TTYCopyHandler handles tty status output for copy events.
 type TTYCopyHandler struct {
-	tty       *os.File
+	tty       console.Terminal
 	committed sync.Map
 	tracked   track.GraphTarget
 	fetcher   content.Fetcher
 }
 
 // NewTTYCopyHandler returns a new handler for copy command.
-func NewTTYCopyHandler(tty *os.File, fetcher content.Fetcher) CopyHandler {
+func NewTTYCopyHandler(tty console.Terminal, fetcher content.Fetcher) CopyHandler {
 	return &TTYCopyHandler{
 		tty:     tty,
 		fetcher: fetcher,
 	}
 }
 
-// StartTracking returns a tracked target from a graph target.
-func (ch *TTYCopyHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
+// TrackTarget returns a tracked target.
+func (ch *TTYCopyHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
 	prompt := map[progress.State]string{
 		progress.StateInitialized:  copyPromptCopying,
 		progress.StateTransmitting: copyPromptCopying,
@@ -216,17 +196,12 @@ func (ch *TTYCopyHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, 
 		progress.StateSkipped:      copyPromptSkipped,
 		progress.StateMounted:      copyPromptMounted,
 	}
-	var err error
-	ch.tracked, err = track.NewTarget(gt, prompt, ch.tty)
+	tracked, err := track.NewTarget(gt, prompt, ch.tty)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return ch.tracked, err
-}
-
-// StopTracking ends the copy tracking for the target.
-func (ch *TTYCopyHandler) StopTracking() error {
-	return closeTracked(ch.tracked)
+	ch.tracked = tracked
+	return tracked, tracked.Close, nil
 }
 
 // OnCopySkipped is called when an object already exists.
@@ -253,14 +228,14 @@ func (ch *TTYCopyHandler) OnMounted(_ context.Context, desc ocispec.Descriptor) 
 
 // TTYBackupHandler handles tty status output for backup events.
 type TTYBackupHandler struct {
-	tty       *os.File
+	tty       console.Terminal
 	committed *sync.Map
 	tracked   track.GraphTarget
 	fetcher   content.Fetcher
 }
 
 // NewTTYBackupHandler returns a new handler for backup command.
-func NewTTYBackupHandler(tty *os.File, fetcher content.Fetcher) BackupHandler {
+func NewTTYBackupHandler(tty console.Terminal, fetcher content.Fetcher) CopyStatusHandler {
 	return &TTYBackupHandler{
 		tty:       tty,
 		committed: &sync.Map{},
@@ -268,8 +243,8 @@ func NewTTYBackupHandler(tty *os.File, fetcher content.Fetcher) BackupHandler {
 	}
 }
 
-// StartTracking returns a tracked target from a graph target.
-func (bh *TTYBackupHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
+// TrackTarget returns a tracked target.
+func (bh *TTYBackupHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
 	prompts := map[progress.State]string{
 		progress.StateInitialized:  backupPromptPulling,
 		progress.StateTransmitting: backupPromptPulling,
@@ -277,46 +252,40 @@ func (bh *TTYBackupHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget
 		progress.StateExists:       backupPromptExists,
 		progress.StateSkipped:      backupPromptSkipped,
 	}
-
-	var err error
-	bh.tracked, err = track.NewTarget(gt, prompts, bh.tty)
+	tracked, err := track.NewTarget(gt, prompts, bh.tty)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return bh.tracked, err
+	bh.tracked = tracked
+	return tracked, tracked.Close, nil
 }
 
-// StopTracking ends the backup tracking for the target.
-func (bh *TTYBackupHandler) StopTracking() error {
-	return closeTracked(bh.tracked)
-}
-
-// OnCopySkipped implements OnCopySkipped of BackupHandler.
+// OnCopySkipped implements OnCopySkipped of CopyStatusHandler.
 func (bh *TTYBackupHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
 	bh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
 	return reportTracked(bh.tracked, desc, progress.StateExists)
 }
 
-// PreCopy implements PreCopy of BackupHandler.
+// PreCopy implements PreCopy of CopyStatusHandler.
 func (bh *TTYBackupHandler) PreCopy(_ context.Context, _ ocispec.Descriptor) error {
 	return nil
 }
 
-// PostCopy implements PostCopy of BackupHandler.
+// PostCopy implements PostCopy of CopyStatusHandler.
 func (bh *TTYBackupHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
 	return reportSkippedSuccessors(ctx, bh.fetcher, bh.tracked, bh.committed, desc)
 }
 
 // TTYRestoreHandler handles tty status output for restore events.
 type TTYRestoreHandler struct {
-	tty       *os.File
+	tty       console.Terminal
 	committed *sync.Map
 	tracked   track.GraphTarget
 	fetcher   content.Fetcher
 }
 
 // NewTTYRestoreHandler returns a new handler for restore command.
-func NewTTYRestoreHandler(tty *os.File, fetcher content.Fetcher) RestoreHandler {
+func NewTTYRestoreHandler(tty console.Terminal, fetcher content.Fetcher) CopyStatusHandler {
 	return &TTYRestoreHandler{
 		tty:       tty,
 		committed: &sync.Map{},
@@ -324,8 +293,8 @@ func NewTTYRestoreHandler(tty *os.File, fetcher content.Fetcher) RestoreHandler 
 	}
 }
 
-// StartTracking returns a tracked target from a graph target.
-func (rh *TTYRestoreHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
+// TrackTarget returns a tracked target.
+func (rh *TTYRestoreHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
 	prompts := map[progress.State]string{
 		progress.StateInitialized:  restorePromptPushing,
 		progress.StateTransmitting: restorePromptPushing,
@@ -333,55 +302,51 @@ func (rh *TTYRestoreHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarge
 		progress.StateExists:       restorePromptExists,
 		progress.StateSkipped:      restorePromptSkipped,
 	}
-
-	var err error
-	rh.tracked, err = track.NewTarget(gt, prompts, rh.tty)
+	tracked, err := track.NewTarget(gt, prompts, rh.tty)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	rh.tracked = tracked
 	// artifacts may be restored to different repositories
 	rh.fetcher = gt
-	return rh.tracked, err
+	return tracked, tracked.Close, nil
 }
 
-// StopTracking ends the restore tracking for the target.
-func (rh *TTYRestoreHandler) StopTracking() error {
-	return closeTracked(rh.tracked)
-}
-
-// OnCopySkipped implements OnCopySkipped of RestoreHandler.
+// OnCopySkipped implements OnCopySkipped of CopyStatusHandler.
 func (rh *TTYRestoreHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
 	rh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
 	return reportTracked(rh.tracked, desc, progress.StateExists)
 }
 
-// PreCopy implements PreCopy of RestoreHandler.
+// PreCopy implements PreCopy of CopyStatusHandler.
 func (rh *TTYRestoreHandler) PreCopy(_ context.Context, _ ocispec.Descriptor) error {
 	return nil
 }
 
-// PostCopy implements PostCopy of RestoreHandler.
+// PostCopy implements PostCopy of CopyStatusHandler.
 func (rh *TTYRestoreHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
 	return reportSkippedSuccessors(ctx, rh.fetcher, rh.tracked, rh.committed, desc)
 }
 
 // TTYBlobPushHandler handles tty status output for blob push events.
 type TTYBlobPushHandler struct {
+	noopBlobUploadHandler
+
 	desc    ocispec.Descriptor
-	tty     *os.File
+	tty     console.Terminal
 	tracked track.GraphTarget
 }
 
 // NewTTYBlobPushHandler returns a new handler for blob push command.
-func NewTTYBlobPushHandler(tty *os.File, desc ocispec.Descriptor) BlobPushHandler {
+func NewTTYBlobPushHandler(tty console.Terminal, desc ocispec.Descriptor) BlobPushHandler {
 	return &TTYBlobPushHandler{
 		tty:  tty,
 		desc: desc,
 	}
 }
 
-// StartTracking returns a tracked target from a graph target.
-func (bph *TTYBlobPushHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTarget, error) {
+// TrackTarget returns a tracked target.
+func (bph *TTYBlobPushHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
 	prompt := map[progress.State]string{
 		progress.StateInitialized:  PushPromptUploading,
 		progress.StateTransmitting: PushPromptUploading,
@@ -390,15 +355,10 @@ func (bph *TTYBlobPushHandler) StartTracking(gt oras.GraphTarget) (oras.GraphTar
 	}
 	tracked, err := track.NewTarget(gt, prompt, bph.tty)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	bph.tracked = tracked
-	return bph.tracked, nil
-}
-
-// StopTracking ends the blob push tracking for the target.
-func (bph *TTYBlobPushHandler) StopTracking() error {
-	return closeTracked(bph.tracked)
+	return tracked, tracked.Close, nil
 }
 
 // OnBlobExists implements BlobPushHandler.
@@ -406,19 +366,9 @@ func (bph *TTYBlobPushHandler) OnBlobExists() error {
 	return reportTracked(bph.tracked, bph.desc, progress.StateExists)
 }
 
-// OnBlobUploading implements BlobPushHandler.
-func (bph *TTYBlobPushHandler) OnBlobUploading() error {
-	return nil
-}
-
-// OnBlobUploaded implements BlobPushHandler.
-func (bph *TTYBlobPushHandler) OnBlobUploaded() error {
-	return nil
-}
-
 // TTYCheckHandler handles TTY status output for check events.
 type TTYCheckHandler struct {
-	tty *os.File
+	tty console.Terminal
 
 	mu sync.Mutex
 	// manager is set when tracking starts.
@@ -445,7 +395,7 @@ type checkRow struct {
 }
 
 // NewTTYCheckHandler returns a new handler for check status events.
-func NewTTYCheckHandler(tty *os.File) CheckHandler {
+func NewTTYCheckHandler(tty console.Terminal) CheckHandler {
 	return &TTYCheckHandler{
 		tty:   tty,
 		rows:  make(map[digest.Digest]*checkRow),

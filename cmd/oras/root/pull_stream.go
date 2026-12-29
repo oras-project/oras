@@ -28,7 +28,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"oras.land/oras/cmd/oras/internal/command"
-	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -42,7 +41,7 @@ const pullStdout = "-"
 // checkPullStreamFlags checks the flags that depend on whether pull streams a
 // file to stdout or writes files into a directory.
 func checkPullStreamFlags(fs *pflag.FlagSet, opts *pullOptions) error {
-	if opts.Output != pullStdout {
+	if opts.output != pullStdout {
 		for _, name := range []string{"name", "media-type"} {
 			if fs.Changed(name) {
 				return fmt.Errorf("`--%s` can only be used with `--output -`", name)
@@ -93,7 +92,7 @@ func runPullStream(cmd *cobra.Command, opts *pullOptions) error {
 	if err != nil {
 		return err
 	}
-	if model.IsUnpacked(file.Annotations) {
+	if descriptor.IsUnpacked(file.Annotations) {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s is a directory, streaming it as a tar archive compressed with gzip\n", file.Annotations[ocispec.AnnotationTitle])
 	}
 	return streamFile(ctx, src, file, cmd.OutOrStdout(), opts)

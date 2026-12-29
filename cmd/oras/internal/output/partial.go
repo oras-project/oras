@@ -16,12 +16,16 @@ limitations under the License.
 package output
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 )
@@ -31,108 +35,183 @@ var ErrPartialInUse = errors.New("partial file is in use by another process")
 
 // errPartialMoved is returned when the path of an open partial file no longer
 // refers to it.
-var errPartialMoved = errors.New("partial file was moved, removed or replaced")
+var errPartialMoved = errors.New("partial file was removed or replaced")
 
-// PartialFile holds the content of an unfinished download next to its output
-// path, so that a later run can continue it. It is locked until it is closed, so
-// that no other run writes to it, even after it was moved to the output path.
-type PartialFile struct {
-	*os.File
-	target string
-	size   int64
-	mode   *fs.FileMode // permissions of the existing output file, if any
+// ErrPartialDirUnusable is returned when the directory for partial downloads
+// cannot be found, created or trusted.
+var ErrPartialDirUnusable = errors.New("cannot keep partial downloads")
+
+// ErrPartialDirShared is returned, along with [ErrPartialDirUnusable], when
+// other users can write to the directory for partial downloads.
+var ErrPartialDirShared = errors.New("it is writable by other users")
+
+// partialSuffix ends the name of every partial file, so that a partial file is
+// never mistaken for a finished blob, e.g. one saved to the same directory
+// under its digest.
+const partialSuffix = ".partial"
+
+// commitChunkSize is how much [PartialFile.Commit] copies between checks for
+// cancellation.
+const commitChunkSize = 64 << 20
+
+// PartialDirEnv is the environment variable that selects the directory for
+// partial downloads, e.g. when the user cache directory is missing, too small
+// or not kept across container restarts. It must be an absolute path, so that
+// the directory does not depend on the working directory.
+//
+// On Unix the directory must belong to the user and must not be writable by
+// other users. This is not checked on other platforms, so there it must not be
+// a directory shared with other users.
+const PartialDirEnv = "ORAS_EXPERIMENTAL_PARTIAL_DIR"
+
+// PartialMaxAge is how long a partial file is kept without being written to.
+// [OpenPartial] removes older ones.
+const PartialMaxAge = 7 * 24 * time.Hour
+
+// PartialDir returns the directory that keeps the content of unfinished
+// downloads: the directory named by [PartialDirEnv] if it is set, otherwise
+// oras/partial in the user cache directory.
+func PartialDir() (string, error) {
+	if dir := os.Getenv(PartialDirEnv); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("%w: %s must be an absolute path, got %q", ErrPartialDirUnusable, PartialDirEnv, dir)
+		}
+		return filepath.Clean(dir), nil
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("%w: no user cache directory: %w", ErrPartialDirUnusable, err)
+	}
+	return filepath.Join(dir, "oras", "partial"), nil
 }
 
-// OpenPartial opens the partial file of the content identified by dgst for the
-// output path, creating it if it does not exist. Its name is derived from the
-// output file name and the digest, so content left by a different blob or for a
-// different output file is never picked up.
+// PartialFile holds the content of an unfinished download, so that a later run
+// can continue it. It is kept in [PartialDir], which must belong to the user and
+// not be writable by others, and is locked until it is closed, so that no other
+// run writes to it.
+type PartialFile struct {
+	*os.File
+	size int64
+}
+
+// OpenPartial opens the partial file of the content identified by dgst,
+// creating it if it does not exist. Its name is derived from the digest only
+// (<algorithm>-<encoded digest>.partial),
+// so content of a different blob is never picked up, and a download can be
+// continued whatever the output path is.
 //
-// A symbolic link at path is resolved, so the link itself is kept on commit. If
-// its target does not exist, the target is created on commit.
-// It fails with [ErrPartialInUse] if another run has the partial file open.
-//
-// Unlike [WriteFile], path cannot be a non-regular file (e.g. a FIFO), since
-// content written to it cannot be read back.
-func OpenPartial(path string, dgst digest.Digest) (*PartialFile, error) {
+// It fails with [ErrPartialInUse] if another run has the partial file open, and
+// with [ErrPartialDirUnusable] if there is no directory to keep it in. Partial
+// files of other blobs older than [PartialMaxAge] are removed.
+func OpenPartial(dgst digest.Digest) (*PartialFile, error) {
 	if err := dgst.Validate(); err != nil {
 		return nil, err
 	}
-	target, info, err := resolveRegular(path)
+	dir, err := PartialDir()
 	if err != nil {
 		return nil, err
 	}
-
-	name := partialPath(target, dgst)
-	file, err := openPartialFile(name, path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
+	}
+	// Open the directory once and check the opened directory, so that it
+	// cannot be replaced between the check and opening the file in it.
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 	}
-	p := &PartialFile{File: file, target: target}
-	partialInfo, err := file.Stat()
-	if err == nil && info != nil {
-		mode := info.Mode().Perm()
-		p.mode = &mode
-		// Do not expose the content to more users than the output file does,
-		// but keep the owner able to reopen it, even if the output file is
-		// read-only. Commit applies the exact mode.
-		err = file.Chmod(mode | 0600)
-	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Stat(".")
 	if err != nil {
-		_ = file.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 	}
-	p.size = partialInfo.Size()
-	return p, nil
-}
-
-// openPartialFile opens and locks the regular file at name for reading and
-// writing, creating it if it does not exist. The name is predictable, so a
-// symbolic link planted at it is not followed, and an existing file is only used
-// if it can be the one of a previous run of the same user.
-//
-// If the file cannot be created, the error mentions outputPath, since the user
-// never asked for the partial file.
-func openPartialFile(name, outputPath string) (*os.File, error) {
-	var err error
+	if err := checkPrivateDir(info, os.Geteuid()); err != nil {
+		return nil, fmt.Errorf("%w in %s: %w", ErrPartialDirUnusable, dir, err)
+	}
+	base := partialName(dgst)
+	prunePartials(root, dir, base, time.Now().Add(-PartialMaxAge))
+	name := filepath.Join(dir, base)
 	for range 3 {
-		var file *os.File
-		created := false
-		file, err = os.OpenFile(name, os.O_RDWR|openNoFollowFlag, 0)
-		if errors.Is(err, fs.ErrNotExist) {
-			// O_EXCL never follows a symbolic link, not even a dangling one
-			file, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
-			if errors.Is(err, fs.ErrExist) {
-				continue // created by another run in the meantime
-			}
-			var pathErr *fs.PathError
-			if errors.As(err, &pathErr) {
-				return nil, &fs.PathError{Op: pathErr.Op, Path: outputPath, Err: pathErr.Err}
-			}
-			created = true
-		}
+		file, err := root.OpenFile(base, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
-			return nil, err
+			// e.g. the directory is read-only
+			return nil, fmt.Errorf("%w: %w", ErrPartialDirUnusable, err)
 		}
 		err = lockPartialFile(file, name)
-		if err == nil && !created {
-			err = checkOwnFile(file, name)
-		}
 		if err == nil {
-			return file, nil
+			var info fs.FileInfo
+			if info, err = file.Stat(); err == nil {
+				return &PartialFile{File: file, size: info.Size()}, nil
+			}
 		}
 		_ = file.Close()
 		if !errors.Is(err, errPartialMoved) {
 			return nil, err
 		}
+		// another run finished and removed the file in the meantime
 	}
-	return nil, err
+	return nil, fmt.Errorf("failed to open partial file %s: %w", name, errPartialMoved)
+}
+
+// prunePartials removes the partial files in root, which was opened from dir,
+// that were last written to before cutoff and that no run is using, except the
+// one named keep. Other files are left alone, since a directory chosen with
+// [PartialDirEnv] may hold other content. Errors are ignored, since pruning
+// only frees space.
+func prunePartials(root *os.Root, dir, keep string, cutoff time.Time) {
+	d, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	entries, _ := d.ReadDir(-1)
+	_ = d.Close()
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == keep || !entry.Type().IsRegular() || !isPartialName(name) {
+			continue
+		}
+		if info, err := entry.Info(); err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		file, err := root.OpenFile(name, os.O_RDWR, 0)
+		if err != nil {
+			continue
+		}
+		// check the time again, since another run may have resumed the
+		// download before the file was locked
+		if lockPartialFile(file, filepath.Join(dir, name)) != nil {
+			_ = file.Close()
+			continue
+		}
+		if info, err := file.Stat(); err != nil || !info.ModTime().Before(cutoff) {
+			_ = file.Close()
+			continue
+		}
+		_ = (&PartialFile{File: file}).Discard()
+	}
+}
+
+// partialName returns the name of the partial file of the content identified
+// by dgst.
+func partialName(dgst digest.Digest) string {
+	return dgst.Algorithm().String() + "-" + dgst.Encoded() + partialSuffix
+}
+
+// isPartialName reports whether name is the name of a partial file, i.e.
+// <algorithm>-<encoded digest>.partial.
+func isPartialName(name string) bool {
+	name, ok := strings.CutSuffix(name, partialSuffix)
+	if !ok {
+		return false
+	}
+	alg, encoded, ok := strings.Cut(name, "-")
+	return ok && digest.NewDigestFromEncoded(digest.Algorithm(alg), encoded).Validate() == nil
 }
 
 // lockPartialFile locks file, which was opened from name.
 //
 // Another run may have finished between opening and locking, in which case file
-// is now its output and must not be written to. checkSameFile detects this.
+// was removed and is no longer the partial file. checkSameFile detects this.
 func lockPartialFile(file *os.File, name string) error {
 	if err := tryLock(file); err != nil {
 		if errors.Is(err, ErrPartialInUse) {
@@ -143,36 +222,19 @@ func lockPartialFile(file *os.File, name string) error {
 	return checkSameFile(file, name)
 }
 
-// checkOwnFile ensures that writing to the existing file, opened from name, does
-// not change another file, and that no other user owns the output afterwards.
-func checkOwnFile(file *os.File, name string) error {
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if err := checkOwner(info, os.Geteuid()); err != nil {
-		return fmt.Errorf("cannot use existing partial file %s: %w. Remove it or use a different output path", name, err)
-	}
-	return nil
-}
-
-// checkSameFile ensures that name still refers to file, which must be a regular
-// file, and not to a symbolic link or another file. It returns errPartialMoved if
-// the file is gone or is another regular file.
+// checkSameFile ensures that name still refers to file. It returns
+// errPartialMoved if the file is gone or name refers to another file.
 func checkSameFile(file *os.File, name string) error {
 	opened, err := file.Stat()
 	if err != nil {
 		return err
 	}
-	current, err := os.Lstat(name)
+	current, err := os.Stat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %s", errPartialMoved, name)
 	}
 	if err != nil {
 		return err
-	}
-	if !current.Mode().IsRegular() {
-		return fmt.Errorf("partial file %s is not a regular file", name)
 	}
 	if !os.SameFile(opened, current) {
 		return fmt.Errorf("%w: %s", errPartialMoved, name)
@@ -180,146 +242,76 @@ func checkSameFile(file *os.File, name string) error {
 	return nil
 }
 
-// partialPath returns the path of the partial file for target. The name is a
-// hash, so that it has a fixed length and cannot exceed the file name length
-// limit however long the output file name is.
-func partialPath(target string, dgst digest.Digest) string {
-	id := digest.FromString(filepath.Base(target) + "\n" + dgst.String())
-	return filepath.Join(filepath.Dir(target), ".oras-partial-"+id.Encoded())
-}
-
 // Size returns the number of bytes the file held when it was opened.
 func (p *PartialFile) Size() int64 {
 	return p.size
 }
 
-// Commit moves the file to the output path, with the permissions of the file it
-// replaces, if any. The caller must have verified the
-// content. It fails if the partial file was replaced since it was opened.
-func (p *PartialFile) Commit() error {
-	if err := p.Sync(); err != nil {
+// Commit writes the content to the output path with [WriteFile], so the output
+// is handled the same as without a partial file, and then removes the partial
+// file. The caller must have verified the content. If ctx is cancelled before
+// the copy is done, the output is left as it was and the partial file is kept.
+func (p *PartialFile) Commit(ctx context.Context, path string) error {
+	if err := p.checkNotOutput(path); err != nil {
 		return err
 	}
-	// check before closing, so that the identity of the file cannot be reused
-	if err := checkSameFile(p.File, p.Name()); err != nil {
+	if _, err := p.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if p.mode != nil {
-		if err := p.Chmod(*p.mode); err != nil {
-			return err
+	if err := WriteFile(path, func(w io.Writer) error {
+		// copy in chunks to notice cancellation, e.g. Ctrl-C, during a
+		// long copy; io.CopyN keeps the fast path of copying between files
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, err := io.CopyN(w, p.File, commitChunkSize); err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
 		}
+	}); err != nil {
+		return err
 	}
-	return p.release(func() error { return os.Rename(p.Name(), p.target) })
+	if err := p.Discard(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s was written, but the partial file could not be removed: %w", path, err)
+	}
+	return nil
+}
+
+// checkNotOutput ensures that path is not the partial file itself, since
+// committing would then replace the partial file with the output and remove it.
+func (p *PartialFile) checkNotOutput(path string) error {
+	opened, err := p.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if os.SameFile(opened, current) {
+		return fmt.Errorf("output %s is the partial file of the download", path)
+	}
+	return nil
 }
 
 // Discard closes and removes the file.
+//
+// Closing also unlocks the file, so it is done after removing it where an open
+// file can be removed. Windows does not allow that, but there a run opening the
+// file in between makes the removal fail, rather than sharing the file.
 func (p *PartialFile) Discard() error {
-	return p.release(func() error { return os.Remove(p.Name()) })
-}
-
-// release closes the file and calls move, which moves or removes it. Closing
-// also unlocks the file, so it is done last where an open file can be moved.
-// Windows does not allow that, but there a run opening the file in between makes
-// move fail, rather than sharing the file.
-func (p *PartialFile) release(move func() error) error {
 	if runtime.GOOS == "windows" {
 		if err := p.Close(); err != nil {
 			return err
 		}
-		return move()
+		return os.Remove(p.Name())
 	}
-	return errors.Join(move(), p.Close())
-}
-
-// resolveRegular resolves symbolic links in path and ensures that it is either
-// a regular file or missing, in which case the returned info is nil. The target
-// of a dangling link counts as missing. The directory of the returned path does
-// not contain symbolic links followed by "..", so that [filepath.Dir] is correct.
-func resolveRegular(path string) (string, fs.FileInfo, error) {
-	if runtime.GOOS == "windows" {
-		// Windows removes ".." before following links, the same as Clean
-		path = filepath.Clean(path)
-	}
-	if _, err := os.Lstat(path); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", nil, err
-		}
-		if runtime.GOOS == "windows" {
-			return path, nil, nil
-		}
-		target, err := resolveDangling(path)
-		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
-			// report the output path rather than a part of it
-			err = &fs.PathError{Op: "open", Path: path, Err: pathErr.Err}
-		}
-		return target, nil, err
-	}
-	target, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		target, err = resolveDangling(path)
-		return target, nil, err
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return "", nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return "", nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	return target, info, nil
-}
-
-// maxLinks limits the symbolic links followed by resolveDangling.
-const maxLinks = 40
-
-// resolveDangling returns the missing file that path refers to, following path if
-// it is a symbolic link. The directory of that file must exist.
-func resolveDangling(path string) (string, error) {
-	// A link such as /dev/stdout can be opened although it does not resolve to
-	// a path, e.g. /proc/self/fd/1 -> pipe:[N].
-	if _, err := os.Stat(path); err == nil {
-		return "", fmt.Errorf("%s does not resolve to a regular file", path)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-	current := path
-	for range maxLinks {
-		// Split and concatenate rather than Dir and Join, which would remove
-		// ".." without resolving the links before it.
-		dir, name := filepath.Split(current)
-		if name == "" || name == "." || name == ".." {
-			return "", &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
-		}
-		if dir == "" {
-			dir = "."
-		}
-		dir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			return "", err
-		}
-		current = filepath.Join(dir, name)
-		info, err := os.Lstat(current)
-		if errors.Is(err, fs.ErrNotExist) {
-			return current, nil
-		}
-		if err != nil {
-			return "", err
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			return "", fmt.Errorf("%s changed while it was being resolved", path)
-		}
-		link, err := os.Readlink(current)
-		if err != nil {
-			return "", err
-		}
-		if !filepath.IsAbs(link) {
-			link = dir + string(filepath.Separator) + link
-		}
-		current = link
-	}
-	return "", fmt.Errorf("too many symbolic links in %s", path)
+	return errors.Join(os.Remove(p.Name()), p.Close())
 }

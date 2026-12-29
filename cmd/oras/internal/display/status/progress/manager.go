@@ -17,7 +17,6 @@ package progress
 
 import (
 	"errors"
-	"os"
 	"sync"
 	"time"
 
@@ -48,7 +47,7 @@ type manager struct {
 }
 
 // NewManager initialized a new progress manager.
-func NewManager(tty *os.File, prompts map[progress.State]string) (progress.Manager, error) {
+func NewManager(tty console.Terminal, prompts map[progress.State]string) (progress.Manager, error) {
 	c, err := console.NewConsole(tty)
 	if err != nil {
 		return nil, err
@@ -71,13 +70,17 @@ func (m *manager) start() {
 	m.console.Save()
 	renderTicker := time.NewTicker(bufFlushDuration)
 	go func() {
+		// Close waits on renderClosed, so restore the cursor before closing it:
+		// otherwise Close can return while the cursor is still hidden and the
+		// process may exit before Restore runs. Defers run in reverse order, so
+		// this restores the cursor and then unblocks Close.
+		defer close(m.renderClosed)
 		defer m.console.Restore()
 		defer renderTicker.Stop()
 		for {
 			select {
 			case <-m.renderDone:
 				m.render()
-				close(m.renderClosed)
 				return
 			case <-renderTicker.C:
 				m.render()

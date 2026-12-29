@@ -53,12 +53,13 @@ type pullOptions struct {
 	option.Format
 	option.Terminal
 	option.Concurrency
+	option.DeprecatedVerbose
 
-	KeepOldFiles      bool
-	IncludeSubject    bool
-	PathTraversal     bool
-	Output            string
-	ManifestConfigRef string
+	keepOldFiles      bool
+	includeSubject    bool
+	pathTraversal     bool
+	output            string
+	manifestConfigRef string
 	// maxUnpackSizeRaw is the --max-unpack-size flag. "0", the default, means no limit.
 	maxUnpackSizeRaw string
 	// maxUnpackSize is maxUnpackSizeRaw in bytes. Zero means no limit, and the
@@ -67,8 +68,6 @@ type pullOptions struct {
 	// fileName and fileMediaTypes select the file that --output - streams.
 	fileName       string
 	fileMediaTypes []string
-	// Deprecated: verbose is deprecated and will be removed in the future.
-	verbose bool
 }
 
 func pullCmd() *cobra.Command {
@@ -136,7 +135,7 @@ func pullCmd() *cobra.Command {
 			if err := checkPullStreamFlags(cmd.Flags(), &opts); err != nil {
 				return err
 			}
-			opts.DisableTTY(opts.Debug, opts.Output == pullStdout)
+			opts.DisableTTY(opts.Debug, opts.output == pullStdout)
 			size, err := parseByteSize(opts.maxUnpackSizeRaw)
 			if err != nil {
 				return fmt.Errorf("invalid --max-unpack-size: %w", err)
@@ -145,24 +144,22 @@ func pullCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if opts.Output == pullStdout {
+			if opts.output == pullStdout {
 				return runPullStream(cmd, &opts)
 			}
-			opts.Printer.Verbose = opts.verbose
+			opts.Printer.Verbose = opts.Verbose
 			return runPull(cmd, &opts)
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.KeepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
-	cmd.Flags().BoolVarP(&opts.PathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
+	cmd.Flags().BoolVarP(&opts.keepOldFiles, "keep-old-files", "k", false, "do not replace existing files when pulling, treat them as errors")
+	cmd.Flags().BoolVarP(&opts.pathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
 	cmd.Flags().StringVar(&opts.maxUnpackSizeRaw, "max-unpack-size", "0", "maximum size of each unpacked layer, as bytes or with a B, KiB, MiB, GiB, or TiB suffix (for example 10GiB); 0 means no limit")
-	cmd.Flags().BoolVarP(&opts.IncludeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
-	cmd.Flags().StringVarP(&opts.Output, "output", "o", ".", "output directory, or - to write a single file to stdout")
+	cmd.Flags().BoolVarP(&opts.includeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory, or - to write a single file to stdout")
 	cmd.Flags().StringVar(&opts.fileName, "name", "", "with --output -, select the file with this name")
 	cmd.Flags().StringSliceVar(&opts.fileMediaTypes, "media-type", nil, "with --output -, select the file whose layer has one of these media types, repeatable or comma-separated")
-	cmd.Flags().StringVarP(&opts.ManifestConfigRef, "config", "", "", "output manifest config file")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", true, "print status output for unnamed blobs")
-	_ = cmd.Flags().MarkDeprecated("verbose", "and will be removed in a future release.")
+	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "output manifest config file")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -298,12 +295,12 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 		return err
 	}
 
-	cleanup, err := newPullCleanup(opts.Output)
+	cleanup, err := newPullCleanup(opts.output)
 	if err != nil {
 		return err
 	}
 
-	dst, err := file.New(opts.Output)
+	dst, err := file.New(opts.output)
 	if err != nil {
 		return err
 	}
@@ -313,8 +310,8 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 			pullError = err
 		}
 	}()
-	dst.AllowPathTraversalOnWrite = opts.PathTraversal
-	dst.DisableOverwrite = opts.KeepOldFiles
+	dst.AllowPathTraversalOnWrite = opts.pathTraversal
+	dst.DisableOverwrite = opts.keepOldFiles
 	dst.MaxUnpackSize = opts.maxUnpackSize
 
 	desc, err := doPull(ctx, src, dst, copyOptions, metadataHandler, statusHandler, opts, cleanup)
@@ -346,8 +343,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	var configPath, configMediaType string
 	var err error
 
-	if po.ManifestConfigRef != "" {
-		configPath, configMediaType, err = fileref.Parse(po.ManifestConfigRef, "")
+	if po.manifestConfigRef != "" {
+		configPath, configMediaType, err = fileref.Parse(po.manifestConfigRef, "")
 		if err != nil {
 			return ocispec.Descriptor{}, err
 		}
@@ -390,7 +387,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if err != nil {
 			return nil, err
 		}
-		if subject != nil && po.IncludeSubject {
+		if subject != nil && po.includeSubject {
 			nodes = append(nodes, *subject)
 		}
 		// configIndex is the position of the config in nodes, or -1.
@@ -466,7 +463,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if _, loaded := reported.LoadOrStore(desc.Digest.String()+path, true); loaded {
 			return nil
 		}
-		return metadataHandler.OnFilePulled(name, po.Output, desc, po.Path)
+		return metadataHandler.OnFilePulled(name, po.output, desc, po.Path)
 	}
 	opts.PostCopy = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if config := titledConfig.Load(); config != nil && content.Equal(desc, *config) && desc.Annotations[ocispec.AnnotationTitle] == configPath {
@@ -491,7 +488,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 			// create their parent directories implicitly; this is what
 			// restores empty directories.
 			if dirPath, ok := s.Annotations[descriptor.AnnotationDirectoryPath]; ok {
-				if err = restoreDirectory(po.Output, dirPath, po.PathTraversal, cleanup); err != nil {
+				if err = restoreDirectory(po.output, dirPath, po.pathTraversal, cleanup); err != nil {
 					return err
 				}
 			}

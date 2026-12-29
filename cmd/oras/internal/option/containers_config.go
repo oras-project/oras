@@ -177,9 +177,9 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 		// containers configuration, for mirrors too.
 		props.Attributes.TokenFlow = properties.TokenFlowDistribution
 	}
-	// Remember registries.conf insecure before CLI flags overwrite it.
-	// --insecure still only skips TLS verification; the HTTP fallback is for
-	// hosts marked insecure in registries.conf, matching podman.
+	// Remember registries.conf insecure before CLI flags overwrite it. A host
+	// marked insecure there, or --insecure, enables the HTTP fallback for the
+	// primary registry, matching podman.
 	confInsecure := props.Transport.Insecure
 	remo.applyPrimaryTransportFlags(&props.Transport)
 	// PlainHTTP is set before Build. Origin scoping reads the scheme from it.
@@ -194,13 +194,17 @@ func (remo *Remote) configuredClientBuilder(props *properties.Registry, common C
 	return remo.newClientBuilder(props, common, logger, fallbackStore)
 }
 
-// configuredPlainHTTP reports whether a containers-config registry should use
-// plain HTTP. Localhost keeps its auto-detection. A host marked insecure in
-// registries.conf tries unverified HTTPS first and falls back to HTTP when the
-// peer replies with plaintext, or when the reference has no port, HTTPS on 443
-// cannot be dialed, and HTTP on port 80 answers /v2/. That fallback is the
-// HTTPS-to-HTTP behavior deferred to v2.0 in #914. The decision is cached per
-// host for this command.
+// configuredPlainHTTP reports whether the primary registry should use plain
+// HTTP. Localhost keeps its auto-detection. An insecure host (--insecure, or
+// insecure in registries.conf) tries unverified HTTPS first and falls back to
+// HTTP when the peer replies with plaintext, or when the reference has no
+// port, HTTPS on 443 cannot be dialed, and HTTP on port 80 answers /v2/. An
+// explicit --plain-http in either direction, or an https:// reference, skips
+// the probe. confInsecure reports whether registries.conf marks the host
+// insecure. The decision is cached per host for this command. A fallback that
+// only --insecure allowed is a downgrade: it prints one warning per host and
+// its credentials are refused. A host registries.conf already marks insecure
+// falls back the same way with or without --insecure, so it is not one.
 func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool {
 	if remo.isPlainHTTP(registry) {
 		return true
@@ -208,10 +212,95 @@ func (remo *Remote) configuredPlainHTTP(registry string, confInsecure bool) bool
 	if _, enforced := remo.PlainHTTPFlag(); enforced {
 		return false
 	}
-	if !confInsecure {
+	if remo.forceTLS || (!confInsecure && !remo.Insecure) {
 		return false
 	}
-	return remo.insecureRegistryUsesPlainHTTP(registry)
+	plain := remo.insecureRegistryUsesPlainHTTP(registry)
+	if plain && remo.Insecure && !confInsecure {
+		remo.recordInsecureDowngrade(registry)
+	}
+	return plain
+}
+
+// recordInsecureDowngrade remembers that --insecure moved registry to plain
+// HTTP, so that its credentials are refused, and prints a warning the first
+// time for this command.
+func (remo *Remote) recordInsecureDowngrade(registry string) {
+	cache := remo.insecurePlainHTTP
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.downgraded[registry] {
+		return
+	}
+	if cache.downgraded == nil {
+		cache.downgraded = make(map[string]bool)
+	}
+	cache.downgraded[registry] = true
+	out := remo.warnOut
+	if out == nil {
+		out = os.Stderr
+	}
+	_, _ = fmt.Fprintf(out, "WARNING! %s does not support HTTPS; using plain HTTP because --%sinsecure is set.\n", registry, remo.flagPrefix)
+}
+
+// insecureDowngraded reports whether --insecure moved registry to plain HTTP
+// for this command. An explicit --plain-http is not a downgrade.
+func (remo *Remote) insecureDowngraded(registry string) bool {
+	cache := remo.insecurePlainHTTP
+	if cache == nil {
+		return false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.downgraded[registry]
+}
+
+// downgradedCredentialError refuses to send credentials or --header values to
+// registry over a plain HTTP connection that --insecure fell back to.
+func (remo *Remote) downgradedCredentialError(registry string) error {
+	return fmt.Errorf("refusing to send credentials or --%sheader values to %s over plain HTTP: the registry does not support HTTPS and --%sinsecure fell back to HTTP; add --%splain-http to send them over plain HTTP", remo.flagPrefix, registry, remo.flagPrefix, remo.flagPrefix)
+}
+
+// downgradedCredentialGuard refuses stored credentials for the registry that
+// --insecure moved to plain HTTP. Anonymous lookups and other hosts, such as
+// mirrors, pass through. The credential store is only asked when a registry
+// challenges a request, so anonymous requests still fall back freely.
+type downgradedCredentialGuard struct {
+	credentials.Getter
+	registry string
+	refusal  error
+}
+
+// newDowngradedCredentialGuard wraps store so that registry's credentials are
+// refused with refusal. The registry is matched under the key oras-go looks
+// up: lowercase, without the default HTTP port, and with Docker Hub mapped to
+// its legacy key.
+func newDowngradedCredentialGuard(store credentials.Getter, registry string, refusal error) downgradedCredentialGuard {
+	key := remote.ServerAddressFromRegistry(strings.TrimSuffix(strings.ToLower(registry), ":80"))
+	return downgradedCredentialGuard{Getter: store, registry: key, refusal: refusal}
+}
+
+func (g downgradedCredentialGuard) Get(ctx context.Context, serverAddress string) (credentials.Credential, error) {
+	cred, err := g.Getter.Get(ctx, serverAddress)
+	if err != nil || cred == credentials.EmptyCredential || !g.covers(serverAddress) {
+		return cred, err
+	}
+	return credentials.EmptyCredential, g.refusal
+}
+
+// MatchesNamespace keeps the namespace matching of the wrapped store.
+func (g downgradedCredentialGuard) MatchesNamespace(serverAddress string) bool {
+	matcher, ok := g.Getter.(credentials.NamespaceMatcher)
+	return ok && matcher.MatchesNamespace(serverAddress)
+}
+
+// covers reports whether serverAddress is the registry or a namespace in it.
+func (g downgradedCredentialGuard) covers(serverAddress string) bool {
+	n := len(g.registry)
+	if len(serverAddress) < n || !strings.EqualFold(serverAddress[:n], g.registry) {
+		return false
+	}
+	return len(serverAddress) == n || serverAddress[n] == '/'
 }
 
 // configuredMirrorPlainHTTP reports whether a mirror should use plain HTTP.
@@ -245,8 +334,9 @@ const insecureDirectHeadStart = time.Second
 // insecurePlainHTTPCache stores the per-host HTTP fallback decision. Remote is
 // copied by value, so the mutex lives on this pointer rather than on Remote.
 type insecurePlainHTTPCache struct {
-	mu    sync.Mutex
-	hosts map[string]bool
+	mu         sync.Mutex
+	hosts      map[string]bool
+	downgraded map[string]bool
 }
 
 // insecureRegistryUsesPlainHTTP probes registry once: a successful TLS
@@ -495,6 +585,12 @@ func splitRegistryHostPort(registry string) (host, port string) {
 // configuration it is nil and that file is not read.
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger logrus.FieldLogger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
+	downgraded := remo.insecureDowngraded(props.Reference.Registry)
+	// Any --header is refused, not only Authorization: Cookie and custom
+	// headers such as X-Api-Key can carry secrets too and cannot all be named.
+	if downgraded && (!cred.IsEmpty() || len(remo.headers) != 0) {
+		return nil, remo.downgradedCredentialError(props.Reference.Registry)
+	}
 	if !cred.IsEmpty() {
 		// ClientBuilder limits this credential to the primary registry host.
 		props.Credential = cred
@@ -553,6 +649,10 @@ func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, 
 			store = credentials.NewStoreWithFallbacks(store, fallbackStore)
 		}
 		builder.CredentialStore = store
+	}
+	if downgraded && builder.CredentialStore != nil {
+		builder.CredentialStore = newDowngradedCredentialGuard(builder.CredentialStore,
+			props.Reference.Registry, remo.downgradedCredentialError(props.Reference.Registry))
 	}
 	return builder, nil
 }

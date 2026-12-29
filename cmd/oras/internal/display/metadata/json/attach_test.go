@@ -39,7 +39,9 @@ func TestAttachHandler_Render(t *testing.T) {
 		Digest:    "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
 		Size:      200,
 	}
-	handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, root, subject)
+	if err := handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, root, subject); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := handler.Render(); err != nil {
 		t.Fatalf("AttachHandler.Render() error = %v, want nil", err)

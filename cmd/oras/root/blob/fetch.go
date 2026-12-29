@@ -27,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
+	"oras.land/oras/cmd/oras/internal/display"
 	"oras.land/oras/cmd/oras/internal/display/status/track"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
@@ -50,7 +51,16 @@ func fetchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "fetch [flags] {--output <file> | --descriptor} <name>@<digest>",
 		Short: "Fetch a blob from a registry or an OCI image layout",
-		Long:  `Fetch a blob from a registry or an OCI image layout`,
+		Long: `Fetch a blob from a registry or an OCI image layout
+
+With --resume, the content of an interrupted download is kept in oras/partial in
+the user cache directory, or in the directory whose absolute path is set by
+` + output.PartialDirEnv + `, and is removed after 7 days without being
+resumed. On Unix, that directory must belong to you and must not be writable by
+other users. This is not checked on Windows, so do not choose a folder that is
+shared with other users. On a Kubernetes volume with fsGroup, set
+fsGroupChangePolicy: OnRootMismatch, so that the directory stays private when
+the next pod mounts the volume.`,
 		Example: `  # Fetch a blob from registry and save it to a local file
   oras blob fetch --output blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
@@ -59,6 +69,9 @@ func fetchCmd() *cobra.Command {
 
   # Fetch a blob and save it to a local file, continuing an interrupted download
   oras blob fetch --resume --output blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
+
+  # Same as above, but keep the interrupted download in a directory of your choice, e.g. on a persistent volume
+  ORAS_EXPERIMENTAL_PARTIAL_DIR=/data/.oras-partial oras blob fetch --resume --output /data/blob.tar.gz localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
 
   # Fetch and print the descriptor of a blob
   oras blob fetch --descriptor localhost:5000/hello@sha256:9a201d228ebd966211f7d1131be19f152be428bd373a92071c71d8deaf83b3e5
@@ -97,7 +110,8 @@ func fetchCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&opts.outputPath, "output", "o", "", "output file `path`, use - for stdout")
-	cmd.Flags().BoolVar(&opts.resume, "resume", false, "[Experimental] keep the content of an interrupted download next to the output file and continue from it on the next run")
+	cmd.Flags().BoolVar(&opts.resume, "resume", false, "keep the content of an interrupted download and continue from it on the next run")
+	option.MarkExperimental(cmd.Flags(), "resume")
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -132,18 +146,7 @@ func fetchBlob(cmd *cobra.Command, opts *fetchBlobOptions) (fetchErr error) {
 		return err
 	}
 
-	// outputs blob's descriptor if `--descriptor` is used
-	if opts.OutputDescriptor {
-		descJSON, err := opts.Marshal(desc)
-		if err != nil {
-			return err
-		}
-		if err := opts.Output(os.Stdout, descJSON); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return display.NewBlobFetchHandler(opts.Printer, opts.OutputDescriptor, opts.Pretty.Pretty).OnBlobFetched(desc)
 }
 
 func (opts *fetchBlobOptions) doFetch(ctx context.Context, src oras.ReadOnlyTarget) (ocispec.Descriptor, error) {
