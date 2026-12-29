@@ -43,11 +43,13 @@ import (
 
 // blobServer serves a single blob and records the GET requests for it.
 type blobServer struct {
-	blob        []byte
-	ignoreRange bool // reply 200 with the whole blob to range requests
-	rangeStatus int  // reply this status to range requests
-	dropRange   bool // close the connection on range requests
-	cutAt       int  // drop the connection before this blob offset if positive
+	blob         []byte
+	ignoreRange  bool // reply 200 with the whole blob to range requests
+	rangeStatus  int  // reply this status to range requests
+	dropRange    bool // close the connection on range requests
+	badDigest    bool // send a wrong Docker-Content-Digest header on range requests
+	badDigestAll bool // send a wrong Docker-Content-Digest header on every GET
+	cutAt        int  // drop the connection before this blob offset if positive
 
 	// onGet is called in each GET request, if set
 	onGet func()
@@ -81,6 +83,9 @@ func (s *blobServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if requested != "" && s.rangeStatus != 0 {
 		w.WriteHeader(s.rangeStatus)
 		return
+	}
+	if (requested != "" && s.badDigest) || s.badDigestAll {
+		w.Header().Set("Docker-Content-Digest", digest.FromBytes([]byte("wrong")).String())
 	}
 	status := http.StatusOK
 	if requested != "" && !s.ignoreRange {
@@ -483,4 +488,31 @@ func Test_doResumableFetch_partialDirShared(t *testing.T) {
 	if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "fsGroupChangePolicy") {
 		t.Fatalf("fetch() error = %v, want a recommendation about fsGroupChangePolicy", err)
 	}
+}
+
+func Test_doResumableFetch_wrongDigestHeaderFallsBack(t *testing.T) {
+	f := newResumeFixture(t)
+	f.server.badDigest = true
+	f.writePartial(t, f.server.blob[:50])
+	if err := f.fetch(t); err != nil {
+		t.Fatal(err)
+	}
+	f.checkFetched(t)
+	f.checkRanges(t, "bytes=50-99", "")
+}
+
+func Test_doResumableFetch_wrongDigestHeaderOnWholeBlobKeepsPartial(t *testing.T) {
+	f := newResumeFixture(t)
+	f.server.badDigest = true
+	f.server.badDigestAll = true
+	f.writePartial(t, f.server.blob[:50])
+	err := f.fetch(t)
+	if err == nil || !errors.Is(err, content.ErrMismatchedDigest) {
+		t.Fatalf("fetch error = %v, want %v", err, content.ErrMismatchedDigest)
+	}
+	got, err := os.ReadFile(f.partial)
+	if err != nil || !bytes.Equal(got, f.server.blob[:50]) {
+		t.Fatalf("partial = %q, %v, want %q", got, err, f.server.blob[:50])
+	}
+	f.checkRanges(t, "bytes=50-99", "")
 }
