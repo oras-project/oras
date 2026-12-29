@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,11 +34,10 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/registry/remote"
-	"github.com/sirupsen/logrus"
-	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/output"
+	"oras.land/oras/internal/logutil/logtest"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -117,8 +117,8 @@ type resumeFixture struct {
 	server  *blobServer
 	origin  *remote.Repository
 	opts    fetchBlobOptions
-	logger  logrus.FieldLogger
-	logs    *logrustest.Hook
+	logger  *slog.Logger
+	logs    *logtest.Hook
 	output  string
 	partial string
 }
@@ -137,7 +137,7 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 	repo.Registry.PlainHTTP = true
 	dgst := digest.FromBytes(server.blob)
 	f := &resumeFixture{server: server, origin: repo, output: filepath.Join(t.TempDir(), "blob")}
-	f.logger, f.logs = logrustest.NewNullLogger()
+	f.logger, f.logs = logtest.NewLogger(slog.LevelInfo)
 	f.partial = filepath.Join(cacheDir, "oras", "partial", "sha256-"+dgst.Encoded()+".partial")
 	f.opts.Reference = dgst.String()
 	f.opts.outputPath = f.output
@@ -302,7 +302,7 @@ func Test_doResumableFetch_rangeNotSatisfiable(t *testing.T) {
 	}
 	f.checkFetched(t)
 	f.checkRanges(t, "bytes=40-99", "")
-	if entry := f.logs.LastEntry(); entry == nil || entry.Level != logrus.WarnLevel || !strings.Contains(entry.Message, "byte 40") {
+	if entry := f.logs.LastEntry(); entry == nil || entry.Level != slog.LevelWarn || !strings.Contains(entry.Message, "byte 40") {
 		t.Fatalf("last log entry = %v, want a warning about the full download", entry)
 	}
 }
@@ -398,7 +398,7 @@ func Test_doResumableFetch_tty(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.checkFetched(t)
-	if entries := f.logs.AllEntries(); len(entries) != 1 || entries[0].Level != logrus.WarnLevel {
+	if entries := f.logs.AllEntries(); len(entries) != 1 || entries[0].Level != slog.LevelWarn {
 		t.Fatalf("log entries = %v, want one warning", entries)
 	}
 	if err := testutils.MatchPipe(reader, device, "Downloaded  ", "100.00%", f.opts.Reference); err != nil {

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,7 +35,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/registryutil"
@@ -600,7 +600,7 @@ func TestTarget_NewTarget_remote(t *testing.T) {
 		Path:         "localhost:5000/test",
 		Reference:    "v1",
 	}
-	got, err := opts.NewTarget(Common{}, logrus.New())
+	got, err := opts.NewTarget(Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("Target.NewTarget() error = %v", err)
 	}
@@ -621,10 +621,10 @@ func TestTarget_NewDeleters_remote(t *testing.T) {
 		Path:         "localhost:5000/test",
 		Reference:    "v1",
 	}
-	if _, err := opts.NewBlobDeleter(Common{}, logrus.New()); err != nil {
+	if _, err := opts.NewBlobDeleter(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("Target.NewBlobDeleter() error = %v", err)
 	}
-	if _, err := opts.NewManifestDeleter(Common{}, logrus.New()); err != nil {
+	if _, err := opts.NewManifestDeleter(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("Target.NewManifestDeleter() error = %v", err)
 	}
 }
@@ -636,7 +636,7 @@ func TestTarget_NewTarget_remote_invalidReference(t *testing.T) {
 		RawReference: "invalid reference",
 		Path:         "invalid reference",
 	}
-	if _, err := opts.NewTarget(Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewTarget(Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("Target.NewTarget() error = nil, want error")
 	}
 }
@@ -649,7 +649,7 @@ func TestTarget_NewReadonlyTarget_remote(t *testing.T) {
 		Path:         "localhost:5000/test",
 		Reference:    "v1",
 	}
-	got, err := opts.NewReadonlyTarget(context.Background(), Common{}, logrus.New())
+	got, err := opts.NewReadonlyTarget(context.Background(), Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("Target.NewReadonlyTarget() error = %v", err)
 	}
@@ -708,19 +708,19 @@ func TestTarget_ModifyError_ociLayoutPathSkipsRemoteHandling(t *testing.T) {
 
 func TestTarget_unknownTypeErrors(t *testing.T) {
 	opts := Target{Type: "unsupported"}
-	if _, err := opts.NewTarget(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
+	if _, err := opts.NewTarget(Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewTarget() error = %v, want unknown target type error", err)
 	}
-	if _, err := opts.NewExistingTarget(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
+	if _, err := opts.NewExistingTarget(Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewExistingTarget() error = %v, want unknown target type error", err)
 	}
-	if _, err := opts.NewBlobDeleter(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
+	if _, err := opts.NewBlobDeleter(Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewBlobDeleter() error = %v, want unknown target type error", err)
 	}
-	if _, err := opts.NewManifestDeleter(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
+	if _, err := opts.NewManifestDeleter(Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewManifestDeleter() error = %v, want unknown target type error", err)
 	}
-	if _, err := opts.NewReadonlyTarget(context.Background(), Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "unknown target type") {
+	if _, err := opts.NewReadonlyTarget(context.Background(), Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "unknown target type") {
 		t.Errorf("NewReadonlyTarget() error = %v, want unknown target type error", err)
 	}
 }
@@ -730,13 +730,13 @@ func TestTarget_NewTarget_ociLayout(t *testing.T) {
 		Type: TargetTypeOCILayout,
 		Path: t.TempDir(),
 	}
-	if _, err := opts.NewTarget(Common{}, logrus.New()); err != nil {
+	if _, err := opts.NewTarget(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("NewTarget() error = %v", err)
 	}
-	if _, err := opts.NewBlobDeleter(Common{}, logrus.New()); err != nil {
+	if _, err := opts.NewBlobDeleter(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("NewBlobDeleter() error = %v", err)
 	}
-	if _, err := opts.NewManifestDeleter(Common{}, logrus.New()); err != nil {
+	if _, err := opts.NewManifestDeleter(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("NewManifestDeleter() error = %v", err)
 	}
 }
@@ -749,7 +749,7 @@ func TestTarget_NewExistingTarget(t *testing.T) {
 		Path:         "localhost:5000/test",
 		Reference:    "v1",
 	}
-	got, err := remoteOpts.NewExistingTarget(Common{}, logrus.New())
+	got, err := remoteOpts.NewExistingTarget(Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewExistingTarget() error = %v", err)
 	}
@@ -759,16 +759,16 @@ func TestTarget_NewExistingTarget(t *testing.T) {
 
 	layoutPath := t.TempDir()
 	layoutOpts := Target{Type: TargetTypeOCILayout, Path: layoutPath}
-	if _, err := layoutOpts.NewTarget(Common{}, logrus.New()); err != nil {
+	if _, err := layoutOpts.NewTarget(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("NewTarget() error = %v", err)
 	}
-	if _, err := layoutOpts.NewExistingTarget(Common{}, logrus.New()); err != nil {
+	if _, err := layoutOpts.NewExistingTarget(Common{}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Errorf("NewExistingTarget() on an existing layout error = %v", err)
 	}
 
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	missingOpts := Target{Type: TargetTypeOCILayout, Path: missingPath}
-	if _, err := missingOpts.NewExistingTarget(Common{}, logrus.New()); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := missingOpts.NewExistingTarget(Common{}, slog.New(slog.DiscardHandler)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("NewExistingTarget() error = %v, want error wrapping fs.ErrNotExist", err)
 	}
 	if _, err := os.Stat(missingPath); !errors.Is(err, fs.ErrNotExist) {
@@ -780,7 +780,7 @@ func TestTarget_NewExistingTarget(t *testing.T) {
 		t.Fatalf("os.WriteFile() error = %v", err)
 	}
 	nonLayoutOpts := Target{Type: TargetTypeOCILayout, Path: nonLayoutPath}
-	if _, err := nonLayoutOpts.NewExistingTarget(Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "not an OCI image layout") {
+	if _, err := nonLayoutOpts.NewExistingTarget(Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "not an OCI image layout") {
 		t.Errorf("NewExistingTarget() error = %v, want invalid OCI layout error", err)
 	}
 	for _, name := range []string{"oci-layout", "index.json", "blobs"} {
@@ -859,8 +859,10 @@ func TestTarget_NewDeleters_ociLayoutValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := Target{Type: TargetTypeOCILayout, Path: tt.path}
 			for name, newDeleter := range map[string]func() (ResolvableDeleter, error){
-				"blob":     func() (ResolvableDeleter, error) { return opts.NewBlobDeleter(Common{}, logrus.New()) },
-				"manifest": func() (ResolvableDeleter, error) { return opts.NewManifestDeleter(Common{}, logrus.New()) },
+				"blob": func() (ResolvableDeleter, error) { return opts.NewBlobDeleter(Common{}, slog.New(slog.DiscardHandler)) },
+				"manifest": func() (ResolvableDeleter, error) {
+					return opts.NewManifestDeleter(Common{}, slog.New(slog.DiscardHandler))
+				},
 			} {
 				_, err := newDeleter()
 				if tt.wantErr != nil {
@@ -971,13 +973,15 @@ func TestTarget_NewDeleters_preserveScopeHint(t *testing.T) {
 	}{
 		{
 			name:    "blob deleter",
-			create:  func() (ResolvableDeleter, error) { return opts.NewBlobDeleter(Common{}, logrus.New()) },
+			create:  func() (ResolvableDeleter, error) { return opts.NewBlobDeleter(Common{}, slog.New(slog.DiscardHandler)) },
 			actions: []string{auth.ActionPull, auth.ActionDelete},
 			want:    []string{"repository:team/app:delete,pull"},
 		},
 		{
-			name:    "manifest deleter",
-			create:  func() (ResolvableDeleter, error) { return opts.NewManifestDeleter(Common{}, logrus.New()) },
+			name: "manifest deleter",
+			create: func() (ResolvableDeleter, error) {
+				return opts.NewManifestDeleter(Common{}, slog.New(slog.DiscardHandler))
+			},
 			actions: []string{auth.ActionPull, auth.ActionDelete, auth.ActionPush},
 			want:    []string{"repository:team/app:delete,pull,push"},
 		},

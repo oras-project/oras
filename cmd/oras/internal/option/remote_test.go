@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -46,11 +47,10 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
-	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
+	"oras.land/oras/internal/logutil/logtest"
 )
 
 var ts *httptest.Server
@@ -166,7 +166,7 @@ func newTestAuthClient(t *testing.T, opts *Remote, registry string, plainHTTP bo
 	t.Helper()
 	useClientBuilder(t)
 	opts.plainHTTP = func() (bool, bool) { return plainHTTP, true }
-	reg, err := opts.NewRegistry(registry, Common{}, logrus.New())
+	reg, err := opts.NewRegistry(registry, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +449,7 @@ func TestRemote_registryClient_SharedCacheWiring(t *testing.T) {
 	newCache := func(t *testing.T, common Common, opts Remote) auth.Cache {
 		t.Helper()
 		opts.plainHTTP = plainHTTPNotSpecified
-		repo, err := opts.NewRepository(registry+"/test", common, logrus.New())
+		repo, err := opts.NewRepository(registry+"/test", common, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -593,7 +593,7 @@ func TestRemote_NewRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	reg, err := opts.NewRegistry(uri.Host, opts.Common, logrus.New())
+	reg, err := opts.NewRegistry(uri.Host, opts.Common, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -622,7 +622,7 @@ func TestRemote_NewRepository(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	repo, err := opts.NewRepository(uri.Host+"/"+testRepo, opts.Common, logrus.New())
+	repo, err := opts.NewRepository(uri.Host+"/"+testRepo, opts.Common, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -670,7 +670,7 @@ func TestRemote_NewRepositoryMTLS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	repo, err := opts.NewRepository(uri.Host+"/"+testRepo, opts.Common, logrus.New())
+	repo, err := opts.NewRepository(uri.Host+"/"+testRepo, opts.Common, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -720,7 +720,7 @@ func TestRemote_NewRepository_Retry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	repo, err := opts.NewRepository(uri.Host+"/"+testRepo, opts.Common, logrus.New())
+	repo, err := opts.NewRepository(uri.Host+"/"+testRepo, opts.Common, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1219,7 +1219,7 @@ func TestRemoteNewRegistryScopesClientCertificateToEffectiveHost(t *testing.T) {
 		plainHTTP:    plainHTTPNotSpecified,
 		resolveFlag:  []string{fmt.Sprintf("registry-1.docker.io:443:%s:%d", addr.IP, addr.Port)},
 	}
-	reg, err := opts.NewRegistry("docker.io", Common{}, logrus.New())
+	reg, err := opts.NewRegistry("docker.io", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1666,7 +1666,7 @@ func TestRemote_NewRepository_referrersAPI(t *testing.T) {
 				DistributionSpec: DistributionSpec{ReferrersAPI: tt.state},
 				plainHTTP:        plainHTTPNotSpecified,
 			}
-			repo, err := opts.NewRepository("localhost:5000/test", Common{}, logrus.New())
+			repo, err := opts.NewRepository("localhost:5000/test", Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("Remote.NewRepository() error = %v", err)
 			}
@@ -1702,16 +1702,16 @@ func TestRemote_registryClient_dockerHubCredential(t *testing.T) {
 
 func TestRemote_NewRegistry_scheme(t *testing.T) {
 	opts := Remote{}
-	if _, err := opts.NewRegistry("http://localhost:5000", Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewRegistry("http://localhost:5000", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("expect NewRegistry to reject a URL scheme")
 	}
-	if _, err := opts.NewRepository("http://localhost:5000/repo", Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewRepository("http://localhost:5000/repo", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("expect NewRepository to reject a URL scheme")
 	}
 }
 
 func TestRemote_warningHandler(t *testing.T) {
-	logger, hook := test.NewNullLogger()
+	logger, hook := logtest.NewLogger(slog.LevelInfo)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
 	newWarning := func(text string) remote.Warning {
 		return remote.Warning{WarningValue: remote.WarningValue{Code: 299, Agent: "-", Text: text}}
@@ -1752,8 +1752,8 @@ func TestRemote_warningHandler(t *testing.T) {
 		t.Fatalf("got %d log entries, want %d: %v", len(entries), len(want), entries)
 	}
 	for i, w := range want {
-		if entries[i].Level != logrus.WarnLevel {
-			t.Errorf("entry %d level = %v, want %v", i, entries[i].Level, logrus.WarnLevel)
+		if entries[i].Level != slog.LevelWarn {
+			t.Errorf("entry %d level = %v, want %v", i, entries[i].Level, slog.LevelWarn)
 		}
 		if entries[i].Message != w.text {
 			t.Errorf("entry %d message = %q, want %q", i, entries[i].Message, w.text)
@@ -2035,7 +2035,7 @@ func TestRemote_registryClient_CrossHostUploadLocationUsesStore(t *testing.T) {
 			Configs:   []string{writeTestAuthConfig(t, storeAuths)},
 			plainHTTP: plainHTTPEnabled,
 		}
-		repo, err := opts.NewRepository(registryURL.Host+"/test", Common{}, logrus.New())
+		repo, err := opts.NewRepository(registryURL.Host+"/test", Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v", err)
 		}
@@ -2230,7 +2230,7 @@ func TestRemote_registryClient_DockerIOAliasScoping(t *testing.T) {
 
 	for _, regName := range []string{"docker.io", "registry-1.docker.io"} {
 		t.Run("NewRegistry/"+regName, func(t *testing.T) {
-			reg, err := opts.NewRegistry(regName, Common{}, logrus.New())
+			reg, err := opts.NewRegistry(regName, Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("NewRegistry() error = %v", err)
 			}
@@ -2354,7 +2354,7 @@ func TestRemote_headerSetsUserAgent(t *testing.T) {
 			if err := opts.parseCustomHeaders(); err != nil {
 				t.Fatal(err)
 			}
-			reg, err := opts.NewRegistry(serverURL.Host, Common{}, logrus.New())
+			reg, err := opts.NewRegistry(serverURL.Host, Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}

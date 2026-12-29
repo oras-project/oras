@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,7 +107,7 @@ func Test_finalizeBackupOutput_readOnlyDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
 
-	if _, err := finalizeBackupOutput(dstRoot, opts, &mockLogger{}, &mockBackupHandler{}); err != nil {
+	if _, err := finalizeBackupOutput(dstRoot, opts, slog.New(slog.DiscardHandler), &mockBackupHandler{}); err != nil {
 		t.Fatalf("finalizeBackupOutput() error = %v", err)
 	}
 	var want bytes.Buffer
@@ -148,7 +149,7 @@ func Test_finalizeBackupOutput_unreadableSource(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
 
-			if _, err := finalizeBackupOutput(dstRoot, opts, &mockLogger{}, &mockBackupHandler{}); !errors.Is(err, fs.ErrPermission) {
+			if _, err := finalizeBackupOutput(dstRoot, opts, slog.New(slog.DiscardHandler), &mockBackupHandler{}); !errors.Is(err, fs.ErrPermission) {
 				t.Errorf("finalizeBackupOutput() error = %v, want %v", err, fs.ErrPermission)
 			}
 			if got, err := os.ReadFile(opts.output); err != nil || string(got) != "old content" {

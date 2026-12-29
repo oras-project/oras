@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sync"
@@ -33,7 +34,6 @@ import (
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/descriptor"
@@ -335,13 +335,13 @@ func clearReferrerList(ctx context.Context, dst oras.GraphTarget, repository str
 // writes those lists itself, so copying the source tags would tag the same
 // name twice. Only an image index tagged <algorithm>-<encoded digest> with a
 // known algorithm is a list; other tags such as build-<64 hex> are kept.
-func skipReferrerListTags(logger logrus.FieldLogger, tags []string, roots []ocispec.Descriptor) ([]string, []ocispec.Descriptor) {
+func skipReferrerListTags(logger *slog.Logger, tags []string, roots []ocispec.Descriptor) ([]string, []ocispec.Descriptor) {
 	keptTags := make([]string, 0, len(tags))
 	keptRoots := make([]ocispec.Descriptor, 0, len(roots))
 	for i, tag := range tags {
 		algorithm, _, ok := splitReferrersTag(tag)
 		if ok && roots[i].MediaType == ocispec.MediaTypeImageIndex && digest.Algorithm(algorithm).Available() {
-			logger.Debugf("skipping referrers tag %s", tag)
+			logger.Debug(fmt.Sprintf("skipping referrers tag %s", tag))
 			continue
 		}
 		keptTags = append(keptTags, tag)
@@ -701,7 +701,7 @@ func fullBackupRefRepository(name string) (string, bool) {
 // references), layouts with no referrer lists, tag-only backups from earlier
 // versions, digest lookups, and remote targets are returned unchanged. When the wrapped layout holds referrers of the
 // target subject that no list names, a warning is logged.
-func scopeBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform) (oras.ReadOnlyGraphTarget, error) {
+func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform) (oras.ReadOnlyGraphTarget, error) {
 	if targetOpt.Type != option.TargetTypeOCILayout {
 		return target, nil
 	}
@@ -749,7 +749,7 @@ func scopeBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target
 
 // warnUnnamedBackupReferrers warns when target holds referrers of reference
 // that no referrer list names, such as referrers attached after backup.
-func warnUnnamedBackupReferrers(ctx context.Context, logger logrus.FieldLogger, target oras.ReadOnlyGraphTarget, lists referrerListSet, reference string, targetPlatform *ocispec.Platform) error {
+func warnUnnamedBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, lists referrerListSet, reference string, targetPlatform *ocispec.Platform) error {
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = targetPlatform
 	root, err := oras.Resolve(ctx, target, reference, resolveOpts)
@@ -764,7 +764,7 @@ func warnUnnamedBackupReferrers(ctx context.Context, logger logrus.FieldLogger, 
 		return err
 	}
 	if unnamed {
-		logger.Warnf("skipping referrers of %s: %s", reference, unnamedReferrersWarning)
+		logger.Warn(fmt.Sprintf("skipping referrers of %s: %s", reference, unnamedReferrersWarning))
 	}
 	return nil
 }

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -32,12 +33,10 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/credential"
-	"oras.land/oras/internal/logutil"
 	onet "oras.land/oras/internal/net"
 	"oras.land/oras/internal/repository"
 )
@@ -488,20 +487,20 @@ func (remo *Remote) Credential() credentials.Credential {
 
 // warningHandler returns the warning handler for registry. Handlers are cached
 // per registry so that each distinct warning is logged once per registry.
-func (remo *Remote) warningHandler(registry string, logger logrus.FieldLogger) func(warning remote.Warning) {
+func (remo *Remote) warningHandler(registry string, logger *slog.Logger) func(warning remote.Warning) {
 	if remo.warned == nil {
 		remo.warned = make(map[string]func(remote.Warning))
 	}
 	handler := remo.warned[registry]
 	if handler == nil {
-		handler = remote.NewWarningLogger(registry, logutil.NewSlogLogger(logger))
+		handler = remote.NewWarningLogger(registry, logger)
 		remo.warned[registry] = handler
 	}
 	return handler
 }
 
 // NewRegistry assembles a oras remote registry.
-func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.FieldLogger) (*remote.Registry, error) {
+func (remo *Remote) NewRegistry(registry string, common Common, logger *slog.Logger) (*remote.Registry, error) {
 	if err := repository.RejectScheme(registry); err != nil {
 		return nil, err
 	}
@@ -515,7 +514,7 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger logrus.Fi
 }
 
 // NewRepository assembles a oras remote repository.
-func (remo *Remote) NewRepository(reference string, common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
+func (remo *Remote) NewRepository(reference string, common Common, logger *slog.Logger) (*remote.Repository, error) {
 	if err := repository.RejectScheme(reference); err != nil {
 		return nil, err
 	}
@@ -532,7 +531,7 @@ func (remo *Remote) NewRepository(reference string, common Common, logger logrus
 // containers configuration is disabled. It does not read registries.conf,
 // certs.d or containers auth.json: TLS and headers come from the CLI flags
 // only.
-func (remo *Remote) newClientBuilderRegistry(registry string, common Common, logger logrus.FieldLogger) (*remote.Registry, error) {
+func (remo *Remote) newClientBuilderRegistry(registry string, common Common, logger *slog.Logger) (*remote.Registry, error) {
 	parsed, err := remote.NewRegistry(registry)
 	if err != nil {
 		return nil, err
@@ -560,7 +559,7 @@ func (remo *Remote) newClientBuilderRegistry(registry string, common Common, log
 // newClientBuilderRepository assembles a repository with ClientBuilder when
 // the containers configuration is disabled. Invalid references are wrapped
 // with the reference, as the containers configuration path does.
-func (remo *Remote) newClientBuilderRepository(reference string, common Common, logger logrus.FieldLogger) (*remote.Repository, error) {
+func (remo *Remote) newClientBuilderRepository(reference string, common Common, logger *slog.Logger) (*remote.Repository, error) {
 	parsed, err := remote.NewRepository(reference)
 	if err != nil {
 		if errors.Is(err, errdef.ErrInvalidReference) {

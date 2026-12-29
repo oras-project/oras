@@ -17,22 +17,22 @@ package template
 
 import (
 	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 
-	"github.com/sirupsen/logrus"
-	"github.com/sirupsen/logrus/hooks/test"
+	"oras.land/oras/internal/logutil/logtest"
 )
 
 func TestNewManifestFetchHandler(t *testing.T) {
-	if got := NewManifestFetchHandler(&bytes.Buffer{}, "{{.reference}}", logrus.New()); got == nil {
+	if got := NewManifestFetchHandler(&bytes.Buffer{}, "{{.reference}}", slog.New(slog.DiscardHandler)); got == nil {
 		t.Fatal("NewManifestFetchHandler() returned nil")
 	}
 }
 
 func TestManifestFetchHandler_OnFetched(t *testing.T) {
 	buf := &bytes.Buffer{}
-	logger, hook := test.NewNullLogger()
+	logger, hook := logtest.NewLogger(slog.LevelInfo)
 	handler := NewManifestFetchHandler(buf, "{{.reference}}|{{.content.schemaVersion}}", logger)
 
 	content := []byte(`{"schemaVersion":2}`)
@@ -53,7 +53,7 @@ func TestManifestFetchHandler_OnFetched_invalidContent(t *testing.T) {
 	// Content that is not JSON is not an error: the manifest is reported as
 	// null, the descriptor fields are still rendered, and a warning is logged.
 	buf := &bytes.Buffer{}
-	logger, hook := test.NewNullLogger()
+	logger, hook := logtest.NewLogger(slog.LevelInfo)
 	handler := NewManifestFetchHandler(buf, "{{.size}}|{{.content}}", logger)
 
 	if err := handler.OnFetched("localhost:5000/test", testDescriptor, []byte("not json")); err != nil {
@@ -68,13 +68,13 @@ func TestManifestFetchHandler_OnFetched_invalidContent(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("OnFetched() logged %d entries, want 1 warning", len(entries))
 	}
-	if entries[0].Level != logrus.WarnLevel || !strings.Contains(entries[0].Message, "localhost:5000/test") {
+	if entries[0].Level != slog.LevelWarn || !strings.Contains(entries[0].Message, "localhost:5000/test") {
 		t.Errorf("OnFetched() logged %q at %s, want a warning naming the reference", entries[0].Message, entries[0].Level)
 	}
 }
 
 func TestManifestFetchHandler_OnFetched_invalidTemplate(t *testing.T) {
-	handler := NewManifestFetchHandler(&bytes.Buffer{}, "{{.reference", logrus.New())
+	handler := NewManifestFetchHandler(&bytes.Buffer{}, "{{.reference", slog.New(slog.DiscardHandler))
 	if err := handler.OnFetched("localhost:5000/test", testDescriptor, []byte(`{}`)); err == nil {
 		t.Error("OnFetched() error = nil, want an error for an unparsable template")
 	}

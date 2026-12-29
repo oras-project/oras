@@ -164,7 +164,7 @@ func showTags(cmd *cobra.Command, opts *showTagsOptions) error {
 		targetDigest = desc.Digest.String()
 	}
 	if targetDigest != "" {
-		logger.Warnf("[Experimental] querying tags associated to %s, it may take a while...\n", targetDigest)
+		logger.Warn(fmt.Sprintf("[Experimental] querying tags associated to %s, it may take a while...\n", targetDigest))
 	}
 
 	handler, err := display.NewRepoTagsHandler(opts.Printer, opts.Format, registry, repository)

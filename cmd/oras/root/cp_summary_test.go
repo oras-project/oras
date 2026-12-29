@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,7 +39,6 @@ import (
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/registry/remote"
-	"github.com/sirupsen/logrus"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/display/status"
 )
@@ -322,7 +322,7 @@ func Test_doCopy_summary(t *testing.T) {
 	opts.From.Reference = "v1"
 	opts.To.Reference = "v1"
 	handler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
-	desc, got, err := doCopy(context.Background(), logrus.New(), handler, src, dst, opts)
+	desc, got, err := doCopy(context.Background(), slog.New(slog.DiscardHandler), handler, src, dst, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func Test_doCopy_summaryMountDenied(t *testing.T) {
 	opts.Concurrency.Concurrency = 1 // copy the config before the layer
 	opts.From.Reference = manifest.Digest.String()
 	handler := discardCopyHandler{DiscardHandler: status.NewDiscardHandler()}
-	_, got, err := doCopy(context.Background(), logrus.New(), handler, newRepository("src"), newRepository("dst"), opts)
+	_, got, err := doCopy(context.Background(), slog.New(slog.DiscardHandler), handler, newRepository("src"), newRepository("dst"), opts)
 	if err != nil {
 		t.Fatal(err)
 	}

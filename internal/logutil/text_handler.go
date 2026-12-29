@@ -15,15 +15,22 @@ limitations under the License.
 package logutil
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
+	"time"
 )
 
-// textHandler is a slog.Handler that writes records in the same format as
-// TextFormatter.
+// logEntrySeparator is the separator between log entries.
+const logEntrySeparator = "\n\n" // two empty lines
+
+// textHandler is a slog.Handler that writes records in the text format of the
+// CLI logs.
 type textHandler struct {
 	mu     *sync.Mutex // shared by the handlers that write to out
 	out    io.Writer
@@ -94,4 +101,41 @@ func levelText(level slog.Level) string {
 	default:
 		return "DEBUG"
 	}
+}
+
+// addField adds attr to fields, flattening groups into prefixed keys.
+func addField(fields map[string]any, prefix string, attr slog.Attr) {
+	value := attr.Value.Resolve()
+	if value.Kind() == slog.KindGroup {
+		if attr.Key != "" {
+			prefix += attr.Key + "."
+		}
+		for _, a := range value.Group() {
+			addField(fields, prefix, a)
+		}
+		return
+	}
+	if attr.Key == "" {
+		return
+	}
+	fields[prefix+attr.Key] = value.Any()
+}
+
+// formatEntry renders a single log entry. A zero timestamp is left out.
+func formatEntry(timestamp time.Time, level, message string, fields map[string]any) []byte {
+	var buf bytes.Buffer
+	if !timestamp.IsZero() {
+		fmt.Fprintf(&buf, "[%s]", timestamp.Format(time.RFC3339Nano))
+	}
+	fmt.Fprintf(&buf, "[%s]: %s\n", level, message)
+	// print data fields in sorted order so debug output is stable
+	if len(fields) > 0 {
+		buf.WriteString("[Data]:\n")
+		for _, k := range slices.Sorted(maps.Keys(fields)) {
+			fmt.Fprintf(&buf, "  %s=%v\n", k, fields[k])
+		}
+	}
+
+	buf.WriteString(logEntrySeparator)
+	return buf.Bytes()
 }

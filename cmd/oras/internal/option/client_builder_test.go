@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,7 +39,6 @@ import (
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
 )
 
 // useClientBuilder selects the default ClientBuilder path by leaving the
@@ -51,7 +51,7 @@ func useClientBuilder(t *testing.T) {
 func TestRemote_containersConfigWinsOverClientBuilder(t *testing.T) {
 	useContainersConfig(t, rewriteRegistriesConf)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -105,7 +105,7 @@ func TestRemote_clientBuilderIgnoresContainersFiles(t *testing.T) {
 	writeTestFile(t, hostDir, "client.key", testingKey(localhostClientKey))
 
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -148,7 +148,7 @@ func TestRemote_clientBuilderPlainHTTP(t *testing.T) {
 			DistributionSpec: DistributionSpec{ReferrersAPI: ReferrersStateSupported},
 			plainHTTP:        plainHTTPNotSpecified,
 		}
-		repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+		repo, err := opts.NewRepository(host+"/repo", Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v", err)
 		}
@@ -166,7 +166,7 @@ func TestRemote_clientBuilderPlainHTTP(t *testing.T) {
 			t.Fatal("no plain HTTP request reached localhost")
 		}
 
-		reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+		reg, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRegistry() error = %v", err)
 		}
@@ -180,7 +180,7 @@ func TestRemote_clientBuilderPlainHTTP(t *testing.T) {
 		server := newBlobServer(t, true, "", &log)
 		host := localhostAddress(t, server)
 		opts := Remote{Insecure: true, plainHTTP: HTTPSEnabled}
-		repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+		repo, err := opts.NewRepository(host+"/repo", Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v", err)
 		}
@@ -192,7 +192,7 @@ func TestRemote_clientBuilderPlainHTTP(t *testing.T) {
 			t.Fatal("no HTTPS request reached localhost")
 		}
 
-		reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+		reg, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRegistry() error = %v", err)
 		}
@@ -228,7 +228,7 @@ func TestRemote_clientBuilderResolveDifferentPort(t *testing.T) {
 		}
 	}
 
-	reg, err := opts.NewRegistry(name+":5000", Common{}, logrus.New())
+	reg, err := opts.NewRegistry(name+":5000", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -269,7 +269,7 @@ func TestRemote_clientBuilderRegistryConfig(t *testing.T) {
 		t.Errorf("registry received Authorization %q, want the --registry-config credential", gotAuth)
 	}
 
-	reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+	reg, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -328,7 +328,7 @@ func TestRemote_clientBuilderIdentityToken(t *testing.T) {
 		resolveFlag: []string{fmt.Sprintf("localhost:%s:%s", serverURL.Port(), serverURL.Hostname())},
 		plainHTTP:   plainHTTPNotSpecified,
 	}
-	reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+	reg, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -484,7 +484,7 @@ func assertOriginScopedTransport(t *testing.T, raw any) {
 func fetchRedirectedBlob(t *testing.T, opts *Remote, registry *httptest.Server) {
 	t.Helper()
 	reference := serverHost(t, registry) + "/repo"
-	repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+	repo, err := opts.NewRepository(reference, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -505,7 +505,7 @@ func fetchRedirectedBlob(t *testing.T, opts *Remote, registry *httptest.Server) 
 
 func getRedirectedBlob(t *testing.T, opts *Remote, registry *httptest.Server) {
 	t.Helper()
-	reg, err := opts.NewRegistry(serverHost(t, registry), Common{}, logrus.New())
+	reg, err := opts.NewRegistry(serverHost(t, registry), Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -608,7 +608,7 @@ func TestRemote_clientBuilderDigestReference(t *testing.T) {
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
 
 	useClientBuilder(t)
-	_, gotErr := opts.NewRepository(reference, Common{}, logrus.New())
+	_, gotErr := opts.NewRepository(reference, Common{}, slog.New(slog.DiscardHandler))
 	if gotErr == nil {
 		t.Fatal("NewRepository() error = nil, want an invalid reference")
 	}
@@ -667,7 +667,7 @@ func TestRemote_blobUploadUsesHTTP11(t *testing.T) {
 
 			useClientBuilder(t)
 			opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified}
-			repo, err := opts.NewRepository(serverHost(t, server)+"/repo", Common{}, logrus.New())
+			repo, err := opts.NewRepository(serverHost(t, server)+"/repo", Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("NewRepository() error = %v", err)
 			}
@@ -755,14 +755,14 @@ func TestRemote_clientBuilderInsecureFallsBackToPlainHTTP(t *testing.T) {
 			opts := tt.opts()
 			opts.warnOut = &warnings
 
-			repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+			repo, err := opts.NewRepository(host+"/repo", Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("NewRepository() error = %v", err)
 			}
 			if repo.Registry.PlainHTTP != tt.wantPlain {
 				t.Errorf("repository PlainHTTP = %v, want %v", repo.Registry.PlainHTTP, tt.wantPlain)
 			}
-			reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+			reg, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("NewRegistry() error = %v", err)
 			}
@@ -806,7 +806,7 @@ func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
 		return serverHost(t, server) // 127.0.0.1:<port>, not localhost
 	}
 	listTagsErr := func(opts *Remote, reference string) error {
-		repo, err := opts.NewRepository(reference, Common{}, logrus.New())
+		repo, err := opts.NewRepository(reference, Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			return err
 		}
@@ -821,7 +821,7 @@ func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "--plain-http") {
 			t.Fatalf("error = %v, want a refusal that suggests --plain-http", err)
 		}
-		if _, err := opts.NewRegistry(host, Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "--plain-http") {
+		if _, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "--plain-http") {
 			t.Fatalf("NewRegistry() error = %v, want a refusal that suggests --plain-http", err)
 		}
 		if gotAuth != "" {
@@ -891,7 +891,7 @@ func TestRemote_insecureFallbackRefusesHeaders(t *testing.T) {
 					plainHTTP: plainHTTP,
 					warnOut:   io.Discard,
 				}
-				repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+				repo, err := opts.NewRepository(host+"/repo", Common{}, slog.New(slog.DiscardHandler))
 				if err != nil {
 					return err
 				}
@@ -936,7 +936,7 @@ func TestRemote_insecureLocalhostSendsCredentials(t *testing.T) {
 	host := localhostAddress(t, server)
 	var warnings bytes.Buffer
 	opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
-	repo, err := opts.NewRepository(host+"/repo", Common{}, logrus.New())
+	repo, err := opts.NewRepository(host+"/repo", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}

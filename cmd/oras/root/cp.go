@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +31,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
-	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
 	"oras.land/oras/cmd/oras/internal/command"
@@ -202,7 +202,7 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, src, dst, opts, true)
 }
 
-func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, rootInSource bool) error {
+func copyAndFinalize(ctx context.Context, logger *slog.Logger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, rootInSource bool) error {
 	warnIfCopyReplacesIndex(ctx, logger, src, dst, opts)
 	desc, summary, err := doCopy(ctx, logger, statusHandler, src, dst, opts)
 	if err != nil {
@@ -252,7 +252,7 @@ func copyAndFinalize(ctx context.Context, logger logrus.FieldLogger, statusHandl
 // manifest, as copying one platform with --platform does. Like the copy itself
 // it resolves the source with the selected platform. Every lookup is advisory:
 // a failure is logged at debug level and the copy goes on.
-func warnIfCopyReplacesIndex(ctx context.Context, logger logrus.FieldLogger, src oras.ReadOnlyTarget, dst oras.ReadOnlyTarget, opts *copyOptions) {
+func warnIfCopyReplacesIndex(ctx context.Context, logger *slog.Logger, src oras.ReadOnlyTarget, dst oras.ReadOnlyTarget, opts *copyOptions) {
 	if opts.referrersOnly {
 		// No destination tag is updated.
 		return
@@ -276,7 +276,7 @@ func warnIfCopyReplacesIndex(ctx context.Context, logger logrus.FieldLogger, src
 	}
 	root, err := oras.Resolve(ctx, src, opts.From.Reference, resolveOpts)
 	if err != nil {
-		logger.Debugf("failed to resolve source %q: %v", opts.From.Reference, err)
+		logger.Debug(fmt.Sprintf("failed to resolve source %q: %v", opts.From.Reference, err))
 		return
 	}
 	if descriptor.IsIndex(root) {
@@ -289,7 +289,7 @@ func warnIfCopyReplacesIndex(ctx context.Context, logger logrus.FieldLogger, src
 }
 
 // copyMultiplePlatforms handles copying when multiple platforms are specified
-func copyMultiplePlatforms(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) error {
+func copyMultiplePlatforms(ctx context.Context, logger *slog.Logger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) error {
 	// Resolve the source reference to get the root descriptor
 	resolveOpts := oras.DefaultResolveOptions
 	// We don't set TargetPlatform here since we want to get the full index/list
@@ -349,7 +349,7 @@ func filterManifestByPlatform(ctx context.Context, src oras.ReadOnlyGraphTarget,
 	return selection.Content, selection.Index, selection.Kept, nil
 }
 
-func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, root ocispec.Descriptor, originalIndexContent []byte, kept []int) error {
+func doMultipleCopy(ctx context.Context, logger *slog.Logger, statusHandler status.CopyHandler, metadataHandler metadata.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions, root ocispec.Descriptor, originalIndexContent []byte, kept []int) error {
 	// The user-facing source reference is unchanged: only the reference used to
 	// copy the subset index differs when the source was named by digest.
 	filteredSource, reference, err := copyutil.SubsetSource(src, root, originalIndexContent, kept, opts.From.Reference)
@@ -370,7 +370,7 @@ func doMultipleCopy(ctx context.Context, logger logrus.FieldLogger, statusHandle
 	return copyAndFinalize(ctx, logger, statusHandler, metadataHandler, filteredSource, dst, opts, false)
 }
 
-func doCopy(ctx context.Context, logger logrus.FieldLogger, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
+func doCopy(ctx context.Context, logger *slog.Logger, copyHandler status.CopyHandler, src oras.ReadOnlyGraphTarget, dst oras.GraphTarget, opts *copyOptions) (desc ocispec.Descriptor, summary model.CopySummary, err error) {
 	// Prepare copy options
 	extendedCopyGraphOptions := oras.DefaultExtendedCopyGraphOptions
 	extendedCopyGraphOptions.Concurrency = opts.Concurrency.Concurrency

@@ -19,13 +19,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/sirupsen/logrus"
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
 	"oras.land/oras/cmd/oras/internal/option"
 )
@@ -103,7 +103,7 @@ func renderAttachGolden(t *testing.T) string {
 func renderManifestFetchGolden(t *testing.T) string {
 	t.Helper()
 	var buf bytes.Buffer
-	handler := NewManifestFetchHandler(&buf, logrus.New())
+	handler := NewManifestFetchHandler(&buf, slog.New(slog.DiscardHandler))
 	if err := handler.OnFetched(
 		"localhost:5000/test",
 		goldenManifestDesc(),

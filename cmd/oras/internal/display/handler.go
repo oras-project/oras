@@ -17,10 +17,10 @@ package display
 
 import (
 	"io"
+	"log/slog"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	fetcher "github.com/oras-project/oras-go/v3/content"
-	"github.com/sirupsen/logrus"
 
 	"oras.land/oras/cmd/oras/internal/display/content"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
@@ -125,7 +125,7 @@ func NewDiscoverHandler(out io.Writer, format option.Format, path string, rawRef
 }
 
 // NewManifestFetchHandler returns a manifest fetch handler.
-func NewManifestFetchHandler(out io.Writer, logger logrus.FieldLogger, format option.Format, outputDescriptor, pretty bool, outputPath string) (metadata.ManifestFetchHandler, content.ManifestFetchHandler, error) {
+func NewManifestFetchHandler(out io.Writer, logger *slog.Logger, format option.Format, outputDescriptor, pretty bool, outputPath string) (metadata.ManifestFetchHandler, content.ManifestFetchHandler, error) {
 	var metadataHandler metadata.ManifestFetchHandler
 	var contentHandler content.ManifestFetchHandler
 

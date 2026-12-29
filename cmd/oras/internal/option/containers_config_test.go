@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -42,9 +43,9 @@ import (
 	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
-	"github.com/sirupsen/logrus"
-	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/spf13/cobra"
+	"oras.land/oras/internal/logutil"
+	"oras.land/oras/internal/logutil/logtest"
 )
 
 // useContainersConfig enables the containers configuration for the test and
@@ -112,7 +113,7 @@ location = "localhost:5000/real"
 func TestRemote_NewRepository_containersConfigRewrite(t *testing.T) {
 	useContainersConfig(t, rewriteRegistriesConf)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -132,7 +133,7 @@ func TestRemote_NewRepository_containersConfigRewrite(t *testing.T) {
 
 func TestRemote_containersConfigWarningDedup(t *testing.T) {
 	useContainersConfig(t, rewriteRegistriesConf)
-	logger, hook := test.NewNullLogger()
+	logger, hook := logtest.NewLogger(slog.LevelInfo)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
 	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logger)
 	if err != nil {
@@ -159,7 +160,7 @@ func TestRemote_NewRepository_containersConfigDisabled(t *testing.T) {
 	useContainersConfig(t, rewriteRegistriesConf)
 	t.Setenv(ContainersConfigEnv, "")
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -175,10 +176,10 @@ location = "blocked.example"
 blocked = true
 `)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	if _, err := opts.NewRepository("blocked.example/app", Common{}, logrus.New()); !errors.Is(err, remoteconfig.ErrRegistryBlocked) {
+	if _, err := opts.NewRepository("blocked.example/app", Common{}, slog.New(slog.DiscardHandler)); !errors.Is(err, remoteconfig.ErrRegistryBlocked) {
 		t.Errorf("NewRepository() error = %v, want %v", err, remoteconfig.ErrRegistryBlocked)
 	}
-	if _, err := opts.NewRegistry("blocked.example", Common{}, logrus.New()); !errors.Is(err, remoteconfig.ErrRegistryBlocked) {
+	if _, err := opts.NewRegistry("blocked.example", Common{}, slog.New(slog.DiscardHandler)); !errors.Is(err, remoteconfig.ErrRegistryBlocked) {
 		t.Errorf("NewRegistry() error = %v, want %v", err, remoteconfig.ErrRegistryBlocked)
 	}
 }
@@ -191,7 +192,7 @@ insecure = true
 token-flow = "oauth2"
 `)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	reg, err := opts.NewRegistry("secure.example", Common{}, logrus.New())
+	reg, err := opts.NewRegistry("secure.example", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -210,7 +211,7 @@ location = "bad.example"
 token-flow = "bogus"
 `)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	if _, err := opts.NewRegistry("bad.example", Common{}, logrus.New()); err == nil || !strings.Contains(err.Error(), "invalid token-flow") {
+	if _, err := opts.NewRegistry("bad.example", Common{}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "invalid token-flow") {
 		t.Errorf("NewRegistry() error = %v, want invalid token-flow", err)
 	}
 }
@@ -220,10 +221,10 @@ func TestRemote_containersConfigLoadError(t *testing.T) {
 	wantErr := errors.New("bad registries.conf")
 	setContainersConfigLoader(t, func() (*remoteconfig.Configs, error) { return nil, wantErr })
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	if _, err := opts.NewRepository("localhost:5000/app", Common{}, logrus.New()); !errors.Is(err, wantErr) {
+	if _, err := opts.NewRepository("localhost:5000/app", Common{}, slog.New(slog.DiscardHandler)); !errors.Is(err, wantErr) {
 		t.Errorf("NewRepository() error = %v, want %v", err, wantErr)
 	}
-	if _, err := opts.NewRegistry("localhost:5000", Common{}, logrus.New()); !errors.Is(err, wantErr) {
+	if _, err := opts.NewRegistry("localhost:5000", Common{}, slog.New(slog.DiscardHandler)); !errors.Is(err, wantErr) {
 		t.Errorf("NewRegistry() error = %v, want %v", err, wantErr)
 	}
 }
@@ -262,7 +263,7 @@ location = "%s/real"
 	if err := opts.parseCustomHeaders(); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -339,7 +340,7 @@ referrers-api = "unsupported"
 	ctx := context.Background()
 
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository(host+"/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository(host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -367,7 +368,7 @@ referrers-api = "unsupported"
 		t.Fatal(err)
 	}
 	opts = Remote{plainHTTP: plainHTTPNotSpecified, Configs: []string{configPath}}
-	repo, err = opts.NewRepository(host+"/app", Common{}, logrus.New())
+	repo, err = opts.NewRepository(host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -388,7 +389,7 @@ location = %q
 token-flow = "distribution"
 `, host))
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	reg, err := opts.NewRegistry(host, Common{}, logrus.New())
+	reg, err := opts.NewRegistry(host, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
@@ -404,7 +405,7 @@ token-flow = "distribution"
 func TestRemote_NewRepository_containersConfigInvalidReference(t *testing.T) {
 	useContainersConfig(t, "")
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	if _, err := opts.NewRepository("localhost:5000/INVALID", Common{}, logrus.New()); !errors.Is(err, errdef.ErrInvalidReference) {
+	if _, err := opts.NewRepository("localhost:5000/INVALID", Common{}, slog.New(slog.DiscardHandler)); !errors.Is(err, errdef.ErrInvalidReference) {
 		t.Errorf("NewRepository() error = %v, want %v", err, errdef.ErrInvalidReference)
 	}
 }
@@ -436,7 +437,7 @@ func TestRemote_containersConfigSharesAuthCache(t *testing.T) {
 	listTags := func(opts Remote) {
 		t.Helper()
 		opts.plainHTTP = plainHTTPNotSpecified
-		repo, err := opts.NewRepository(reference, common, logrus.New())
+		repo, err := opts.NewRepository(reference, common, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v", err)
 		}
@@ -456,7 +457,7 @@ func TestRemote_containersConfigSharesAuthCache(t *testing.T) {
 	}
 
 	opts := Remote{Username: "user", Secret: "password", plainHTTP: plainHTTPNotSpecified}
-	if _, err := opts.NewRegistry("localhost:"+u.Port(), common, logrus.New()); err != nil {
+	if _, err := opts.NewRegistry("localhost:"+u.Port(), common, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
 	if opts.authCaches != common.authCaches {
@@ -480,9 +481,7 @@ func TestRemote_containersConfigDebugScrubsOwnHeaders(t *testing.T) {
 	reference := "localhost:" + u.Port() + "/repo"
 
 	var log bytes.Buffer
-	logger := logrus.New()
-	logger.SetLevel(logrus.DebugLevel)
-	logger.SetOutput(&log)
+	logger := slog.New(logutil.NewTextHandler(&log, slog.LevelDebug))
 
 	fetch := func(headerName, value string) {
 		t.Helper()
@@ -522,10 +521,10 @@ func TestRemote_containersConfigMissingClientCert(t *testing.T) {
 		KeyFilePath:  filepath.Join(t.TempDir(), "missing.key"),
 		plainHTTP:    plainHTTPNotSpecified,
 	}
-	if _, err := opts.NewRepository("example.com/app", Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewRepository("example.com/app", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("NewRepository() error = nil, want a missing client certificate error")
 	}
-	if _, err := opts.NewRegistry("example.com", Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewRegistry("example.com", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("NewRegistry() error = nil, want a missing client certificate error")
 	}
 }
@@ -533,10 +532,10 @@ func TestRemote_containersConfigMissingClientCert(t *testing.T) {
 func TestRemote_containersConfigResolveError(t *testing.T) {
 	useContainersConfig(t, "")
 	opts := Remote{resolveFlag: []string{"not-a-resolve-flag"}, plainHTTP: plainHTTPNotSpecified}
-	if _, err := opts.NewRepository("localhost:5000/app", Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewRepository("localhost:5000/app", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("NewRepository() error = nil, want a --resolve parse error")
 	}
-	if _, err := opts.NewRegistry("localhost:5000", Common{}, logrus.New()); err == nil {
+	if _, err := opts.NewRegistry("localhost:5000", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("NewRegistry() error = nil, want a --resolve parse error")
 	}
 }
@@ -550,10 +549,10 @@ func TestRemote_containersConfigCredentialStoreError(t *testing.T) {
 
 	t.Run("empty CLI credential fails when the store cannot be opened", func(t *testing.T) {
 		opts := Remote{Configs: []string{invalidConfig}, plainHTTP: plainHTTPNotSpecified}
-		if _, err := opts.NewRepository("localhost:5000/app", Common{}, logrus.New()); err == nil {
+		if _, err := opts.NewRepository("localhost:5000/app", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 			t.Fatal("NewRepository() error = nil, want the credential store error")
 		}
-		if _, err := opts.NewRegistry("localhost:5000", Common{}, logrus.New()); err == nil {
+		if _, err := opts.NewRegistry("localhost:5000", Common{}, slog.New(slog.DiscardHandler)); err == nil {
 			t.Fatal("NewRegistry() error = nil, want the credential store error")
 		}
 	})
@@ -565,7 +564,7 @@ func TestRemote_containersConfigCredentialStoreError(t *testing.T) {
 			Configs:   []string{invalidConfig},
 			plainHTTP: plainHTTPNotSpecified,
 		}
-		repo, err := opts.NewRepository("registry.example/app", Common{}, logrus.New())
+		repo, err := opts.NewRepository("registry.example/app", Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v, want nil when a static credential is set", err)
 		}
@@ -599,7 +598,7 @@ func TestRemote_containersConfigCredentialStoreError(t *testing.T) {
 			Secret:    "cli-pass",
 			plainHTTP: plainHTTPNotSpecified,
 		}
-		repo, err := opts.NewRepository("registry.example/app", Common{}, logrus.New())
+		repo, err := opts.NewRepository("registry.example/app", Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v", err)
 		}
@@ -668,7 +667,7 @@ func TestRemote_containersRegistryConfigWithoutEnv(t *testing.T) {
 	useContainersConfig(t, rewriteRegistriesConf)
 	t.Setenv(ContainersConfigEnv, "")
 	opts := Remote{containersRegistryConfig: true, plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -703,7 +702,7 @@ location = %q
 insecure = true
 `, u.Host))
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -741,7 +740,7 @@ location = %q
 insecure = true
 `, u.Host))
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -763,7 +762,7 @@ location = "mirror.example"
 `)
 	opts := Remote{plainHTTP: plainHTTPEnabled}
 	props := repositoryProperties(t, "primary.example/app")
-	if _, err := opts.configuredClientBuilder(props, Common{}, logrus.New(), nil); err != nil {
+	if _, err := opts.configuredClientBuilder(props, Common{}, slog.New(slog.DiscardHandler), nil); err != nil {
 		t.Fatalf("configuredClientBuilder() error = %v", err)
 	}
 	if !props.Transport.PlainHTTP {
@@ -787,7 +786,7 @@ location = "localhost:5000"
 `)
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
 	props := repositoryProperties(t, "primary.example/app")
-	if _, err := opts.configuredClientBuilder(props, Common{}, logrus.New(), nil); err != nil {
+	if _, err := opts.configuredClientBuilder(props, Common{}, slog.New(slog.DiscardHandler), nil); err != nil {
 		t.Fatalf("configuredClientBuilder() error = %v", err)
 	}
 	if props.Transport.PlainHTTP {
@@ -819,7 +818,7 @@ insecure = true
 `, u.Host))
 	opts := Remote{plainHTTP: plainHTTPEnabled}
 	props := repositoryProperties(t, "primary.example/app")
-	if _, err := opts.configuredClientBuilder(props, Common{}, logrus.New(), nil); err != nil {
+	if _, err := opts.configuredClientBuilder(props, Common{}, slog.New(slog.DiscardHandler), nil); err != nil {
 		t.Fatalf("configuredClientBuilder() error = %v", err)
 	}
 	if len(props.Mirrors) != 1 {
@@ -1419,7 +1418,7 @@ location = %q
 insecure = true
 `, u.Host))
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -1473,7 +1472,7 @@ location = %q
 `, u.Host))
 	var warnings bytes.Buffer
 	opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
-	repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository(u.Host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v", err)
 	}
@@ -1512,7 +1511,7 @@ insecure = true
 `, host))
 	var warnings bytes.Buffer
 	opts := Remote{Insecure: true, Username: user, Secret: pass, plainHTTP: plainHTTPNotSpecified, warnOut: &warnings}
-	repo, err := opts.NewRepository(host+"/app", Common{}, logrus.New())
+	repo, err := opts.NewRepository(host+"/app", Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewRepository() error = %v, want credentials allowed for a host registries.conf marks insecure", err)
 	}
@@ -1546,7 +1545,7 @@ insecure = true
 	for _, insecureFlag := range []bool{false, true} {
 		opts := Remote{Insecure: insecureFlag, plainHTTP: plainHTTPNotSpecified}
 		opts.ForceTLS()
-		repo, err := opts.NewRepository(u.Host+"/app", Common{}, logrus.New())
+		repo, err := opts.NewRepository(u.Host+"/app", Common{}, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatalf("NewRepository() error = %v", err)
 		}
