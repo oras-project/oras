@@ -41,8 +41,8 @@ func TestCommandExamples(t *testing.T) {
 		}
 		// Commands with subcommands are parents in the CLI tree, and hidden or
 		// deprecated commands are not shown; none of them has examples of its
-		// own.
-		if len(cmd.Commands()) > 0 || !cmd.IsAvailableCommand() {
+		// own. Cobra's generated help command is not an ORAS command either.
+		if len(cmd.Commands()) > 0 || !cmd.IsAvailableCommand() || cmd.Name() == "help" {
 			return
 		}
 		t.Run(cmd.CommandPath(), func(t *testing.T) {
@@ -207,6 +207,57 @@ func TestGroupHelp(t *testing.T) {
 			}
 			if strings.Contains(got, " [command] [flags]") {
 				t.Errorf("Execute() output = %q, want a single usage line", got)
+			}
+		})
+	}
+}
+
+func TestHelpTopics(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+		dont []string
+	}{
+		{
+			name: "unknown root topic",
+			args: []string{"help", "pussh"},
+			want: []string{"Unknown help topic [`pussh`]", "Available Commands:"},
+			dont: []string{`unknown command "pussh"`},
+		},
+		{
+			name: "known topic",
+			args: []string{"help", "push"},
+			want: []string{"Push files"},
+			dont: []string{"Unknown help topic"},
+		},
+		{
+			name: "root help",
+			args: []string{"help"},
+			want: []string{"Available Commands:"},
+			dont: []string{"Unknown help topic"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := New()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(tt.args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			got := out.String()
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("Execute() output = %q, want it to contain %q", got, want)
+				}
+			}
+			for _, dont := range tt.dont {
+				if strings.Contains(got, dont) {
+					t.Errorf("Execute() output = %q, want it not to contain %q", got, dont)
+				}
 			}
 		})
 	}

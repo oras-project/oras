@@ -16,6 +16,7 @@ limitations under the License.
 package errors
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"

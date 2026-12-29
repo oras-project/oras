@@ -182,6 +182,7 @@ When a repository fails, the run stops and that repository is restored to the ta
 
 	// required flags
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "path to the target output, either a tar archive (*.tar) or a directory")
+	_ = cmd.MarkFlagRequired("output")
 	// optional flags
 	cmd.Flags().BoolVarP(&opts.includeReferrers, "include-referrers", "", false, "back up the artifact with its referrers (e.g., attestations, SBOMs)")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the backup process, fetching only manifests and without writing the output")

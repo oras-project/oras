@@ -62,5 +62,7 @@ func New() *cobra.Command {
 		manifest.Cmd(),
 		repo.Cmd(),
 	)
-	return command.Group(cmd)
+	cmd = command.Group(cmd)
+	command.PreserveUnknownHelpTopic(cmd)
+	return cmd
 }

@@ -137,6 +137,7 @@ func attachCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
+	_ = cmd.MarkFlagRequired("artifact-type")
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "`path` of image config file")
 	opts.FlagDescription = "attach to an arch-specific subject"
 	opts.Concurrency.Concurrency = 5

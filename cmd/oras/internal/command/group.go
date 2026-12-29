@@ -38,6 +38,30 @@ func Group(cmd *cobra.Command) *cobra.Command {
 	return cmd
 }
 
+// PreserveUnknownHelpTopic restores Cobra's "Unknown help topic" report for a
+// root command made runnable by [Group]. Cobra's default help command reports
+// an unknown topic when Command.Find fails. A runnable root has Args set, so
+// Find no longer fails and the help command would print the root help instead.
+func PreserveUnknownHelpTopic(root *cobra.Command) {
+	root.InitDefaultHelpCmd()
+	for _, cmd := range root.Commands() {
+		if cmd.Name() != "help" {
+			continue
+		}
+		defaultRun := cmd.Run
+		cmd.Run = func(cmd *cobra.Command, args []string) {
+			found, remaining, _ := cmd.Root().Find(args)
+			if found == cmd.Root() && len(remaining) > 0 {
+				cmd.Printf("Unknown help topic %#q\n", args)
+				cobra.CheckErr(cmd.Root().Usage())
+				return
+			}
+			defaultRun(cmd, args)
+		}
+		return
+	}
+}
+
 // preserveUsageLine keeps the usage line of a command with subcommands as it
 // was before making the command runnable. Cobra prints both the runnable usage
 // line and the subcommand usage line for a runnable command with subcommands,
