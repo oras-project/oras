@@ -18,11 +18,14 @@ limitations under the License.
 package root
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+
+	orasio "oras.land/oras/internal/io"
 )
 
 func Test_checkBackupOutput_readOnly(t *testing.T) {
@@ -79,4 +82,78 @@ func Test_checkBackupOutput_readOnly(t *testing.T) {
 			t.Fatalf("checkBackupOutput() error = %v, want %v", err, fs.ErrPermission)
 		}
 	})
+}
+
+func Test_finalizeBackupOutput_readOnlyDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+
+	dstRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dstRoot, "blob"), []byte("blob"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	opts := &backupOptions{
+		outputFormat: outputFormatTar,
+		output:       filepath.Join(dir, "backup.tar"),
+	}
+	if err := os.WriteFile(opts.output, []byte("old content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	if _, err := finalizeBackupOutput(dstRoot, opts, &mockLogger{}, &mockBackupHandler{}); err != nil {
+		t.Fatalf("finalizeBackupOutput() error = %v", err)
+	}
+	var want bytes.Buffer
+	if err := orasio.TarDirectory(&want, dstRoot); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(opts.output); err != nil || !bytes.Equal(got, want.Bytes()) {
+		t.Errorf("backup.tar = %q, %v, want the new archive", got, err)
+	}
+}
+
+func Test_finalizeBackupOutput_unreadableSource(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+
+	for name, dirMode := range map[string]fs.FileMode{
+		"writable directory":  0700,
+		"read-only directory": 0500,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dstRoot := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dstRoot, "blob"), []byte("blob"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dstRoot, "unreadable"), []byte("blob"), 0000); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			opts := &backupOptions{
+				outputFormat: outputFormatTar,
+				output:       filepath.Join(dir, "backup.tar"),
+			}
+			if err := os.WriteFile(opts.output, []byte("old content"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, dirMode); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+			if _, err := finalizeBackupOutput(dstRoot, opts, &mockLogger{}, &mockBackupHandler{}); !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("finalizeBackupOutput() error = %v, want %v", err, fs.ErrPermission)
+			}
+			if got, err := os.ReadFile(opts.output); err != nil || string(got) != "old content" {
+				t.Errorf("backup.tar = %q, %v, want the original content", got, err)
+			}
+		})
+	}
 }

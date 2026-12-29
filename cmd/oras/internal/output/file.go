@@ -19,10 +19,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // WriteFile writes the content produced by write to the file at path.
@@ -40,6 +42,20 @@ import (
 //     (e.g. the directory is not writable), the error is returned and the
 //     file is left untouched.
 func WriteFile(path string, write func(io.Writer) error) error {
+	return writeFile(path, write, false)
+}
+
+// WriteOrOverwriteFile is like WriteFile, but an existing file that can be
+// written and not replaced, e.g. in a read-only directory or when it is
+// bind-mounted, is overwritten in place. The content is always written to a
+// temporary file first, so write is called only once, and the existing file is
+// left untouched if it fails. If overwriting the existing file fails halfway,
+// the temporary file is kept and named in the error.
+func WriteOrOverwriteFile(path string, write func(io.Writer) error) error {
+	return writeFile(path, write, true)
+}
+
+func writeFile(path string, write func(io.Writer) error, canOverwrite bool) error {
 	target := path
 	info, err := os.Lstat(path)
 	switch {
@@ -65,6 +81,9 @@ func WriteFile(path string, write func(io.Writer) error) error {
 		return writeInPlace(target, write)
 	}
 
+	// only an existing file can be overwritten
+	canOverwrite = canOverwrite && info != nil
+
 	// the kernel applies the umask to the requested 0666 mode
 	file, err := createTempFile(filepath.Dir(target))
 	if err != nil {
@@ -72,8 +91,17 @@ func WriteFile(path string, write func(io.Writer) error) error {
 		// temporary file, which the user never asked for
 		var pathErr *fs.PathError
 		if errors.As(err, &pathErr) {
-			return &fs.PathError{Op: pathErr.Op, Path: path, Err: pathErr.Err}
+			err = &fs.PathError{Op: pathErr.Op, Path: path, Err: pathErr.Err}
 		}
+	}
+	var replaceErr error // why the file cannot be replaced
+	if canOverwrite && isNotReplaceable(err) {
+		replaceErr = err
+		if file, err = os.CreateTemp("", "oras-tmp-*"); err != nil {
+			err = fmt.Errorf("failed to replace %s: %w; failed to create a temporary file: %w", path, replaceErr, err)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	committed := false
@@ -84,25 +112,90 @@ func WriteFile(path string, write func(io.Writer) error) error {
 		}
 	}()
 
-	if info != nil {
-		if err := file.Chmod(info.Mode().Perm()); err != nil {
-			return err
+	if info != nil && replaceErr == nil {
+		if err := chmod(file, info.Mode().Perm()); err != nil {
+			if !canOverwrite || !isNotReplaceable(err) {
+				return err
+			}
+			// e.g. a file system that does not support permissions
+			replaceErr = err
 		}
 	}
 	if err := write(file); err != nil {
 		return err
 	}
-	if err := file.Sync(); err != nil {
-		return err
+	if replaceErr == nil {
+		if err := file.Sync(); err != nil {
+			return err
+		}
 	}
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), target); err != nil {
+	if replaceErr == nil {
+		err := rename(file.Name(), target)
+		if err == nil {
+			committed = true
+			return nil
+		}
+		if !canOverwrite || !isNotReplaceable(err) {
+			return err
+		}
+		replaceErr = err
+	}
+	if truncated, err := overwriteFile(target, file.Name()); err != nil {
+		err = fmt.Errorf("failed to replace %s: %w; failed to overwrite it: %w", path, replaceErr, err)
+		if truncated {
+			// the temporary file is the only complete content left
+			committed = true
+			err = fmt.Errorf("%w; the complete new content is kept in %s", err, file.Name())
+		}
 		return err
 	}
-	committed = true
 	return nil
+}
+
+// variables so that tests can make them fail
+var (
+	rename = os.Rename
+	chmod  = (*os.File).Chmod
+)
+
+// isNotReplaceable reports whether err may come from a file that cannot be
+// replaced, although it may be writable.
+func isNotReplaceable(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EBUSY)
+}
+
+// overwriteFile overwrites the content of the file at dst with the content of
+// the file at src. dst is not changed unless both files can be opened, and
+// truncated reports whether its old content is gone. If the copy fails, dst is
+// left empty, so that partial content is not mistaken for the whole.
+func overwriteFile(dst, src string) (truncated bool, err error) {
+	srcFile, err := os.Open(src)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = srcFile.Close() }()
+	dstFile, err := os.OpenFile(dst, os.O_WRONLY, 0)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if cerr := dstFile.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	if err := dstFile.Truncate(0); err != nil {
+		return false, err
+	}
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		return true, errors.Join(err, dstFile.Truncate(0))
+	}
+	if err := dstFile.Sync(); err != nil {
+		return true, errors.Join(err, dstFile.Truncate(0))
+	}
+	return true, nil
 }
 
 // writeInPlace opens path for writing without replacing it and streams the

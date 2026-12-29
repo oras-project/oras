@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -49,6 +50,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
@@ -1106,21 +1108,10 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 	// A failed print must not discard the backup, so report it after the
 	// archive is written.
 	printErr = metadataHandler.OnTarExporting(opts.output)
-	tarFile, err := os.Create(opts.output)
+	err := output.WriteOrOverwriteFile(opts.output, func(w io.Writer) error {
+		return orasio.TarDirectory(w, dstRoot)
+	})
 	if err != nil {
-		return printErr, fmt.Errorf("failed to create output file %s: %w", opts.output, err)
-	}
-	defer func() {
-		err := tarFile.Close()
-		if returnErr == nil {
-			returnErr = err
-		}
-	}()
-	if err := orasio.TarDirectory(tarFile, dstRoot); err != nil {
-		// remove the output file in case of error
-		if err := os.Remove(opts.output); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			logger.Debugf("failed to remove output file %s: %v", opts.output, err)
-		}
 		return printErr, fmt.Errorf("failed to create tar archive at %s: %w", opts.output, err)
 	}
 	fi, err := os.Stat(opts.output)
