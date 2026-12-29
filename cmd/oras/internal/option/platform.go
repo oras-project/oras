@@ -148,7 +148,7 @@ type SourcePlatform struct {
 
 // ApplyFlags applies flags to a command flag set.
 func (opts *SourcePlatform) ApplyFlags(fs *pflag.FlagSet) {
-	fs.StringArrayVarP(&opts.sourcePlatforms, "artifact-platform", "", nil, "set the platform of a manifest added to the index in the form of `<source>=os[/arch][/variant][:os_version]`, repeatable")
+	fs.StringArrayVarP(&opts.sourcePlatforms, "artifact-platform", "", nil, "set the platform of a manifest added to the index in the form of `<source>=os/arch[/variant][:os_version]`, repeatable")
 	MarkExperimental(fs, "artifact-platform")
 }
 
@@ -159,11 +159,16 @@ func (opts *SourcePlatform) Parse(*cobra.Command) error {
 		// neither a tag nor a digest can contain "="
 		source, platformStr, ok := strings.Cut(value, "=")
 		if !ok || source == "" {
-			return fmt.Errorf("invalid --artifact-platform %q: expected format <source>=os[/arch][/variant][:os_version]", value)
+			return fmt.Errorf("invalid --artifact-platform %q: expected format <source>=os/arch[/variant][:os_version]", value)
 		}
 		platform, err := parsePlatform(platformStr)
 		if err != nil {
 			return fmt.Errorf("invalid --artifact-platform %q: %w", value, err)
+		}
+		// parsePlatform defaults to the architecture of the host, which must not
+		// be recorded in an index
+		if osArch, _, _ := strings.Cut(platformStr, ":"); !strings.Contains(osArch, "/") {
+			return fmt.Errorf("invalid --artifact-platform %q: architecture is required", value)
 		}
 		if existing, ok := opts.SourcePlatforms[source]; ok && !reflect.DeepEqual(existing, platform) {
 			return fmt.Errorf("--artifact-platform sets more than one platform for %s", source)

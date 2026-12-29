@@ -270,9 +270,10 @@ oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty
 
 ```
 
-The `--artifact-platform <source>=os[/arch][/variant][:os_version]` option sets the `platform` of a manifest in the index. It can be repeated, and `oras manifest index update` supports it for the manifests given by `--add`:
+The `--artifact-platform <source>=os/arch[/variant][:os_version]` option sets the `platform` of a manifest in the index. It can be repeated, and `oras manifest index update` supports it for the manifests given by `--add`:
 
 - `<source>` is the tag or digest exactly as given on the command line. An error is returned if it is not one of the manifests to add.
+- The architecture is required, so that the index does not depend on the host that creates it.
 - The given platform overrides the platform found in the config of the manifest. A manifest without the option gets its platform from its config, if there is one.
 - An error is returned if different platforms are given for the same manifest, even if one is given by tag and the other by digest.
 - `oras manifest index update` returns an error if the manifest is already in the index with a different platform or without one. Use `--remove` together with `--add` to replace the entry.

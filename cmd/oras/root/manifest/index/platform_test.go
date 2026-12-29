@@ -130,6 +130,8 @@ func Test_createCmd_artifactPlatform_invalid(t *testing.T) {
 		{"no source", []string{"amd", "--artifact-platform", "linux/amd64"}, "expected format <source>=os"},
 		{"empty source", []string{"amd", "--artifact-platform", "=linux/amd64"}, "expected format <source>=os"},
 		{"empty platform", []string{"amd", "--artifact-platform", "amd="}, "OS cannot be empty"},
+		{"no architecture", []string{"amd", "--artifact-platform", "amd=linux"}, "architecture is required"},
+		{"no architecture with os version", []string{"amd", "--artifact-platform", "amd=windows:10.0/1"}, "architecture is required"},
 		{"unknown source", []string{"amd", "--artifact-platform", "arm=linux/arm64"}, "arm is not one of the manifests to add"},
 		{"conflict for one source", []string{"amd", "--artifact-platform", "amd=linux/amd64", "--artifact-platform", "amd=linux/arm64"}, "more than one platform for amd"},
 		{"conflict for one manifest", []string{"amd", amd, "--artifact-platform", "amd=linux/amd64", "--artifact-platform", amd + "=linux/arm64"}, "sets both linux/amd64 and linux/arm64 for the manifest " + amd},
