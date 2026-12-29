@@ -28,7 +28,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -1109,18 +1108,9 @@ func finalizeBackupOutput(dstRoot string, opts *backupOptions, logger logrus.Fie
 	// A failed print must not discard the backup, so report it after the
 	// archive is written.
 	printErr = metadataHandler.OnTarExporting(opts.output)
-	writeTar := func(w io.Writer) error {
+	err := output.WriteOrOverwriteFile(opts.output, func(w io.Writer) error {
 		return orasio.TarDirectory(w, dstRoot)
-	}
-	err := output.WriteFile(opts.output, writeTar)
-	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EBUSY) {
-		// The file may be writable but not replaceable, e.g. in a read-only
-		// directory or when bind-mounted, so overwrite it in place.
-		var tarFile *os.File
-		if tarFile, err = os.Create(opts.output); err == nil {
-			err = errors.Join(writeTar(tarFile), tarFile.Close())
-		}
-	}
+	})
 	if err != nil {
 		return printErr, fmt.Errorf("failed to create tar archive at %s: %w", opts.output, err)
 	}
