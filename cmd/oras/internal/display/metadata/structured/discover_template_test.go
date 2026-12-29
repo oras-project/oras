@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 const referrerDigest = "sha256:9f6ad1a2d9ec1d0e4b5b1f9f6c9c9a4c6e9f1d4b7a2c5e8f1a4d7b0c3e6f9a2d"
@@ -33,13 +34,13 @@ var testReferrer = ocispec.Descriptor{
 }
 
 func TestNewDiscoverHandler(t *testing.T) {
-	if got := NewDiscoverHandler(&bytes.Buffer{}, testDescriptor, "localhost:5000/test", "{{.reference}}"); got == nil {
+	if got := NewDiscoverHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}"), testDescriptor, "localhost:5000/test"); got == nil {
 		t.Fatal("NewDiscoverHandler() returned nil")
 	}
 }
 
 func TestDiscoverHandler_OnDiscovered(t *testing.T) {
-	handler := NewDiscoverHandler(&bytes.Buffer{}, testDescriptor, "localhost:5000/test", "{{.reference}}")
+	handler := NewDiscoverHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}"), testDescriptor, "localhost:5000/test")
 
 	// the root is a known subject, so its referrer is accepted
 	if err := handler.OnDiscovered(testReferrer, testDescriptor); err != nil {
@@ -55,8 +56,8 @@ func TestDiscoverHandler_OnDiscovered(t *testing.T) {
 	}
 }
 
-func TestDiscoverHandler_OnDiscovered_unknownSubject(t *testing.T) {
-	handler := NewDiscoverHandler(&bytes.Buffer{}, testDescriptor, "localhost:5000/test", "{{.reference}}")
+func TestDiscoverHandler_OnDiscovered_unknownSubject_template(t *testing.T) {
+	handler := NewDiscoverHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}"), testDescriptor, "localhost:5000/test")
 
 	unknown := testDescriptor
 	unknown.Digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -70,9 +71,9 @@ func TestDiscoverHandler_OnDiscovered_unknownSubject(t *testing.T) {
 	}
 }
 
-func TestDiscoverHandler_Render(t *testing.T) {
+func TestDiscoverHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewDiscoverHandler(buf, testDescriptor, "localhost:5000/test", "{{.reference}}|{{len .referrers}}")
+	handler := NewDiscoverHandler(buf, output.TemplateEncoder("{{.reference}}|{{len .referrers}}"), testDescriptor, "localhost:5000/test")
 
 	if err := handler.OnDiscovered(testReferrer, testDescriptor); err != nil {
 		t.Fatalf("OnDiscovered() error = %v, want nil", err)
@@ -88,7 +89,7 @@ func TestDiscoverHandler_Render(t *testing.T) {
 }
 
 func TestDiscoverHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewDiscoverHandler(&bytes.Buffer{}, testDescriptor, "localhost:5000/test", "{{.reference")
+	handler := NewDiscoverHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference"), testDescriptor, "localhost:5000/test")
 	if err := handler.Render(); err == nil {
 		t.Error("Render() error = nil, want an error for an unparsable template")
 	}

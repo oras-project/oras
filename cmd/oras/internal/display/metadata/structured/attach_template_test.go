@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
@@ -21,9 +21,8 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
-
-const testDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 var testDescriptor = ocispec.Descriptor{
 	MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -32,14 +31,14 @@ var testDescriptor = ocispec.Descriptor{
 }
 
 func TestNewAttachHandler(t *testing.T) {
-	if got := NewAttachHandler(&bytes.Buffer{}, "{{.reference}}"); got == nil {
+	if got := NewAttachHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}")); got == nil {
 		t.Fatal("NewAttachHandler() returned nil")
 	}
 }
 
-func TestAttachHandler_Render(t *testing.T) {
+func TestAttachHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewAttachHandler(buf, "{{.reference}} {{.size}}").(*AttachHandler)
+	handler := NewAttachHandler(buf, output.TemplateEncoder("{{.reference}} {{.size}}")).(*AttachHandler)
 
 	if err := handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, testDescriptor, ocispec.Descriptor{}); err != nil {
 		t.Fatal(err)
@@ -58,7 +57,7 @@ func TestAttachHandler_Render(t *testing.T) {
 }
 
 func TestAttachHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewAttachHandler(&bytes.Buffer{}, "{{.reference")
+	handler := NewAttachHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference"))
 	if err := handler.OnAttached(&option.Target{Path: "localhost:5000/test"}, testDescriptor, ocispec.Descriptor{}); err != nil {
 		t.Fatal(err)
 	}

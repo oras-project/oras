@@ -13,21 +13,23 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
 	"encoding/json"
 	"slices"
 	"testing"
+
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
-func TestRepoListHandler_Render(t *testing.T) {
+func TestRepoTagsHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoListHandler(buf, "localhost:5000")
-	for _, repo := range []string{"team/app", "team/app/sub", "library/nginx"} {
-		if err := handler.OnRepositoryListed(repo); err != nil {
-			t.Fatalf("OnRepositoryListed(%q) error = %v, want nil", repo, err)
+	handler := NewRepoTagsHandler(buf, output.PrintPrettyJSON, "localhost:5000", "team/alpha")
+	for _, tag := range []string{"v1.0.0", "latest", "v2.0.0"} {
+		if err := handler.OnTagListed(tag); err != nil {
+			t.Fatalf("OnTagListed(%q) error = %v, want nil", tag, err)
 		}
 	}
 	if err := handler.Render(); err != nil {
@@ -35,25 +37,20 @@ func TestRepoListHandler_Render(t *testing.T) {
 	}
 
 	var result struct {
-		Registry     string   `json:"registry"`
-		Repositories []string `json:"repositories"`
+		Tags []string `json:"tags"`
 	}
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
 		t.Fatalf("Render() produced invalid JSON: %v", err)
 	}
-	if result.Registry != "localhost:5000" {
-		t.Errorf("Render() registry = %q, want %q", result.Registry, "localhost:5000")
-	}
-	// JSON output lists full repository names, in the order they were listed.
-	want := []string{"team/app", "team/app/sub", "library/nginx"}
-	if !slices.Equal(result.Repositories, want) {
-		t.Errorf("Render() repositories = %v, want %v", result.Repositories, want)
+	want := []string{"v1.0.0", "latest", "v2.0.0"}
+	if !slices.Equal(result.Tags, want) {
+		t.Errorf("Render() tags = %v, want %v", result.Tags, want)
 	}
 }
 
-func TestRepoListHandler_Render_empty(t *testing.T) {
+func TestRepoTagsHandler_Render_empty(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoListHandler(buf, "localhost:5000")
+	handler := NewRepoTagsHandler(buf, output.PrintPrettyJSON, "localhost:5000", "team/alpha")
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v, want nil", err)
 	}
@@ -62,7 +59,7 @@ func TestRepoListHandler_Render_empty(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &result); err != nil {
 		t.Fatalf("Render() produced invalid JSON: %v", err)
 	}
-	if got := string(result["repositories"]); got != "[]" {
-		t.Errorf("Render() repositories = %s, want []", got)
+	if got := string(result["tags"]); got != "[]" {
+		t.Errorf("Render() tags = %s, want []", got)
 	}
 }

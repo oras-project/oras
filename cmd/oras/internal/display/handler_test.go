@@ -17,6 +17,7 @@ package display
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -30,9 +31,9 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/content"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/metadata/descriptor"
-	"oras.land/oras/cmd/oras/internal/display/metadata/json"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/display/metadata/structured"
 	"oras.land/oras/cmd/oras/internal/display/metadata/table"
-	"oras.land/oras/cmd/oras/internal/display/metadata/template"
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/display/metadata/tree"
 	"oras.land/oras/cmd/oras/internal/display/status"
@@ -78,20 +79,20 @@ func TestNewPushHandler(t *testing.T) {
 			name:           "JSON",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
 			wantStatusType: reflect.TypeOf(&status.TextPushHandler{}),
-			wantMetaType:   reflect.TypeOf(&json.PushHandler{}),
+			wantMetaType:   reflect.TypeOf(&structured.PushHandler{}),
 		},
 		{
 			name:           "JSON with TTY",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
 			tty:            testTerminal{io.Discard},
 			wantStatusType: reflect.TypeOf(&status.TTYPushHandler{}),
-			wantMetaType:   reflect.TypeOf(&json.PushHandler{}),
+			wantMetaType:   reflect.TypeOf(&structured.PushHandler{}),
 		},
 		{
 			name:           "Go template",
 			format:         option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.name}}"},
 			wantStatusType: reflect.TypeOf(&status.TextPushHandler{}),
-			wantMetaType:   reflect.TypeOf(&template.PushHandler{}),
+			wantMetaType:   reflect.TypeOf(&structured.PushHandler{}),
 		},
 		{
 			name:      "unsupported format",
@@ -158,13 +159,13 @@ func TestNewAttachHandler(t *testing.T) {
 			name:           "json",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
 			wantStatusType: reflect.TypeOf((*status.TextPushHandler)(nil)),
-			wantMetaType:   reflect.TypeOf(json.NewAttachHandler(printer)),
+			wantMetaType:   reflect.TypeOf(structured.NewAttachHandler(printer, nil)),
 		},
 		{
 			name:           "template",
 			format:         option.Format{Type: option.FormatTypeGoTemplate.Name},
 			wantStatusType: reflect.TypeOf((*status.TextPushHandler)(nil)),
-			wantMetaType:   reflect.TypeOf(template.NewAttachHandler(printer, "")),
+			wantMetaType:   reflect.TypeOf(structured.NewAttachHandler(printer, nil)),
 		},
 		{
 			name:    "unsupported format",
@@ -229,13 +230,13 @@ func TestNewPullHandler(t *testing.T) {
 			name:           "json",
 			format:         option.Format{Type: option.FormatTypeJSON.Name},
 			wantStatusType: reflect.TypeOf((*status.TextPullHandler)(nil)),
-			wantMetaType:   reflect.TypeOf(json.NewPullHandler(printer, "")),
+			wantMetaType:   reflect.TypeOf(structured.NewPullHandler(printer, nil, "")),
 		},
 		{
 			name:           "template",
 			format:         option.Format{Type: option.FormatTypeGoTemplate.Name},
 			wantStatusType: reflect.TypeOf((*status.TextPullHandler)(nil)),
-			wantMetaType:   reflect.TypeOf(template.NewPullHandler(printer, "", "")),
+			wantMetaType:   reflect.TypeOf(structured.NewPullHandler(printer, nil, "")),
 		},
 		{
 			name:    "unsupported format",
@@ -349,12 +350,12 @@ func TestNewRepoTagsHandler(t *testing.T) {
 		{
 			name:     "json",
 			format:   option.Format{Type: option.FormatTypeJSON.Name},
-			wantType: reflect.TypeOf(json.NewRepoTagsHandler(out, "", "")),
+			wantType: reflect.TypeOf(structured.NewRepoTagsHandler(out, nil, "", "")),
 		},
 		{
 			name:     "template",
 			format:   option.Format{Type: option.FormatTypeGoTemplate.Name},
-			wantType: reflect.TypeOf(template.NewRepoTagsHandler(out, "", "", "")),
+			wantType: reflect.TypeOf(structured.NewRepoTagsHandler(out, nil, "", "")),
 		},
 		{
 			name:    "unsupported format",
@@ -407,12 +408,12 @@ func TestNewRepoListHandler(t *testing.T) {
 		{
 			name:     "json",
 			format:   option.Format{Type: option.FormatTypeJSON.Name},
-			wantType: reflect.TypeOf(json.NewRepoListHandler(out, registry)),
+			wantType: reflect.TypeOf(structured.NewRepoListHandler(out, nil, registry)),
 		},
 		{
 			name:     "template",
 			format:   option.Format{Type: option.FormatTypeGoTemplate.Name},
-			wantType: reflect.TypeOf(template.NewRepoListHandler(out, "", registry)),
+			wantType: reflect.TypeOf(structured.NewRepoListHandler(out, nil, registry)),
 		},
 		{
 			name:    "unsupported format",
@@ -517,14 +518,14 @@ func TestNewManifestFetchHandler(t *testing.T) {
 		{
 			name:             "json stdout",
 			format:           option.Format{Type: option.FormatTypeJSON.Name},
-			wantMetadataType: reflect.TypeOf(json.NewManifestFetchHandler(out, slog.New(slog.DiscardHandler))),
+			wantMetadataType: reflect.TypeOf(structured.NewManifestFetchHandler(out, nil, slog.New(slog.DiscardHandler))),
 			wantContentType:  reflect.TypeOf(content.NewDiscardHandler()),
 		},
 		{
 			name:             "template file",
 			format:           option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.digest}}"},
 			outputPath:       "manifest.json",
-			wantMetadataType: reflect.TypeOf(template.NewManifestFetchHandler(out, "{{.digest}}", slog.New(slog.DiscardHandler))),
+			wantMetadataType: reflect.TypeOf(structured.NewManifestFetchHandler(out, nil, slog.New(slog.DiscardHandler))),
 			wantContentType:  reflect.TypeOf(content.NewManifestFetchHandler(out, false, "manifest.json")),
 		},
 	}
@@ -556,8 +557,8 @@ func TestNewDiscoverHandler(t *testing.T) {
 		{name: "tree", format: option.Format{Type: option.FormatTypeTree.Name}, wantType: reflect.TypeOf(tree.NewDiscoverHandler(out, "", desc, false, false))},
 		{name: "tree with TTY", format: option.Format{Type: option.FormatTypeTree.Name}, isTTY: true, wantType: reflect.TypeOf(tree.NewDiscoverHandler(out, "", desc, false, true))},
 		{name: "table", format: option.Format{Type: option.FormatTypeTable.Name}, wantType: reflect.TypeOf(table.NewDiscoverHandler(out, "ref", desc, false))},
-		{name: "json", format: option.Format{Type: option.FormatTypeJSON.Name}, wantType: reflect.TypeOf(json.NewDiscoverHandler(out, desc, ""))},
-		{name: "template", format: option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.digest}}"}, wantType: reflect.TypeOf(template.NewDiscoverHandler(out, desc, "", "{{.digest}}"))},
+		{name: "json", format: option.Format{Type: option.FormatTypeJSON.Name}, wantType: reflect.TypeOf(structured.NewDiscoverHandler(out, nil, desc, ""))},
+		{name: "template", format: option.Format{Type: option.FormatTypeGoTemplate.Name, Template: "{{.digest}}"}, wantType: reflect.TypeOf(structured.NewDiscoverHandler(out, nil, desc, ""))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -780,8 +781,8 @@ func TestNewCheckHandler(t *testing.T) {
 		wantType reflect.Type
 	}{
 		{"text", option.Format{Type: option.FormatTypeText.Name}, reflect.TypeOf(text.NewCheckHandler(printer))},
-		{"json", option.Format{Type: option.FormatTypeJSON.Name}, reflect.TypeOf(json.NewCheckHandler(printer))},
-		{"template", option.Format{Type: option.FormatTypeGoTemplate.Name}, reflect.TypeOf(template.NewCheckHandler(printer, ""))},
+		{"json", option.Format{Type: option.FormatTypeJSON.Name}, reflect.TypeOf(structured.NewCheckHandler(printer, nil))},
+		{"template", option.Format{Type: option.FormatTypeGoTemplate.Name}, reflect.TypeOf(structured.NewCheckHandler(printer, nil))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -796,5 +797,111 @@ func TestNewCheckHandler(t *testing.T) {
 	}
 	if handler, err := NewCheckHandler(printer, option.Format{Type: "unsupported"}); err == nil || handler != nil {
 		t.Errorf("NewCheckHandler(unsupported) = %v, %v, want an error and no handler", handler, err)
+	}
+}
+
+// The JSON and Go template formats share their metadata handlers, so the type
+// of a handler does not tell which format it prints. Check the output instead.
+func TestStructuredHandlers_format(t *testing.T) {
+	const digest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	desc := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest, Size: 2}
+	target := &option.Target{Path: "localhost:5000/test"}
+	const reference = "localhost:5000/test@" + digest
+
+	tests := []struct {
+		name     string
+		template string
+		want     string
+		render   func(printer *output.Printer, format option.Format) error
+	}{
+		{"push", "{{.reference}}", reference, func(printer *output.Printer, format option.Format) error {
+			_, handler, err := NewPushHandler(printer, format, nil, nil)
+			if err != nil {
+				return err
+			}
+			if err := handler.OnCopied(target, desc); err != nil {
+				return err
+			}
+			return handler.Render()
+		}},
+		{"attach", "{{.reference}}", reference, func(printer *output.Printer, format option.Format) error {
+			_, handler, err := NewAttachHandler(printer, format, nil, nil)
+			if err != nil {
+				return err
+			}
+			if err := handler.OnAttached(target, desc, ocispec.Descriptor{}); err != nil {
+				return err
+			}
+			return handler.Render()
+		}},
+		{"pull", "{{.reference}}", reference, func(printer *output.Printer, format option.Format) error {
+			_, handler, err := NewPullHandler(printer, format, target.Path, nil)
+			if err != nil {
+				return err
+			}
+			handler.OnPulled(target, desc)
+			return handler.Render()
+		}},
+		{"discover", "{{.reference}}", reference, func(printer *output.Printer, format option.Format) error {
+			handler, err := NewDiscoverHandler(printer, format, target.Path, "", desc, false, false)
+			if err != nil {
+				return err
+			}
+			return handler.Render()
+		}},
+		{"manifest fetch", "{{.reference}}", reference, func(printer *output.Printer, format option.Format) error {
+			handler, _, err := NewManifestFetchHandler(printer, slog.New(slog.DiscardHandler), format, false, false, "")
+			if err != nil {
+				return err
+			}
+			return handler.OnFetched(target.Path, desc, []byte("{}"))
+		}},
+		{"repo tags", "{{.registry}}/{{.repository}}", "localhost:5000/test", func(printer *output.Printer, format option.Format) error {
+			handler, err := NewRepoTagsHandler(printer, format, "localhost:5000", "test")
+			if err != nil {
+				return err
+			}
+			return handler.Render()
+		}},
+		{"repo ls", "{{.registry}}", "localhost:5000", func(printer *output.Printer, format option.Format) error {
+			handler, err := NewRepoListHandler(printer, format, "localhost:5000", "")
+			if err != nil {
+				return err
+			}
+			return handler.Render()
+		}},
+		{"check", "{{.ok}}", "true", func(printer *output.Printer, format option.Format) error {
+			handler, err := NewCheckHandler(printer, format)
+			if err != nil {
+				return err
+			}
+			if err := handler.OnChecked(&model.Check{OK: true}); err != nil {
+				return err
+			}
+			return handler.Render()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+" json", func(t *testing.T) {
+			var buf bytes.Buffer
+			format := option.Format{Type: option.FormatTypeJSON.Name}
+			if err := tt.render(output.NewPrinter(&buf, io.Discard), format); err != nil {
+				t.Fatalf("render error = %v, want nil", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+				t.Errorf("output is not a JSON object: %v\n%s", err, buf.String())
+			}
+		})
+		t.Run(tt.name+" template", func(t *testing.T) {
+			var buf bytes.Buffer
+			format := option.Format{Type: option.FormatTypeGoTemplate.Name, Template: tt.template}
+			if err := tt.render(output.NewPrinter(&buf, io.Discard), format); err != nil {
+				t.Fatalf("render error = %v, want nil", err)
+			}
+			if got := buf.String(); got != tt.want {
+				t.Errorf("output = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

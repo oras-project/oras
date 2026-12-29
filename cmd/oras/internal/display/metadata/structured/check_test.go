@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -21,11 +21,12 @@ import (
 	"testing"
 
 	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 func TestCheckHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewCheckHandler(buf)
+	handler := NewCheckHandler(buf, output.PrintPrettyJSON)
 	result := &model.Check{OK: true, Complete: true, Artifacts: []model.CheckedArtifact{{
 		Reference:   "localhost:5000/hello@sha256:abc",
 		Tags:        []string{"v1"},

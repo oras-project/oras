@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"io"
@@ -23,28 +23,29 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
-// repoListHandler handles JSON metadata output for repo ls command.
-type repoListHandler struct {
-	out   io.Writer
-	model *model.Repositories
+// repoTagsHandler handles structured metadata output for repo tags command.
+type repoTagsHandler struct {
+	out    io.Writer
+	encode output.Encoder
+	model  *model.Tags
 }
 
-// NewRepoListHandler creates a new handler for repo ls events.
-func NewRepoListHandler(out io.Writer, registry string) metadata.RepoListHandler {
-	return &repoListHandler{
-		out:   out,
-		model: model.NewRepositories(registry),
+// NewRepoTagsHandler creates a new handler for repo tags events.
+func NewRepoTagsHandler(out io.Writer, encode output.Encoder, registry, repository string) metadata.RepoTagsHandler {
+	return &repoTagsHandler{
+		out:    out,
+		encode: encode,
+		model:  model.NewTags(registry, repository),
 	}
 }
 
-// OnRepositoryListed implements metadata.RepoListHandler.
-func (h *repoListHandler) OnRepositoryListed(repo string) error {
-	// For JSON format, show the full repository name
-	h.model.AddRepository(repo)
+// OnTagListed implements metadata.TagsHandler.
+func (h *repoTagsHandler) OnTagListed(tag string) error {
+	h.model.AddTag(tag)
 	return nil
 }
 
-// Render implements metadata.RepoListHandler.
-func (h *repoListHandler) Render() error {
-	return output.PrintPrettyJSON(h.out, h.model)
+// Render implements metadata.TagsHandler.
+func (h *repoTagsHandler) Render() error {
+	return h.encode(h.out, h.model)
 }

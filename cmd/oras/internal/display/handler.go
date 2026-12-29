@@ -25,9 +25,8 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/content"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
 	"oras.land/oras/cmd/oras/internal/display/metadata/descriptor"
-	"oras.land/oras/cmd/oras/internal/display/metadata/json"
+	"oras.land/oras/cmd/oras/internal/display/metadata/structured"
 	"oras.land/oras/cmd/oras/internal/display/metadata/table"
-	"oras.land/oras/cmd/oras/internal/display/metadata/template"
 	"oras.land/oras/cmd/oras/internal/display/metadata/text"
 	"oras.land/oras/cmd/oras/internal/display/metadata/tree"
 	"oras.land/oras/cmd/oras/internal/display/status"
@@ -37,16 +36,23 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
+// newEncoder returns the encoder for a structured format, which is either JSON
+// or Go template.
+func newEncoder(format option.Format) output.Encoder {
+	if format.Type == option.FormatTypeGoTemplate.Name {
+		return output.TemplateEncoder(format.Template)
+	}
+	return output.PrintPrettyJSON
+}
+
 // NewPushHandler returns status and metadata handlers for push command.
 func NewPushHandler(printer *output.Printer, format option.Format, tty console.Terminal, fetcher fetcher.Fetcher) (status.PushHandler, metadata.PushHandler, error) {
 	var metadataHandler metadata.PushHandler
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		metadataHandler = text.NewPushHandler(printer)
-	case option.FormatTypeJSON.Name:
-		metadataHandler = json.NewPushHandler(printer)
-	case option.FormatTypeGoTemplate.Name:
-		metadataHandler = template.NewPushHandler(printer, format.Template)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		metadataHandler = structured.NewPushHandler(printer, newEncoder(format))
 	default:
 		return nil, nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
@@ -66,10 +72,8 @@ func NewAttachHandler(printer *output.Printer, format option.Format, tty console
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		metadataHandler = text.NewAttachHandler(printer)
-	case option.FormatTypeJSON.Name:
-		metadataHandler = json.NewAttachHandler(printer)
-	case option.FormatTypeGoTemplate.Name:
-		metadataHandler = template.NewAttachHandler(printer, format.Template)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		metadataHandler = structured.NewAttachHandler(printer, newEncoder(format))
 	default:
 		return nil, nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
@@ -89,10 +93,8 @@ func NewPullHandler(printer *output.Printer, format option.Format, path string, 
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		metadataHandler = text.NewPullHandler(printer)
-	case option.FormatTypeJSON.Name:
-		metadataHandler = json.NewPullHandler(printer, path)
-	case option.FormatTypeGoTemplate.Name:
-		metadataHandler = template.NewPullHandler(printer, path, format.Template)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		metadataHandler = structured.NewPullHandler(printer, newEncoder(format), path)
 	default:
 		return nil, nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
@@ -114,10 +116,8 @@ func NewDiscoverHandler(out io.Writer, format option.Format, path string, rawRef
 		handler = tree.NewDiscoverHandler(out, path, desc, verbose, isTTY)
 	case option.FormatTypeTable.Name:
 		handler = table.NewDiscoverHandler(out, rawReference, desc, verbose)
-	case option.FormatTypeJSON.Name:
-		handler = json.NewDiscoverHandler(out, desc, path)
-	case option.FormatTypeGoTemplate.Name:
-		handler = template.NewDiscoverHandler(out, desc, path, format.Template)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		handler = structured.NewDiscoverHandler(out, newEncoder(format), desc, path)
 	default:
 		return nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
@@ -137,15 +137,8 @@ func NewManifestFetchHandler(out io.Writer, logger *slog.Logger, format option.F
 		} else {
 			metadataHandler = metadata.NewDiscardHandler()
 		}
-	case option.FormatTypeJSON.Name:
-		// json
-		metadataHandler = json.NewManifestFetchHandler(out, logger)
-		if outputPath == "" {
-			contentHandler = content.NewDiscardHandler()
-		}
-	case option.FormatTypeGoTemplate.Name:
-		// go template
-		metadataHandler = template.NewManifestFetchHandler(out, format.Template, logger)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		metadataHandler = structured.NewManifestFetchHandler(out, newEncoder(format), logger)
 		if outputPath == "" {
 			contentHandler = content.NewDiscardHandler()
 		}
@@ -282,10 +275,8 @@ func NewRepoTagsHandler(out io.Writer, format option.Format, registry, repositor
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		handler = text.NewRepoTagsHandler(out)
-	case option.FormatTypeJSON.Name:
-		handler = json.NewRepoTagsHandler(out, registry, repository)
-	case option.FormatTypeGoTemplate.Name:
-		handler = template.NewRepoTagsHandler(out, format.Template, registry, repository)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		handler = structured.NewRepoTagsHandler(out, newEncoder(format), registry, repository)
 	default:
 		return nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
@@ -298,10 +289,8 @@ func NewRepoListHandler(out io.Writer, format option.Format, registry, namespace
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		handler = text.NewRepoListHandler(out, namespace)
-	case option.FormatTypeJSON.Name:
-		handler = json.NewRepoListHandler(out, registry)
-	case option.FormatTypeGoTemplate.Name:
-		handler = template.NewRepoListHandler(out, format.Template, registry)
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		handler = structured.NewRepoListHandler(out, newEncoder(format), registry)
 	default:
 		return nil, errors.UnsupportedFormatTypeError(format.Type)
 	}
@@ -323,10 +312,8 @@ func NewCheckHandler(printer *output.Printer, format option.Format) (metadata.Ch
 	switch format.Type {
 	case option.FormatTypeText.Name:
 		return text.NewCheckHandler(printer), nil
-	case option.FormatTypeJSON.Name:
-		return json.NewCheckHandler(printer), nil
-	case option.FormatTypeGoTemplate.Name:
-		return template.NewCheckHandler(printer, format.Template), nil
+	case option.FormatTypeJSON.Name, option.FormatTypeGoTemplate.Name:
+		return structured.NewCheckHandler(printer, newEncoder(format)), nil
 	default:
 		return nil, errors.UnsupportedFormatTypeError(format.Type)
 	}

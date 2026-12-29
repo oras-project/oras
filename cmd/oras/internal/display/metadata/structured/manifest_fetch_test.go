@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/logutil/logtest"
 )
 
@@ -54,7 +55,7 @@ func TestManifestFetchHandler_OnFetched(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			buf := &bytes.Buffer{}
 			logger, hook := logtest.NewLogger(slog.LevelInfo)
-			handler := NewManifestFetchHandler(buf, logger)
+			handler := NewManifestFetchHandler(buf, output.PrintPrettyJSON, logger)
 			if err := handler.OnFetched("localhost:5000/test", desc, tt.content); err != nil {
 				t.Fatalf("OnFetched() error = %v, want nil", err)
 			}

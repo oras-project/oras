@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,10 +39,11 @@ import (
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 	"oras.land/oras/cmd/oras/internal/display/metadata"
-	metadatajson "oras.land/oras/cmd/oras/internal/display/metadata/json"
+	"oras.land/oras/cmd/oras/internal/display/metadata/structured"
 	"oras.land/oras/cmd/oras/internal/display/status"
 	orerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 type pullMetadataHandler struct{}
@@ -305,6 +307,11 @@ func TestDoPull_OnNodeProcessingError(t *testing.T) {
 	}
 }
 
+// newJSONPullHandler returns the metadata handler of pull --format json.
+func newJSONPullHandler(out io.Writer, path string) metadata.PullHandler {
+	return structured.NewPullHandler(out, output.PrintPrettyJSON, path)
+}
+
 func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 	ctx := context.Background()
 
@@ -385,7 +392,7 @@ func TestDoPull_CleansUpDuplicateFile(t *testing.T) {
 	}
 
 	statusHandler := status.NewDiscardHandler()
-	metadataHandler := metadatajson.NewPullHandler(&bytes.Buffer{}, output)
+	metadataHandler := newJSONPullHandler(&bytes.Buffer{}, output)
 
 	po := &pullOptions{
 		Target: option.Target{
@@ -493,7 +500,7 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 		t.Fatalf("newPullCleanup() error = %v", err)
 	}
 	var out bytes.Buffer
-	metadataHandler := metadatajson.NewPullHandler(&out, "src")
+	metadataHandler := newJSONPullHandler(&out, "src")
 	po := &pullOptions{
 		Target:            option.Target{Reference: "test"},
 		output:            output,
@@ -747,7 +754,7 @@ func TestDoPull_ConfigSharesContentWithLayer(t *testing.T) {
 			copyOpts.Concurrency = tt.concurrency
 			var out bytes.Buffer
 			h := configFirstHandler{
-				PullHandler: metadatajson.NewPullHandler(&out, "src"),
+				PullHandler: newJSONPullHandler(&out, "src"),
 				copying:     make(chan struct{}),
 			}
 			desc, err := doPull(ctx, src, dst, copyOpts, h, h, po, cleanup)
@@ -867,7 +874,7 @@ func TestDoPull_ReportsSharedFileOnce(t *testing.T) {
 		t.Fatalf("newPullCleanup() error = %v", err)
 	}
 	var out bytes.Buffer
-	metadataHandler := metadatajson.NewPullHandler(&out, "src")
+	metadataHandler := newJSONPullHandler(&out, "src")
 	po := &pullOptions{
 		Target: option.Target{Reference: "test"},
 		output: output,

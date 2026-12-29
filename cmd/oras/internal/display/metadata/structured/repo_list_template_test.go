@@ -13,22 +13,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
 	"testing"
+
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 func TestNewRepoListHandler(t *testing.T) {
-	if got := NewRepoListHandler(&bytes.Buffer{}, "{{.registry}}", "localhost:5000"); got == nil {
+	if got := NewRepoListHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.registry}}"), "localhost:5000"); got == nil {
 		t.Fatal("NewRepoListHandler() returned nil")
 	}
 }
 
-func TestRepoListHandler_Render(t *testing.T) {
+func TestRepoListHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoListHandler(buf, "{{.registry}}|{{range .repositories}}{{.}} {{end}}", "localhost:5000")
+	handler := NewRepoListHandler(buf, output.TemplateEncoder("{{.registry}}|{{range .repositories}}{{.}} {{end}}"), "localhost:5000")
 
 	for _, repo := range []string{"team/alpha", "team/beta"} {
 		if err := handler.OnRepositoryListed(repo); err != nil {
@@ -46,9 +48,9 @@ func TestRepoListHandler_Render(t *testing.T) {
 }
 
 // With nothing listed the model still renders, with an empty repository list.
-func TestRepoListHandler_Render_empty(t *testing.T) {
+func TestRepoListHandler_Render_empty_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoListHandler(buf, "{{len .repositories}}", "localhost:5000")
+	handler := NewRepoListHandler(buf, output.TemplateEncoder("{{len .repositories}}"), "localhost:5000")
 
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v, want nil", err)
@@ -59,7 +61,7 @@ func TestRepoListHandler_Render_empty(t *testing.T) {
 }
 
 func TestRepoListHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewRepoListHandler(&bytes.Buffer{}, "{{.registry", "localhost:5000")
+	handler := NewRepoListHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.registry"), "localhost:5000")
 	if err := handler.Render(); err == nil {
 		t.Error("Render() error = nil, want an error for an unparsable template")
 	}

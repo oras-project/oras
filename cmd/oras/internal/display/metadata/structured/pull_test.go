@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -22,11 +22,12 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 func TestNewPullHandler(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test")
+	handler := NewPullHandler(buf, output.PrintPrettyJSON, "localhost:5000/test")
 	if handler == nil {
 		t.Fatal("NewPullHandler() returned nil")
 	}
@@ -34,7 +35,7 @@ func TestNewPullHandler(t *testing.T) {
 
 func TestPullHandler_OnLayerSkipped(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test").(*PullHandler)
+	handler := NewPullHandler(buf, output.PrintPrettyJSON, "localhost:5000/test").(*PullHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
@@ -49,7 +50,7 @@ func TestPullHandler_OnLayerSkipped(t *testing.T) {
 
 func TestPullHandler_OnFilePulled(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test").(*PullHandler)
+	handler := NewPullHandler(buf, output.PrintPrettyJSON, "localhost:5000/test").(*PullHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
@@ -75,7 +76,7 @@ func TestPullHandler_OnFilePulled(t *testing.T) {
 
 func TestPullHandler_OnPulled(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test").(*PullHandler)
+	handler := NewPullHandler(buf, output.PrintPrettyJSON, "localhost:5000/test").(*PullHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -92,7 +93,7 @@ func TestPullHandler_OnPulled(t *testing.T) {
 
 func TestPullHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test").(*PullHandler)
+	handler := NewPullHandler(buf, output.PrintPrettyJSON, "localhost:5000/test").(*PullHandler)
 
 	rootDesc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -150,7 +151,7 @@ func TestPullHandler_Render(t *testing.T) {
 // null, consistent with the repositories and tags lists of repo ls/repo tags.
 func TestPullHandler_Render_noFiles(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test").(*PullHandler)
+	handler := NewPullHandler(buf, output.PrintPrettyJSON, "localhost:5000/test").(*PullHandler)
 	handler.OnPulled(&option.Target{}, ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
 		Digest:    testDigest,

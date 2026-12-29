@@ -13,22 +13,24 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
 	"testing"
+
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 func TestNewRepoTagsHandler(t *testing.T) {
-	if got := NewRepoTagsHandler(&bytes.Buffer{}, "{{.tags}}", "localhost:5000", "team/alpha"); got == nil {
+	if got := NewRepoTagsHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.tags}}"), "localhost:5000", "team/alpha"); got == nil {
 		t.Fatal("NewRepoTagsHandler() returned nil")
 	}
 }
 
-func TestRepoTagsHandler_Render(t *testing.T) {
+func TestRepoTagsHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoTagsHandler(buf, "{{.registry}}/{{.repository}}: {{range .tags}}{{.}} {{end}}", "localhost:5000", "team/alpha")
+	handler := NewRepoTagsHandler(buf, output.TemplateEncoder("{{.registry}}/{{.repository}}: {{range .tags}}{{.}} {{end}}"), "localhost:5000", "team/alpha")
 
 	for _, tag := range []string{"v1.0.0", "latest"} {
 		if err := handler.OnTagListed(tag); err != nil {
@@ -45,9 +47,9 @@ func TestRepoTagsHandler_Render(t *testing.T) {
 	}
 }
 
-func TestRepoTagsHandler_Render_empty(t *testing.T) {
+func TestRepoTagsHandler_Render_empty_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewRepoTagsHandler(buf, "{{len .tags}}", "localhost:5000", "team/alpha")
+	handler := NewRepoTagsHandler(buf, output.TemplateEncoder("{{len .tags}}"), "localhost:5000", "team/alpha")
 
 	if err := handler.Render(); err != nil {
 		t.Fatalf("Render() error = %v, want nil", err)
@@ -58,7 +60,7 @@ func TestRepoTagsHandler_Render_empty(t *testing.T) {
 }
 
 func TestRepoTagsHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewRepoTagsHandler(&bytes.Buffer{}, "{{.tags", "localhost:5000", "team/alpha")
+	handler := NewRepoTagsHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.tags"), "localhost:5000", "team/alpha")
 	if err := handler.Render(); err == nil {
 		t.Error("Render() error = nil, want an error for an unparsable template")
 	}

@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"io"
@@ -24,21 +24,21 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
-// discoverHandler handles json metadata output for discover events.
+// discoverHandler handles structured metadata output for discover events.
 type discoverHandler struct {
-	template string
-	path     string
-	out      io.Writer
-	model    model.Discover
+	out    io.Writer
+	encode output.Encoder
+	path   string
+	model  model.Discover
 }
 
 // NewDiscoverHandler creates a new handler for discover events.
-func NewDiscoverHandler(out io.Writer, root ocispec.Descriptor, path string, template string) metadata.DiscoverHandler {
+func NewDiscoverHandler(out io.Writer, encode output.Encoder, subject ocispec.Descriptor, path string) metadata.DiscoverHandler {
 	return &discoverHandler{
-		out:      out,
-		path:     path,
-		template: template,
-		model:    model.NewDiscover(path, root),
+		out:    out,
+		encode: encode,
+		path:   path,
+		model:  model.NewDiscover(path, subject),
 	}
 }
 
@@ -49,5 +49,5 @@ func (h *discoverHandler) OnDiscovered(referrer, subject ocispec.Descriptor) err
 
 // Render implements metadata.DiscoverHandler.
 func (h *discoverHandler) Render() error {
-	return output.ParseAndWrite(h.out, h.model.Root, h.template)
+	return h.encode(h.out, h.model.Root)
 }

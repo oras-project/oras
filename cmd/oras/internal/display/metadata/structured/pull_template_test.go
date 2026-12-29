@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
@@ -22,16 +22,11 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
-func TestNewPullHandler(t *testing.T) {
-	if got := NewPullHandler(&bytes.Buffer{}, "localhost:5000/test", "{{.reference}}"); got == nil {
-		t.Fatal("NewPullHandler() returned nil")
-	}
-}
-
-func TestPullHandler_OnPulled(t *testing.T) {
-	handler := NewPullHandler(&bytes.Buffer{}, "localhost:5000/test", "{{.reference}}").(*PullHandler)
+func TestPullHandler_OnPulled_template(t *testing.T) {
+	handler := NewPullHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}"), "localhost:5000/test").(*PullHandler)
 
 	handler.OnPulled(&option.Target{Path: "ignored.example/test"}, testDescriptor)
 	if got := handler.root.Digest; got != testDescriptor.Digest {
@@ -42,13 +37,9 @@ func TestPullHandler_OnPulled(t *testing.T) {
 	}
 }
 
-func TestPullHandler_Render(t *testing.T) {
+func TestPullHandler_Render_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(
-		buf,
-		"localhost:5000/test",
-		"{{.reference}}|{{range .files}}{{.path}}={{.reference}};{{end}}",
-	).(*PullHandler)
+	handler := NewPullHandler(buf, output.TemplateEncoder("{{.reference}}|{{range .files}}{{.path}}={{.reference}};{{end}}"), "localhost:5000/test").(*PullHandler)
 
 	handler.OnPulled(&option.Target{Path: "ignored.example/test"}, testDescriptor)
 	outputDir := t.TempDir()
@@ -75,9 +66,9 @@ func TestPullHandler_Render(t *testing.T) {
 	}
 }
 
-func TestPullHandler_Render_noFiles(t *testing.T) {
+func TestPullHandler_Render_noFiles_template(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test", "{{.reference}}|{{range .files}}{{.path}};{{end}}").(*PullHandler)
+	handler := NewPullHandler(buf, output.TemplateEncoder("{{.reference}}|{{range .files}}{{.path}};{{end}}"), "localhost:5000/test").(*PullHandler)
 	handler.OnPulled(nil, testDescriptor)
 
 	if err := handler.Render(); err != nil {
@@ -89,9 +80,9 @@ func TestPullHandler_Render_noFiles(t *testing.T) {
 	}
 }
 
-func TestPullHandler_OnFilePulled(t *testing.T) {
+func TestPullHandler_OnFilePulled_template(t *testing.T) {
 	outputDir := t.TempDir()
-	handler := NewPullHandler(&bytes.Buffer{}, "unused", "{{.reference}}").(*PullHandler)
+	handler := NewPullHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}"), "unused").(*PullHandler)
 	fileDescriptor := testDescriptor
 	fileDescriptor.Annotations = map[string]string{
 		ocispec.AnnotationTitle: "title.txt",
@@ -130,7 +121,7 @@ func TestPullHandler_OnFilePulled(t *testing.T) {
 }
 
 func TestPullHandler_Render_invalidTemplate(t *testing.T) {
-	handler := NewPullHandler(&bytes.Buffer{}, "localhost:5000/test", "{{.reference").(*PullHandler)
+	handler := NewPullHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference"), "localhost:5000/test").(*PullHandler)
 	handler.OnPulled(nil, testDescriptor)
 
 	if err := handler.Render(); err == nil {
@@ -138,18 +129,11 @@ func TestPullHandler_Render_invalidTemplate(t *testing.T) {
 	}
 }
 
-func TestPullHandler_OnLayerSkipped(t *testing.T) {
-	handler := NewPullHandler(&bytes.Buffer{}, "localhost:5000/test", "{{.reference}}")
-	if err := handler.OnLayerSkipped(testDescriptor); err != nil {
-		t.Errorf("OnLayerSkipped() error = %v, want nil", err)
-	}
-}
-
 // {{len .files}} must work after a pull that produced no files, as it does for
 // the tags of repo tags and the repositories of repo ls.
 func TestPullHandler_Render_noFilesLen(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPullHandler(buf, "localhost:5000/test", "{{len .files}}").(*PullHandler)
+	handler := NewPullHandler(buf, output.TemplateEncoder("{{len .files}}"), "localhost:5000/test").(*PullHandler)
 	handler.OnPulled(nil, testDescriptor)
 
 	if err := handler.Render(); err != nil {

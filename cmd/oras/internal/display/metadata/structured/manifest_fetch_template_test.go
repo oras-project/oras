@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package template
+package structured
 
 import (
 	"bytes"
@@ -21,19 +21,20 @@ import (
 	"strings"
 	"testing"
 
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/logutil/logtest"
 )
 
 func TestNewManifestFetchHandler(t *testing.T) {
-	if got := NewManifestFetchHandler(&bytes.Buffer{}, "{{.reference}}", slog.New(slog.DiscardHandler)); got == nil {
+	if got := NewManifestFetchHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference}}"), slog.New(slog.DiscardHandler)); got == nil {
 		t.Fatal("NewManifestFetchHandler() returned nil")
 	}
 }
 
-func TestManifestFetchHandler_OnFetched(t *testing.T) {
+func TestManifestFetchHandler_OnFetched_template(t *testing.T) {
 	buf := &bytes.Buffer{}
 	logger, hook := logtest.NewLogger(slog.LevelInfo)
-	handler := NewManifestFetchHandler(buf, "{{.reference}}|{{.content.schemaVersion}}", logger)
+	handler := NewManifestFetchHandler(buf, output.TemplateEncoder("{{.reference}}|{{.content.schemaVersion}}"), logger)
 
 	content := []byte(`{"schemaVersion":2}`)
 	if err := handler.OnFetched("localhost:5000/test", testDescriptor, content); err != nil {
@@ -54,7 +55,7 @@ func TestManifestFetchHandler_OnFetched_invalidContent(t *testing.T) {
 	// null, the descriptor fields are still rendered, and a warning is logged.
 	buf := &bytes.Buffer{}
 	logger, hook := logtest.NewLogger(slog.LevelInfo)
-	handler := NewManifestFetchHandler(buf, "{{.size}}|{{.content}}", logger)
+	handler := NewManifestFetchHandler(buf, output.TemplateEncoder("{{.size}}|{{.content}}"), logger)
 
 	if err := handler.OnFetched("localhost:5000/test", testDescriptor, []byte("not json")); err != nil {
 		t.Fatalf("OnFetched() error = %v, want nil for non-JSON content", err)
@@ -74,7 +75,7 @@ func TestManifestFetchHandler_OnFetched_invalidContent(t *testing.T) {
 }
 
 func TestManifestFetchHandler_OnFetched_invalidTemplate(t *testing.T) {
-	handler := NewManifestFetchHandler(&bytes.Buffer{}, "{{.reference", slog.New(slog.DiscardHandler))
+	handler := NewManifestFetchHandler(&bytes.Buffer{}, output.TemplateEncoder("{{.reference"), slog.New(slog.DiscardHandler))
 	if err := handler.OnFetched("localhost:5000/test", testDescriptor, []byte(`{}`)); err == nil {
 		t.Error("OnFetched() error = nil, want an error for an unparsable template")
 	}

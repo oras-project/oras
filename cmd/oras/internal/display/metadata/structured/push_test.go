@@ -13,7 +13,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package json
+package structured
 
 import (
 	"bytes"
@@ -23,13 +23,14 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 )
 
 const testDigest = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 func TestNewPushHandler(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON)
 	if handler == nil {
 		t.Fatal("NewPushHandler() returned nil")
 	}
@@ -37,7 +38,7 @@ func TestNewPushHandler(t *testing.T) {
 
 func TestPushHandler_OnTagged(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf).(*PushHandler)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON).(*PushHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -57,7 +58,7 @@ func TestPushHandler_OnTagged(t *testing.T) {
 
 func TestPushHandler_OnCopied(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf).(*PushHandler)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON).(*PushHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -89,7 +90,7 @@ func TestPushHandler_OnCopied(t *testing.T) {
 
 func TestPushHandler_OnCopied_WithDigest(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf).(*PushHandler)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON).(*PushHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -120,7 +121,7 @@ func TestPushHandler_OnCopied_WithDigest(t *testing.T) {
 
 func TestPushHandler_Render(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf).(*PushHandler)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON).(*PushHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -176,7 +177,7 @@ func TestPushHandler_Render(t *testing.T) {
 // consistent with the repositories and tags lists of repo ls and repo tags.
 func TestPushHandler_Render_untagged(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf).(*PushHandler)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON).(*PushHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -204,7 +205,7 @@ func TestPushHandler_Render_untagged(t *testing.T) {
 // reference must be reported as a tag.
 func TestPushHandler_Render_untaggedRawReference(t *testing.T) {
 	buf := &bytes.Buffer{}
-	handler := NewPushHandler(buf).(*PushHandler)
+	handler := NewPushHandler(buf, output.PrintPrettyJSON).(*PushHandler)
 
 	desc := ocispec.Descriptor{
 		MediaType: "application/vnd.oci.image.manifest.v1+json",
