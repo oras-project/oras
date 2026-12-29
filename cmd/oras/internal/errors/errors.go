@@ -91,17 +91,26 @@ type Modifier interface {
 	ModifyError(cmd *cobra.Command, err error) (modified bool, modifiedErr error)
 }
 
-// Command returns an error-handled cobra command.
+// Command returns an error-handled cobra command. Errors from Args, PreRunE and
+// RunE are all passed to handler, so set them before calling Command.
 func Command(cmd *cobra.Command, handler Modifier) *cobra.Command {
-	runE := cmd.RunE
-	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		err := runE(cmd, args)
+	modify := func(cmd *cobra.Command, err error) error {
 		if err != nil {
 			_, err = handler.ModifyError(cmd, err)
-			return err
 		}
-		return nil
+		return err
 	}
+	wrap := func(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+		if run == nil {
+			return nil
+		}
+		return func(cmd *cobra.Command, args []string) error {
+			return modify(cmd, run(cmd, args))
+		}
+	}
+	cmd.Args = wrap(cmd.Args)
+	cmd.PreRunE = wrap(cmd.PreRunE)
+	cmd.RunE = wrap(cmd.RunE)
 	return cmd
 }
 
