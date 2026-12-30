@@ -326,7 +326,11 @@ func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logg
 				return nil, err
 			}
 			if info.IsDir() {
-				return oci.NewFromFS(ctx, os.DirFS(target.Path))
+				store, err := oci.NewFromFS(ctx, os.DirFS(target.Path))
+				if err != nil {
+					return nil, err
+				}
+				return target.readOnlyLayout(store), nil
 			}
 			store, err := oci.NewFromTar(ctx, target.Path)
 			if err != nil {
@@ -335,7 +339,7 @@ func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logg
 				}
 				return nil, err
 			}
-			return store, nil
+			return target.readOnlyLayout(store), nil
 		},
 		func() (ReadOnlyGraphTagFinderTarget, error) { return target.NewRepository(target.Path, common, logger) },
 	)
