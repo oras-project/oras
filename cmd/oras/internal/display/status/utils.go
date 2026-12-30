@@ -40,28 +40,43 @@ const (
 	PushPromptExists    = "Exists   "
 )
 
-// Prompts for cp events.
-const (
-	copyPromptExists  = "Exists "
-	copyPromptCopying = "Copying"
-	copyPromptCopied  = "Copied "
-	copyPromptSkipped = "Skipped"
-	copyPromptMounted = "Mounted"
-)
+// copyPrompts are the prompts of a command that copies a graph.
+type copyPrompts struct {
+	copying string
+	copied  string
+	exists  string
+	// skipped is for a node whose content was copied under another name.
+	skipped string
+	// mounted is only set for a command that mounts blobs.
+	mounted string
+}
 
-// Prompts for backup events.
-const (
-	backupPromptPulling = "Pulling  "
-	backupPromptPulled  = "Pulled   "
-	backupPromptExists  = "Exists   "
-	backupPromptSkipped = "Skipped  "
-)
-
-const (
-	restorePromptPushing = "Pushing  "
-	restorePromptPushed  = "Pushed   "
-	restorePromptExists  = "Exists   "
-	restorePromptSkipped = "Skipped  "
+var (
+	pushPrompts = copyPrompts{
+		copying: PushPromptUploading,
+		copied:  PushPromptUploaded,
+		exists:  PushPromptExists,
+		skipped: PushPromptSkipped,
+	}
+	cpPrompts = copyPrompts{
+		copying: "Copying",
+		copied:  "Copied ",
+		exists:  "Exists ",
+		skipped: "Skipped",
+		mounted: "Mounted",
+	}
+	backupPrompts = copyPrompts{
+		copying: "Pulling  ",
+		copied:  "Pulled   ",
+		exists:  "Exists   ",
+		skipped: "Skipped  ",
+	}
+	restorePrompts = copyPrompts{
+		copying: "Pushing  ",
+		copied:  "Pushed   ",
+		exists:  "Exists   ",
+		skipped: "Skipped  ",
+	}
 )
 
 // Prompts for check events. The active and done prompts are the same width.

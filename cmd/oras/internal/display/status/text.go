@@ -37,21 +37,54 @@ import (
 // reported when no TTY is attached to show a progress bar.
 var pushProgressInterval = 30 * time.Second
 
+// textCopyStatusHandler handles text status output for a command that copies a
+// graph.
+type textCopyStatusHandler struct {
+	noopTargetTracker
+
+	printer   *output.Printer
+	prompts   copyPrompts
+	fetcher   content.Fetcher
+	committed sync.Map
+}
+
+// OnCopySkipped is called when an object already exists.
+func (h *textCopyStatusHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
+	h.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
+	return h.printer.PrintStatus(desc, h.prompts.exists)
+}
+
+// PreCopy implements PreCopy of CopyStatusHandler.
+func (h *textCopyStatusHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
+	return h.printer.PrintStatus(desc, h.prompts.copying)
+}
+
+// PostCopy implements PostCopy of CopyStatusHandler.
+func (h *textCopyStatusHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
+	h.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
+	deduplicated, err := graph.FilteredSuccessors(ctx, desc, h.fetcher, DeduplicatedFilter(&h.committed))
+	if err != nil {
+		return err
+	}
+	for _, successor := range deduplicated {
+		if err = h.printer.PrintStatus(successor, h.prompts.skipped); err != nil {
+			return err
+		}
+	}
+	return h.printer.PrintStatus(desc, h.prompts.copied)
+}
+
 // TextPushHandler handles text status output for push events.
 type TextPushHandler struct {
-	printer   *output.Printer
-	committed *sync.Map
-	fetcher   content.Fetcher
+	textCopyStatusHandler
 }
 
 // NewTextPushHandler returns a new handler for push command.
 func NewTextPushHandler(printer *output.Printer, fetcher content.Fetcher) PushHandler {
-	tch := TextPushHandler{
-		printer:   printer,
-		fetcher:   fetcher,
-		committed: &sync.Map{},
-	}
-	return &tch
+	prompts := pushPrompts
+	// unlike the TTY output, the text output shows a deduplicated node as existing
+	prompts.skipped = prompts.exists
+	return &TextPushHandler{textCopyStatusHandler{printer: printer, prompts: prompts, fetcher: fetcher}}
 }
 
 // OnFileLoading is called when a file is being prepared for upload.
@@ -79,32 +112,6 @@ func (ph *TextPushHandler) reportProgress(desc ocispec.Descriptor, line string) 
 		return ph.printer.PrintVerbose(line)
 	}
 	return ph.printer.Println(line)
-}
-
-// OnCopySkipped is called when an object already exists.
-func (ph *TextPushHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
-	ph.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	return ph.printer.PrintStatus(desc, PushPromptExists)
-}
-
-// PreCopy implements PreCopy of CopyHandler.
-func (ph *TextPushHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
-	return ph.printer.PrintStatus(desc, PushPromptUploading)
-}
-
-// PostCopy implements PostCopy of CopyHandler.
-func (ph *TextPushHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
-	ph.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	successors, err := graph.FilteredSuccessors(ctx, desc, ph.fetcher, DeduplicatedFilter(ph.committed))
-	if err != nil {
-		return err
-	}
-	for _, successor := range successors {
-		if err = ph.printer.PrintStatus(successor, PushPromptExists); err != nil {
-			return err
-		}
-	}
-	return ph.printer.PrintStatus(desc, PushPromptUploaded)
 }
 
 // NewTextAttachHandler returns a new handler for attach command.
@@ -151,153 +158,47 @@ func NewTextPullHandler(printer *output.Printer) PullHandler {
 	}
 }
 
-// TextCopyHandler handles text status output for push events.
+// TextCopyHandler handles text status output for copy events.
 type TextCopyHandler struct {
-	printer   *output.Printer
-	committed *sync.Map
-	fetcher   content.Fetcher
+	textCopyStatusHandler
 }
 
-// NewTextCopyHandler returns a new handler for push command.
+// NewTextCopyHandler returns a new handler for cp command.
 func NewTextCopyHandler(printer *output.Printer, fetcher content.Fetcher) CopyHandler {
-	return &TextCopyHandler{
-		printer:   printer,
-		fetcher:   fetcher,
-		committed: &sync.Map{},
-	}
-}
-
-// TrackTarget returns the original target.
-func (ch *TextCopyHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
-	return gt, discardStopTrack, nil
-}
-
-// OnCopySkipped is called when an object already exists.
-func (ch *TextCopyHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
-	ch.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	return ch.printer.PrintStatus(desc, copyPromptExists)
-}
-
-// PreCopy implements PreCopy of CopyHandler.
-func (ch *TextCopyHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
-	return ch.printer.PrintStatus(desc, copyPromptCopying)
-}
-
-// PostCopy implements PostCopy of CopyHandler.
-func (ch *TextCopyHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
-	ch.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	deduplicated, err := graph.FilteredSuccessors(ctx, desc, ch.fetcher, DeduplicatedFilter(ch.committed))
-	if err != nil {
-		return err
-	}
-	for _, successor := range deduplicated {
-		if err = ch.printer.PrintStatus(successor, copyPromptSkipped); err != nil {
-			return err
-		}
-	}
-	return ch.printer.PrintStatus(desc, copyPromptCopied)
+	return &TextCopyHandler{textCopyStatusHandler{printer: printer, prompts: cpPrompts, fetcher: fetcher}}
 }
 
 // OnMounted implements OnMounted of CopyHandler.
 func (ch *TextCopyHandler) OnMounted(_ context.Context, desc ocispec.Descriptor) error {
 	ch.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	return ch.printer.PrintStatus(desc, copyPromptMounted)
+	return ch.printer.PrintStatus(desc, ch.prompts.mounted)
 }
 
 // TextBackupHandler handles text status output for backup events.
 type TextBackupHandler struct {
-	printer   *output.Printer
-	committed *sync.Map
-	fetcher   content.Fetcher
+	textCopyStatusHandler
 }
 
 // NewTextBackupHandler returns a new text handler for backup command.
 func NewTextBackupHandler(printer *output.Printer, fetcher content.Fetcher) CopyStatusHandler {
-	return &TextBackupHandler{
-		printer:   printer,
-		fetcher:   fetcher,
-		committed: &sync.Map{},
-	}
-}
-
-// OnCopySkipped implements OnCopySkipped of CopyStatusHandler.
-func (tbh *TextBackupHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
-	tbh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	return tbh.printer.PrintStatus(desc, backupPromptExists)
-}
-
-// PreCopy implements PreCopy of CopyStatusHandler.
-func (tbh *TextBackupHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
-	return tbh.printer.PrintStatus(desc, backupPromptPulling)
-}
-
-// PostCopy implements PostCopy of CopyStatusHandler.
-func (tbh *TextBackupHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
-	tbh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	deduplicated, err := graph.FilteredSuccessors(ctx, desc, tbh.fetcher, DeduplicatedFilter(tbh.committed))
-	if err != nil {
-		return err
-	}
-	for _, successor := range deduplicated {
-		if err = tbh.printer.PrintStatus(successor, backupPromptSkipped); err != nil {
-			return err
-		}
-	}
-	return tbh.printer.PrintStatus(desc, backupPromptPulled)
-}
-
-// TrackTarget returns the original target.
-func (tbh *TextBackupHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
-	return gt, discardStopTrack, nil
+	return &TextBackupHandler{textCopyStatusHandler{printer: printer, prompts: backupPrompts, fetcher: fetcher}}
 }
 
 // TextRestoreHandler handles text status output for restore events.
 type TextRestoreHandler struct {
-	printer   *output.Printer
-	committed *sync.Map
-	fetcher   content.Fetcher
+	textCopyStatusHandler
 }
 
 // NewTextRestoreHandler returns a new text handler for restore command.
 func NewTextRestoreHandler(printer *output.Printer, fetcher content.Fetcher) CopyStatusHandler {
-	return &TextRestoreHandler{
-		printer:   printer,
-		fetcher:   fetcher,
-		committed: &sync.Map{},
-	}
-}
-
-// OnCopySkipped implements OnCopySkipped of CopyStatusHandler.
-func (trh *TextRestoreHandler) OnCopySkipped(_ context.Context, desc ocispec.Descriptor) error {
-	trh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	return trh.printer.PrintStatus(desc, restorePromptExists)
-}
-
-// PreCopy implements PreCopy of CopyStatusHandler.
-func (trh *TextRestoreHandler) PreCopy(_ context.Context, desc ocispec.Descriptor) error {
-	return trh.printer.PrintStatus(desc, restorePromptPushing)
-}
-
-// PostCopy implements PostCopy of CopyStatusHandler.
-func (trh *TextRestoreHandler) PostCopy(ctx context.Context, desc ocispec.Descriptor) error {
-	trh.committed.Store(desc.Digest.String(), desc.Annotations[ocispec.AnnotationTitle])
-	deduplicated, err := graph.FilteredSuccessors(ctx, desc, trh.fetcher, DeduplicatedFilter(trh.committed))
-	if err != nil {
-		return err
-	}
-	for _, successor := range deduplicated {
-		if err = trh.printer.PrintStatus(successor, restorePromptSkipped); err != nil {
-			return err
-		}
-	}
-	return trh.printer.PrintStatus(desc, restorePromptPushed)
+	return &TextRestoreHandler{textCopyStatusHandler{printer: printer, prompts: restorePrompts, fetcher: fetcher}}
 }
 
 // TrackTarget returns the original target.
 func (trh *TextRestoreHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, StopTrackTargetFunc, error) {
 	// artifacts may be restored to different repositories
 	trh.fetcher = gt
-	return gt, discardStopTrack, nil
+	return trh.textCopyStatusHandler.TrackTarget(gt)
 }
 
 // TextManifestPushHandler handles text status output for manifest push events.

@@ -22,7 +22,6 @@ import (
 	"io"
 	"os"
 	"reflect"
-	"sync"
 	"testing"
 	"time"
 
@@ -80,13 +79,11 @@ func TestTTYPullHandler_OnNodeProcessing(t *testing.T) {
 
 func TestTTYPushHandler_PostCopy(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	committed := &sync.Map{}
-	committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle])
-	ph := &TTYPushHandler{
-		tracked:   &testutils.PromptDiscarder{},
-		committed: committed,
-		fetcher:   fetcher.Fetcher,
-	}
+	ph := &TTYPushHandler{ttyCopyStatusHandler{
+		tracked: &testutils.PromptDiscarder{},
+		fetcher: fetcher.Fetcher,
+	}}
+	ph.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle])
 	if err := ph.PostCopy(ctx, fetcher.OciImage); err != nil {
 		t.Errorf("unexpected error from PostCopy(): %v", err)
 	}
@@ -105,14 +102,12 @@ func TestTTYPushHandler_PostCopy_errGetSuccessor(t *testing.T) {
 
 func TestTTYPushHandler_PostCopy_errPrompt(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	committed := &sync.Map{}
-	committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 	wantedError := errors.New("wanted error")
-	ph := &TTYPushHandler{
-		tracked:   testutils.NewErrorPrompt(wantedError),
-		committed: committed,
-		fetcher:   fetcher.Fetcher,
-	}
+	ph := &TTYPushHandler{ttyCopyStatusHandler{
+		tracked: testutils.NewErrorPrompt(wantedError),
+		fetcher: fetcher.Fetcher,
+	}}
+	ph.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 	if err := ph.PostCopy(ctx, fetcher.OciImage); !errors.Is(err, wantedError) {
 		t.Errorf("PostCopy() should return expected error got %v", err)
 	}
@@ -142,11 +137,10 @@ func TestTTYBackupHandler_TrackTarget_invalidTTY(t *testing.T) {
 
 func TestTTYBackupHandler_OnCopySkipped(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	bh := &TTYBackupHandler{
-		tracked:   &testutils.PromptDiscarder{}, // Keep PromptDiscarder here for Report method
-		committed: &sync.Map{},
-		fetcher:   fetcher.Fetcher,
-	}
+	bh := &TTYBackupHandler{ttyCopyStatusHandler{
+		tracked: &testutils.PromptDiscarder{}, // Keep PromptDiscarder here for Report method
+		fetcher: fetcher.Fetcher,
+	}}
 	if err := bh.OnCopySkipped(ctx, fetcher.ImageLayer); err != nil {
 		t.Errorf("OnCopySkipped() should not return an error: %v", err)
 	}
@@ -167,13 +161,11 @@ func TestTTYBackupHandler_PreCopy(t *testing.T) {
 
 func TestTTYBackupHandler_PostCopy(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	committed := &sync.Map{}
-	committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle])
-	bh := &TTYBackupHandler{
-		tracked:   &testutils.PromptDiscarder{},
-		committed: committed,
-		fetcher:   fetcher.Fetcher,
-	}
+	bh := &TTYBackupHandler{ttyCopyStatusHandler{
+		tracked: &testutils.PromptDiscarder{},
+		fetcher: fetcher.Fetcher,
+	}}
+	bh.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle])
 	if err := bh.PostCopy(ctx, fetcher.OciImage); err != nil {
 		t.Errorf("unexpected error from PostCopy(): %v", err)
 	}
@@ -182,11 +174,10 @@ func TestTTYBackupHandler_PostCopy(t *testing.T) {
 func TestTTYBackupHandler_PostCopy_errGetSuccessor(t *testing.T) {
 	errorFetcher := testutils.NewErrorFetcher()
 	prompt := &testutils.PromptDiscarder{}
-	bh := &TTYBackupHandler{
-		tracked:   prompt,
-		committed: &sync.Map{},
-		fetcher:   errorFetcher,
-	}
+	bh := &TTYBackupHandler{ttyCopyStatusHandler{
+		tracked: prompt,
+		fetcher: errorFetcher,
+	}}
 
 	err := bh.PostCopy(ctx, ocispec.Descriptor{
 		MediaType: ocispec.MediaTypeImageManifest,
@@ -199,14 +190,12 @@ func TestTTYBackupHandler_PostCopy_errGetSuccessor(t *testing.T) {
 
 func TestTTYBackupHandler_PostCopy_errPrompt(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	committed := &sync.Map{}
-	committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 	wantedError := errors.New("wanted error")
-	bh := &TTYBackupHandler{
-		tracked:   testutils.NewErrorPrompt(wantedError),
-		committed: committed,
-		fetcher:   fetcher.Fetcher,
-	}
+	bh := &TTYBackupHandler{ttyCopyStatusHandler{
+		tracked: testutils.NewErrorPrompt(wantedError),
+		fetcher: fetcher.Fetcher,
+	}}
+	bh.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 	if err := bh.PostCopy(ctx, fetcher.OciImage); !errors.Is(err, wantedError) {
 		t.Errorf("PostCopy() should return expected error got %v", err)
 	}
@@ -229,11 +218,10 @@ func TestTTYRestoreHandler_TrackTarget_invalidTTY(t *testing.T) {
 
 func TestTTYRestoreHandler_OnCopySkipped(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	rh := &TTYRestoreHandler{
-		tracked:   &testutils.PromptDiscarder{},
-		committed: &sync.Map{},
-		fetcher:   fetcher.Fetcher,
-	}
+	rh := &TTYRestoreHandler{ttyCopyStatusHandler{
+		tracked: &testutils.PromptDiscarder{},
+		fetcher: fetcher.Fetcher,
+	}}
 	if err := rh.OnCopySkipped(ctx, fetcher.ImageLayer); err != nil {
 		t.Errorf("OnCopySkipped() should not return an error: %v", err)
 	}
@@ -254,13 +242,11 @@ func TestTTYRestoreHandler_PreCopy(t *testing.T) {
 
 func TestTTYRestoreHandler_PostCopy(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	committed := &sync.Map{}
-	committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle])
-	rh := &TTYRestoreHandler{
-		tracked:   &testutils.PromptDiscarder{},
-		committed: committed,
-		fetcher:   fetcher.Fetcher,
-	}
+	rh := &TTYRestoreHandler{ttyCopyStatusHandler{
+		tracked: &testutils.PromptDiscarder{},
+		fetcher: fetcher.Fetcher,
+	}}
+	rh.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle])
 	if err := rh.PostCopy(ctx, fetcher.OciImage); err != nil {
 		t.Errorf("unexpected error from PostCopy(): %v", err)
 	}
@@ -269,11 +255,10 @@ func TestTTYRestoreHandler_PostCopy(t *testing.T) {
 func TestTTYRestoreHandler_PostCopy_errGetSuccessor(t *testing.T) {
 	errorFetcher := testutils.NewErrorFetcher()
 	prompt := &testutils.PromptDiscarder{}
-	rh := &TTYRestoreHandler{
-		tracked:   prompt,
-		committed: &sync.Map{},
-		fetcher:   errorFetcher,
-	}
+	rh := &TTYRestoreHandler{ttyCopyStatusHandler{
+		tracked: prompt,
+		fetcher: errorFetcher,
+	}}
 
 	err := rh.PostCopy(ctx, ocispec.Descriptor{
 		MediaType: ocispec.MediaTypeImageManifest,
@@ -286,14 +271,12 @@ func TestTTYRestoreHandler_PostCopy_errGetSuccessor(t *testing.T) {
 
 func TestTTYRestoreHandler_PostCopy_errPrompt(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
-	committed := &sync.Map{}
-	committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 	wantedError := errors.New("wanted error")
-	rh := &TTYRestoreHandler{
-		tracked:   testutils.NewErrorPrompt(wantedError),
-		committed: committed,
-		fetcher:   fetcher.Fetcher,
-	}
+	rh := &TTYRestoreHandler{ttyCopyStatusHandler{
+		tracked: testutils.NewErrorPrompt(wantedError),
+		fetcher: fetcher.Fetcher,
+	}}
+	rh.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 	if err := rh.PostCopy(ctx, fetcher.OciImage); !errors.Is(err, wantedError) {
 		t.Errorf("PostCopy() should return expected error got %v", err)
 	}
@@ -318,11 +301,10 @@ func (*recordingTrackedTarget) Close() error {
 func TestTTYPushHandler_OnCopySkipped(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
 	tracked := &recordingTrackedTarget{}
-	ph := &TTYPushHandler{
-		tracked:   tracked,
-		committed: &sync.Map{},
-		fetcher:   fetcher.Fetcher,
-	}
+	ph := &TTYPushHandler{ttyCopyStatusHandler{
+		tracked: tracked,
+		fetcher: fetcher.Fetcher,
+	}}
 	if err := ph.OnCopySkipped(ctx, fetcher.ImageLayer); err != nil {
 		t.Fatalf("OnCopySkipped() error = %v", err)
 	}
@@ -336,7 +318,7 @@ func TestTTYPushHandler_OnCopySkipped(t *testing.T) {
 
 func TestTTYPushHandler_PreCopy(t *testing.T) {
 	tracked := &recordingTrackedTarget{}
-	ph := &TTYPushHandler{tracked: tracked, committed: &sync.Map{}}
+	ph := &TTYPushHandler{ttyCopyStatusHandler{tracked: tracked}}
 	if err := ph.PreCopy(ctx, mockFetcher.OciImage); err != nil {
 		t.Fatalf("PreCopy() error = %v", err)
 	}
@@ -452,10 +434,10 @@ func TestTTYHandlers_unstartedTrackingReturnsError(t *testing.T) {
 func TestTTYCopyHandler_PostCopy_usesFetcherAndTracksStates(t *testing.T) {
 	fetcher := testutils.NewMockFetcher()
 	tracked := &recordingTrackedTarget{}
-	ch := &TTYCopyHandler{
+	ch := &TTYCopyHandler{ttyCopyStatusHandler{
 		tracked: tracked,
 		fetcher: fetcher.Fetcher,
-	}
+	}}
 	ch.committed.Store(fetcher.ImageLayer.Digest.String(), fetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"1")
 
 	if err := ch.PostCopy(ctx, fetcher.OciImage); err != nil {
