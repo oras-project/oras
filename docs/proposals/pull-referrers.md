@@ -85,6 +85,10 @@ The new flags are marked `[Preview]` in the first release, as `--include-referre
 
 `--platform` resolves the reference to a platform-specific manifest first, then pulls the referrers of that manifest. This is the same rule `oras discover --platform` uses.
 
+Without `--platform`, when the reference is an image index, referrers are found as `oras cp --include-referrers` finds them: those of the index and those of every manifest the index lists, recursively. SBOMs attached to each platform manifest are therefore pulled too. The `subject` of each entry in the [formatted output](#formatted-output) is the full descriptor from the index, including its `platform`, so a script can tell which platform a referrer belongs to without another lookup.
+
+If no referrer matches, the pull succeeds. The `referrers` list in the formatted output is empty, and the text output says that no referrers were found. With `--referrers-only`, nothing is written to the output directory.
+
 ### Output Layout
 
 The subject's files are written to the output directory as today. Each referrer is written into its own directory under `referrers/`, named after the referrer's manifest digest:
@@ -110,7 +114,7 @@ Rules:
 - **`--artifact-type`.** The filter applies to every level, as in `oras cp`. A referrer of a filtered-out referrer is not pulled. So the layout above cannot be produced with a filter: `--artifact-type application/spdx+json` pulls the SPDX SBOM `sha256-3f9a…` but not its signature `sha256-a07e…`, whose type differs. To pull SBOMs together with their signatures, pull without `--artifact-type` and select from the formatted output.
 - **Named layers of a referrer** follow the existing `oras pull` rules: they are named by `org.opencontainers.image.title`, and directories pushed with `oras push` are unpacked.
 - **Unnamed layers of a referrer** are written as `<algorithm>-<encoded>`, the layer's own digest in the same form as the directory name. Signatures and attestations are often pushed without a title, so skipping these layers, as `oras pull` does for the subject, could leave nothing on disk. The empty descriptor (`application/vnd.oci.empty.v1+json`) and unnamed configs are still skipped. Unnamed layers of the subject are skipped as today.
-- **Index referrers.** A referrer that is an image index is pulled into its own directory. The manifests it lists are pulled into the same directory, as `oras pull` does today for an index.
+- **Index referrers.** A referrer that is an image index gets its own directory, and each manifest it lists is pulled into a subdirectory named after that manifest's digest: `referrers/<index digest>/<manifest digest>/`. Pulling every manifest into one directory, as `oras pull` does today for an index, would fail with `duplicate name` when two manifests carry a file with the same name, for example a per-platform SBOM index whose entries are all `sbom.json`.
 
 ### Why the Digest
 
@@ -171,7 +175,9 @@ The text output prints one line per referrer with its digest, artifact type and 
 Anyone who can push to a repository can attach referrers to any manifest in it. Referrer content is therefore less trusted than the subject:
 
 - Each referrer's files are written by a file store rooted at that referrer's own directory. Path traversal is checked against that directory, so a title such as `../../app.tar.gz` cannot reach the subject's files or another referrer's files. `--allow-path-traversal` does not lift this restriction for referrers.
+- A referrer that fails this check, or any other check on its files, is skipped rather than failing the pull. Its directory is removed, a warning naming its digest is printed to stderr, and it is left out of the `referrers` list, as are its own referrers. Failing the whole pull would let anyone who can push a referrer break `--include-referrers` for everyone pulling from that repository. Errors not caused by referrer content, such as network or registry errors, still fail the pull.
 - `--max-unpack-size` applies to each unpacked layer of every referrer.
+- No limit is placed on the number of referrers or their total size, as in `oras cp --include-referrers`. `--artifact-type` narrows what is pulled; a `--depth` option is listed under [Future Work](#future-work).
 - If a subject file's title would place it at or under `referrers` (a file titled `referrers`, a pushed directory named `referrers`, or a title such as `referrers/x`), the pull fails instead of mixing it with referrer content.
 - On failure, partial output is removed, as `oras pull` does today.
 - The documentation states that pulling a referrer does not verify it, and points to Notation and cosign for verification.
@@ -180,7 +186,8 @@ Anyone who can push to a repository can attach referrers to any manifest in it. 
 
 - Without the new flags, `oras pull` behaves exactly as today.
 - On a registry without the Referrers API, referrers are found through the referrers tag schema, as in `oras discover` and `oras cp`. `oras pull` gains the `--distribution-spec` flag that `oras discover` has, to select the method.
-- `--include-subject` and `--include-referrers` can be combined. The subject of the pulled artifact is pulled as today, and referrers are pulled for the artifact named in the reference only.
+- `--include-subject` and `--include-referrers` can be combined. The subject of the pulled artifact is pulled as today, and referrers are pulled for the artifact named in the reference only. `--include-subject` cannot be combined with `--referrers-only`, since no files of the artifact, and so none of its subject, are pulled.
+- `--config-output` (and the deprecated `--config`) only ever writes the config of the artifact named in the reference, never the config of a referrer. It cannot be combined with `--referrers-only`.
 - `--keep-old-files` applies to every file written, including referrer files.
 - Pulling again into the same output directory does not remove `referrers/<digest>/` directories left by an earlier pull, as cleanup only removes what the current pull created. If a referrer was deleted from the registry since, its directory remains on disk. Scripts should take the current set of referrers from the formatted output, not from a listing of `referrers/`.
 
@@ -196,4 +203,4 @@ If this proposal is accepted, the implementation will be tracked in new issues, 
 1. `--include-referrers` and `--referrers-only` with the digest directory layout and the security rules above.
 2. `--artifact-type` filtering.
 3. The `referrers` field in the JSON, go-template and text output, plus documentation.
-4. E2E tests: two referrers with the same file name, a referrer with an unnamed layer, `--platform`, `--artifact-type`, `--referrers-only`, path traversal from a referrer, and a registry without the Referrers API.
+4. E2E tests: two referrers with the same file name, a referrer with an unnamed layer, an index referrer whose manifests share a file name, an index without `--platform`, `--platform`, `--artifact-type`, `--referrers-only`, no matching referrers, a referrer skipped for path traversal, and a registry without the Referrers API.
