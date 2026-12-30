@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/opencontainers/go-digest"
@@ -55,6 +56,11 @@ const unnamedReferrersWarning = "the layout has referrers not recorded in any re
 // Reference: https://github.com/opencontainers/distribution-spec/blob/v1.1.0/spec.md#referrers-tag-schema
 const referrersTagEncodedLen = 64
 
+// annotationReplacedReferrers is the annotation of a referrer list that holds
+// the digests of the referrers earlier versions of the list named, sorted and
+// separated by commas. Those referrers are still in the layout.
+const annotationReplacedReferrers = "org.oras.backup.referrers.replaced"
+
 var (
 	digestAlgorithmPattern = regexp.MustCompile(`^[a-z0-9]+(?:[.+_-][a-z0-9]+)*$`)
 	digestEncodedPattern   = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -65,10 +71,12 @@ var (
 // referrers.
 type referrerListSet struct {
 	lists map[string]map[digest.Digest][]ocispec.Descriptor
+	// named holds the referrers that a list names or records as replaced.
 	named map[digest.Digest]struct{}
 }
 
-// namesReferrer reports whether any repository's list names dgst.
+// namesReferrer reports whether any repository's list names dgst, or named it
+// before the list was replaced.
 func (s referrerListSet) namesReferrer(dgst digest.Digest) bool {
 	_, ok := s.named[dgst]
 	return ok
@@ -145,8 +153,9 @@ func (s referrerListSet) referrers(repository string, subject digest.Digest, art
 	return filtered
 }
 
-// add records the direct referrers of subject in repository.
-func (s *referrerListSet) add(repository string, subject digest.Digest, refs []ocispec.Descriptor) {
+// add records the direct referrers of subject in repository, and the ones its
+// list no longer names.
+func (s *referrerListSet) add(repository string, subject digest.Digest, refs []ocispec.Descriptor, replaced []digest.Digest) {
 	if s.lists == nil {
 		s.lists = make(map[string]map[digest.Digest][]ocispec.Descriptor)
 	}
@@ -162,37 +171,9 @@ func (s *referrerListSet) add(repository string, subject digest.Digest, refs []o
 	for _, ref := range refs {
 		s.named[ref.Digest] = struct{}{}
 	}
-}
-
-// nameReplacedReferrers marks the referrers of subject in src that a replaced
-// list names. The index of a replaced list stays in the layout, untagged.
-func (s *referrerListSet) nameReplacedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, subject digest.Digest) error {
-	desc, err := src.Resolve(ctx, subject.String())
-	if err != nil {
-		// An index in the layout may list a manifest the layout does not hold.
-		if errors.Is(err, errdef.ErrNotFound) {
-			return nil
-		}
-		return err
+	for _, dgst := range replaced {
+		s.named[dgst] = struct{}{}
 	}
-	// A manifest that index.json does not list resolves as a plain blob.
-	if !isReferrerSubject(desc) {
-		return nil
-	}
-	refs, err := registry.Referrers(ctx, src, desc, "")
-	if err != nil {
-		return err
-	}
-	for _, ref := range refs {
-		parents, err := src.Predecessors(ctx, ref)
-		if err != nil {
-			return err
-		}
-		if slices.ContainsFunc(parents, descriptor.IsIndex) {
-			s.named[ref.Digest] = struct{}{}
-		}
-	}
-	return nil
 }
 
 // referrersTag returns the referrers tag schema tag for desc.
@@ -355,7 +336,6 @@ func skipReferrerListTags(logger *slog.Logger, tags []string, roots []ocispec.De
 // is an image index, and the digest is that of a manifest in the backup.
 // Tag-only names from backups created by earlier versions are never lists.
 func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, refs []string, roots []ocispec.Descriptor) (keptRefs, keptTags []string, keptRoots []ocispec.Descriptor, lists referrerListSet, err error) {
-	subjects := make(map[digest.Digest]struct{})
 	for i, ref := range refs {
 		repository, tag, full, err := backupRefParts(ref)
 		if err != nil {
@@ -371,21 +351,11 @@ func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, r
 			keptRoots = append(keptRoots, roots[i])
 			continue
 		}
-		manifests, err := indexManifests(ctx, src, roots[i])
+		index, err := fetchIndex(ctx, src, roots[i])
 		if err != nil {
 			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to read referrer list %q: %w", ref, err)
 		}
-		lists.add(repository, subject, cleanReferrers(manifests))
-		// Repositories can share a subject, and its referrers are the same.
-		if _, ok := subjects[subject]; ok {
-			continue
-		}
-		subjects[subject] = struct{}{}
-		// The referrers that an earlier version of the list named are still in
-		// the layout. Count them as named so that restore does not warn.
-		if err := lists.nameReplacedReferrers(ctx, src, subject); err != nil {
-			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to find referrers of %s: %w", subject, err)
-		}
+		lists.add(repository, subject, cleanReferrers(index.Manifests), replacedReferrers(index))
 	}
 	return keptRefs, keptTags, keptRoots, lists, nil
 }
@@ -525,28 +495,77 @@ func walkReferrerSubjects(ctx context.Context, fetcher content.Fetcher, root oci
 }
 
 // putReferrerList pushes an image index of refs and tags it with the
-// referrers tag of subject in repository.
+// referrers tag of subject in repository. The referrers that the list it
+// replaces named, and refs does not, are recorded as replaced.
 func putReferrerList(ctx context.Context, dst oras.GraphTarget, repository string, subject ocispec.Descriptor, refs []ocispec.Descriptor) error {
 	tag, err := referrersTag(subject)
 	if err != nil {
 		return err
 	}
-	desc, raw, err := referrersIndex(refs)
+	reference := repository + ":" + tag
+	replaced, err := referrersReplacedBy(ctx, dst, reference, refs)
+	if err != nil {
+		return fmt.Errorf("failed to read referrer list %s: %w", reference, err)
+	}
+	desc, raw, err := referrersIndex(refs, replaced)
 	if err != nil {
 		return err
 	}
 	if err := dst.Push(ctx, desc, bytes.NewReader(raw)); err != nil && !errors.Is(err, errdef.ErrAlreadyExists) {
 		return fmt.Errorf("failed to push referrer list %s: %w", tag, err)
 	}
-	reference := repository + ":" + tag
 	if err := dst.Tag(ctx, desc, reference); err != nil {
 		return fmt.Errorf("failed to tag referrer list %s: %w", reference, err)
 	}
 	return nil
 }
 
-// referrersIndex returns an image index whose manifests are refs.
-func referrersIndex(refs []ocispec.Descriptor) (ocispec.Descriptor, []byte, error) {
+// referrersReplacedBy returns the digests of the referrers that the list tagged
+// reference in dst names, or records as replaced, and refs does not name.
+func referrersReplacedBy(ctx context.Context, dst oras.GraphTarget, reference string, refs []ocispec.Descriptor) ([]digest.Digest, error) {
+	list, err := dst.Resolve(ctx, reference)
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if list.MediaType != ocispec.MediaTypeImageIndex {
+		return nil, nil
+	}
+	index, err := fetchIndex(ctx, dst, list)
+	if err != nil {
+		// Repeating the backup writes a list that is missing in the layout again.
+		if errors.Is(err, errdef.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	replaced := replacedReferrers(index)
+	for _, ref := range index.Manifests {
+		replaced = append(replaced, ref.Digest)
+	}
+	replaced = slices.DeleteFunc(replaced, func(dgst digest.Digest) bool {
+		return slices.ContainsFunc(refs, func(ref ocispec.Descriptor) bool { return ref.Digest == dgst })
+	})
+	slices.Sort(replaced)
+	return slices.Compact(replaced), nil
+}
+
+// replacedReferrers returns the digests a referrer list records as replaced.
+func replacedReferrers(list ocispec.Index) []digest.Digest {
+	var replaced []digest.Digest
+	for _, s := range strings.Split(list.Annotations[annotationReplacedReferrers], ",") {
+		if dgst, err := digest.Parse(s); err == nil {
+			replaced = append(replaced, dgst)
+		}
+	}
+	return replaced
+}
+
+// referrersIndex returns an image index whose manifests are refs, annotated
+// with the digests in replaced, if any.
+func referrersIndex(refs []ocispec.Descriptor, replaced []digest.Digest) (ocispec.Descriptor, []byte, error) {
 	if refs == nil {
 		refs = []ocispec.Descriptor{}
 	}
@@ -556,6 +575,13 @@ func referrersIndex(refs []ocispec.Descriptor) (ocispec.Descriptor, []byte, erro
 		},
 		MediaType: ocispec.MediaTypeImageIndex,
 		Manifests: refs,
+	}
+	if len(replaced) > 0 {
+		digests := make([]string, len(replaced))
+		for i, dgst := range replaced {
+			digests[i] = dgst.String()
+		}
+		index.Annotations = map[string]string{annotationReplacedReferrers: strings.Join(digests, ",")}
 	}
 	raw, err := json.Marshal(index)
 	if err != nil {
@@ -568,17 +594,23 @@ func referrersIndex(refs []ocispec.Descriptor) (ocispec.Descriptor, []byte, erro
 	}, raw, nil
 }
 
-// indexManifests fetches desc and returns the manifests it lists.
-func indexManifests(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+// fetchIndex fetches and decodes the index desc.
+func fetchIndex(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) (ocispec.Index, error) {
 	raw, err := content.FetchAll(ctx, fetcher, desc)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch index %s: %w", desc.Digest, err)
+		return ocispec.Index{}, fmt.Errorf("failed to fetch index %s: %w", desc.Digest, err)
 	}
 	var index ocispec.Index
 	if err := json.Unmarshal(raw, &index); err != nil {
-		return nil, fmt.Errorf("failed to decode index %s: %w", desc.Digest, err)
+		return ocispec.Index{}, fmt.Errorf("failed to decode index %s: %w", desc.Digest, err)
 	}
-	return index.Manifests, nil
+	return index, nil
+}
+
+// indexManifests fetches desc and returns the manifests it lists.
+func indexManifests(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+	index, err := fetchIndex(ctx, fetcher, desc)
+	return index.Manifests, err
 }
 
 // listedManifests returns the manifests desc lists, or none if desc is not an
