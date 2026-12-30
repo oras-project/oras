@@ -35,6 +35,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
+	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -72,7 +73,7 @@ var errTagListNotSupported = errors.New("the target does not support tag listing
 
 type backupOptions struct {
 	option.Common
-	option.Target
+	option.Remote
 	option.Terminal
 	option.Platforms
 	option.Concurrency
@@ -186,7 +187,7 @@ When a repository fails, the run stops and that repository is restored to the ta
 	opts.UseContainersRegistryConfig()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())
-	return oerrors.Command(cmd, &opts.Target)
+	return oerrors.Command(cmd, &opts.Remote)
 }
 
 func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
@@ -258,11 +259,7 @@ func runBackup(cmd *cobra.Command, opts *backupOptions) (retErr error) {
 	}
 
 	// Prepare copy destination
-	dstTarget := option.Target{
-		Type: option.TargetTypeOCILayout,
-		Path: dstRoot,
-	}
-	dstOCI, err := dstTarget.NewTarget(opts.Common, logger)
+	dstOCI, err := oci.New(dstRoot)
 	if err != nil {
 		return fmt.Errorf("failed to prepare OCI store for backup: %w", err)
 	}

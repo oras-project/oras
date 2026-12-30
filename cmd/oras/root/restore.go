@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"regexp"
@@ -46,7 +45,7 @@ import (
 
 type restoreOptions struct {
 	option.Common
-	option.Target
+	option.Remote
 	option.Terminal
 	option.Concurrency
 
@@ -202,7 +201,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 	opts.UseContainersRegistryConfig()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())
-	return oerrors.Command(cmd, &opts.Target)
+	return oerrors.Command(cmd, &opts.Remote)
 }
 
 func runRestore(cmd *cobra.Command, opts *restoreOptions) error {
@@ -234,10 +233,8 @@ func doRestore(
 	if err != nil {
 		return fmt.Errorf("failed to access input path %q: %w", opts.input, err)
 	}
-	if !fi.IsDir() {
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("input path %q must be a directory or a tar archive", opts.input)
-		}
+	switch {
+	case fi.Mode().IsRegular():
 		isTar, err := orasio.IsTarFile(opts.input)
 		if err != nil {
 			return fmt.Errorf("unable to determine if %q is a tar archive: %w", opts.input, err)
@@ -245,13 +242,10 @@ func doRestore(
 		if !isTar {
 			return fmt.Errorf("input path %q is not a tar archive", opts.input)
 		}
+	case !fi.IsDir():
+		return fmt.Errorf("input path %q must be a directory or a tar archive", opts.input)
 	}
-	srcTarget := option.Target{
-		Type:         option.TargetTypeOCILayout,
-		Path:         opts.input,
-		RawReference: opts.input,
-	}
-	srcOCI, err := srcTarget.NewReadonlyTarget(ctx, opts.Common, logger)
+	srcOCI, err := option.OpenOCILayout(ctx, opts.input, fi)
 	if err != nil {
 		if fi.IsDir() {
 			return &oerrors.Error{
@@ -259,14 +253,9 @@ func doRestore(
 				Recommendation: fmt.Sprintf(`Make sure %q is an OCI image layout, such as one created by "oras backup"`, opts.input),
 			}
 		}
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			if unwrapped := errors.Unwrap(err); unwrapped != nil {
-				err = unwrapped
-			}
-		}
 		return fmt.Errorf("failed to prepare OCI store from tar archive %q: %w", opts.input, err)
 	}
-	if fi.Mode().IsRegular() {
+	if !fi.IsDir() {
 		if err := metadataHandler.OnTarLoaded(opts.input, fi.Size()); err != nil {
 			return err
 		}
