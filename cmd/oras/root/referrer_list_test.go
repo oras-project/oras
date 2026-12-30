@@ -469,6 +469,225 @@ func Test_backupRestore_clearsListWhenReferrersAreGone(t *testing.T) {
 	}
 }
 
+func Test_backupRestore_replacedReferrerDoesNotWarn(t *testing.T) {
+	base := memory.New()
+	subject := packTestManifest(t, base, "application/example", nil)
+	before, after, other := memory.New(), memory.New(), memory.New()
+	for _, repo := range []*memory.Store{before, after, other} {
+		copyTestDescriptor(t, base, repo, subject, "v1")
+	}
+	packTestManifest(t, before, "application/spdx+json", &subject)
+	sbom := packTestManifest(t, after, "application/vnd.cyclonedx+json", &subject)
+	sources := []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}
+	repos := map[string]oras.GraphTarget{"localhost:5000/a": before, "localhost:5000/b": other}
+	layout := backupTestRepositories(t, true, sources, repos)
+
+	// the SBOM of a is replaced, and the backup is repeated
+	repos["localhost:5000/a"] = after
+	backupTestRepositoriesTo(t, layout, true, sources, repos)
+
+	stores, hook := restoreTestLayout(t, layout, false)
+	for _, warning := range []string{skippedReferrersWarning, unnamedReferrersWarning} {
+		if logContains(hook, warning) {
+			t.Errorf("restore warned %q, want no warning", warning)
+		}
+	}
+	assertReferrers(t, stores["localhost:6000/ns/a"], subject, sbom.Digest)
+	assertReferrers(t, stores["localhost:6000/ns/b"], subject)
+
+	// discover reads the same lists
+	refA := "localhost:5000/a:v1"
+	node, stderr := runDiscoverJSONWithStderr(t, layout, refA)
+	if strings.Contains(stderr, unnamedReferrersWarning) {
+		t.Errorf("discover %s stderr = %q, want no warning", refA, stderr)
+	}
+	assertDiscoverDigests(t, node, sbom.Digest)
+}
+
+func Test_backupRestore_replacedReferrersAreKeptInTheList(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	subject := packTestManifest(t, base, "application/example", nil)
+	sources := []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}
+	listTag, err := referrersTag(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var repos []*memory.Store
+	for _, artifactType := range []string{"application/a", "application/b", "", "application/c"} {
+		repo := memory.New()
+		copyTestDescriptor(t, base, repo, subject, "v1")
+		if artifactType != "" {
+			packTestManifest(t, repo, artifactType, &subject)
+		}
+		repos = append(repos, repo)
+	}
+
+	// the referrer changes, is gone, comes back, and stays the same
+	layout := t.TempDir()
+	var lists []digest.Digest
+	for _, repo := range append(repos, repos[3]) {
+		backupTestRepositoriesTo(t, layout, true, sources, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+		store, err := oci.New(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Resolve(ctx, "localhost:5000/a:"+listTag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lists = append(lists, list.Digest)
+	}
+	if lists[4] != lists[3] {
+		t.Errorf("list of an unchanged backup = %s, want %s", lists[4], lists[3])
+	}
+	if _, hook := restoreTestLayout(t, layout, false); logContains(hook, unnamedReferrersWarning) {
+		t.Errorf("warnings = %v, want none", hook.AllEntries())
+	}
+}
+
+func Test_backup_forgetsReplacedReferrersTheLayoutDoesNotHold(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	subject := packTestManifest(t, base, "application/example", nil)
+	sources := []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}
+	listTag, err := referrersTag(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	layout := t.TempDir()
+	var referrers []ocispec.Descriptor
+	backup := func(artifactType string) []digest.Digest {
+		t.Helper()
+		repo := memory.New()
+		copyTestDescriptor(t, base, repo, subject, "v1")
+		referrers = append(referrers, packTestManifest(t, repo, artifactType, &subject))
+		backupTestRepositoriesTo(t, layout, true, sources, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+		store, err := oci.New(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Resolve(ctx, "localhost:5000/a:"+listTag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := fetchIndex(ctx, store, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return replacedReferrers(index)
+	}
+
+	backup("application/a")
+	backup("application/b")
+	want := []digest.Digest{referrers[0].Digest, referrers[1].Digest}
+	slices.Sort(want)
+	if got := backup("application/c"); !slices.Equal(got, want) {
+		t.Fatalf("replaced referrers = %v, want %v", got, want)
+	}
+
+	store, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, referrers[0]); err != nil {
+		t.Fatal(err)
+	}
+	// another tool may remove the blob and leave the index.json entry
+	if err := os.Remove(filepath.Join(layout, "blobs", "sha256", referrers[1].Digest.Encoded())); err != nil {
+		t.Fatal(err)
+	}
+	want = []digest.Digest{referrers[2].Digest}
+	if got := backup("application/d"); !slices.Equal(got, want) {
+		t.Fatalf("replaced referrers after deleting two = %v, want %v", got, want)
+	}
+}
+
+func Test_backup_writesMissingListAgain(t *testing.T) {
+	repo := memory.New()
+	subject := packTestManifest(t, repo, "application/example", nil)
+	if err := repo.Tag(context.Background(), subject, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	sbom := packTestManifest(t, repo, "application/spdx+json", &subject)
+	sources := []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}
+	repos := map[string]oras.GraphTarget{"localhost:5000/a": repo}
+	layout := backupTestRepositories(t, true, sources, repos)
+
+	list, _, err := referrersIndex(cleanReferrers([]ocispec.Descriptor{sbom}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(layout, "blobs", "sha256", list.Digest.Encoded())); err != nil {
+		t.Fatal(err)
+	}
+	backupTestRepositoriesTo(t, layout, true, sources, repos)
+	stores, _ := restoreTestLayout(t, layout, false)
+	assertReferrers(t, stores["localhost:6000/ns/a"], subject, sbom.Digest)
+}
+
+func Test_restore_warnsForReferrerThatOnlyOtherIndexesList(t *testing.T) {
+	ctx := context.Background()
+	before, after := memory.New(), memory.New()
+	subject := packTestManifest(t, after, "application/example", nil)
+	copyTestDescriptor(t, after, before, subject, "v1")
+	if err := after.Tag(ctx, subject, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	packTestManifest(t, before, "application/spdx+json", &subject)
+	sources := []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}
+
+	tests := []struct {
+		name  string
+		index func(t *testing.T, store *oci.Store, signature ocispec.Descriptor)
+	}{
+		{"tagged index", func(t *testing.T, store *oci.Store, signature ocispec.Descriptor) {
+			t.Helper()
+			index := pushTestIndex(t, store, subject, signature)
+			if err := store.Tag(ctx, index, "localhost:5000/a:index"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"list of a backup that was rolled back", func(t *testing.T, store *oci.Store, signature ocispec.Descriptor) {
+			t.Helper()
+			before, err := snapshotBackupTags(ctx, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := putReferrerList(ctx, store, "localhost:5000/a", subject, []ocispec.Descriptor{signature}); err != nil {
+				t.Fatal(err)
+			}
+			if err := restoreBackupSnapshot(ctx, store, before); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// the SBOM is deleted, and the backup is repeated
+			layout := t.TempDir()
+			for _, repo := range []*memory.Store{before, after} {
+				backupTestRepositoriesTo(t, layout, true, sources, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+			}
+			store, err := oci.New(layout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.index(t, store, packTestManifest(t, store, "application/vnd.example.sig", &subject))
+
+			_, hook := restoreTestLayout(t, layout, false)
+			if !logContains(hook, unnamedReferrersWarning) {
+				t.Errorf("warnings = %v, want %q", hook.AllEntries(), unnamedReferrersWarning)
+			}
+		})
+	}
+}
+
 func Test_backupRestore_clearsListOfReferrerWhenItsReferrersAreGone(t *testing.T) {
 	before := memory.New()
 	manifest := packTestManifest(t, before, "application/example", nil)
@@ -764,7 +983,7 @@ func Test_backup_skipsReferrerTagsWhenListing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listDesc, raw, err := referrersIndex(cleanReferrers([]ocispec.Descriptor{signature}))
+	listDesc, raw, err := referrersIndex(cleanReferrers([]ocispec.Descriptor{signature}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1010,7 +1229,7 @@ func Test_restore_readsReferrerTagsBackedUpWithoutIncludeReferrers(t *testing.T)
 		t.Fatal(err)
 	}
 	signature := packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
-	listDesc, raw, err := referrersIndex(cleanReferrers([]ocispec.Descriptor{signature}))
+	listDesc, raw, err := referrersIndex(cleanReferrers([]ocispec.Descriptor{signature}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
