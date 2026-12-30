@@ -49,7 +49,7 @@ func checkPullStreamFlags(fs *pflag.FlagSet, opts *pullOptions) error {
 		}
 		return nil
 	}
-	for _, name := range []string{"keep-old-files", "allow-path-traversal", "max-unpack-size", "config", "include-subject"} {
+	for _, name := range []string{"keep-old-files", "allow-path-traversal", "max-unpack-size", "config-output", "config", "include-subject"} {
 		if fs.Changed(name) {
 			return fmt.Errorf("`--output -` cannot be used with `--%s` at the same time", name)
 		}
