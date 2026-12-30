@@ -550,6 +550,64 @@ func Test_backupRestore_replacedReferrersAreKeptInTheList(t *testing.T) {
 	}
 }
 
+func Test_backup_forgetsReplacedReferrersTheLayoutDoesNotHold(t *testing.T) {
+	ctx := context.Background()
+	base := memory.New()
+	subject := packTestManifest(t, base, "application/example", nil)
+	sources := []backupSource{{repository: "localhost:5000/a", tags: []string{"v1"}}}
+	listTag, err := referrersTag(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	layout := t.TempDir()
+	var referrers []ocispec.Descriptor
+	backup := func(artifactType string) []digest.Digest {
+		t.Helper()
+		repo := memory.New()
+		copyTestDescriptor(t, base, repo, subject, "v1")
+		referrers = append(referrers, packTestManifest(t, repo, artifactType, &subject))
+		backupTestRepositoriesTo(t, layout, true, sources, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+		store, err := oci.New(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Resolve(ctx, "localhost:5000/a:"+listTag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index, err := fetchIndex(ctx, store, list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return replacedReferrers(index)
+	}
+
+	backup("application/a")
+	backup("application/b")
+	want := []digest.Digest{referrers[0].Digest, referrers[1].Digest}
+	slices.Sort(want)
+	if got := backup("application/c"); !slices.Equal(got, want) {
+		t.Fatalf("replaced referrers = %v, want %v", got, want)
+	}
+
+	store, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, referrers[0]); err != nil {
+		t.Fatal(err)
+	}
+	// another tool may remove the blob and leave the index.json entry
+	if err := os.Remove(filepath.Join(layout, "blobs", "sha256", referrers[1].Digest.Encoded())); err != nil {
+		t.Fatal(err)
+	}
+	want = []digest.Digest{referrers[2].Digest}
+	if got := backup("application/d"); !slices.Equal(got, want) {
+		t.Fatalf("replaced referrers after deleting two = %v, want %v", got, want)
+	}
+}
+
 func Test_backup_writesMissingListAgain(t *testing.T) {
 	repo := memory.New()
 	subject := packTestManifest(t, repo, "application/example", nil)

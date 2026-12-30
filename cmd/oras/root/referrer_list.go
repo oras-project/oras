@@ -522,6 +522,7 @@ func putReferrerList(ctx context.Context, dst oras.GraphTarget, repository strin
 
 // referrersReplacedBy returns the digests of the referrers that the list tagged
 // reference in dst names, or records as replaced, and refs does not name.
+// Referrers that dst no longer holds are left out.
 func referrersReplacedBy(ctx context.Context, dst oras.GraphTarget, reference string, refs []ocispec.Descriptor) ([]digest.Digest, error) {
 	list, err := dst.Resolve(ctx, reference)
 	if err != nil {
@@ -549,7 +550,30 @@ func referrersReplacedBy(ctx context.Context, dst oras.GraphTarget, reference st
 		return slices.ContainsFunc(refs, func(ref ocispec.Descriptor) bool { return ref.Digest == dgst })
 	})
 	slices.Sort(replaced)
-	return slices.Compact(replaced), nil
+	replaced = slices.Compact(replaced)
+	held := replaced[:0]
+	for _, dgst := range replaced {
+		exists, err := digestExists(ctx, dst, dgst)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			held = append(held, dgst)
+		}
+	}
+	return held, nil
+}
+
+// digestExists reports whether target holds the content of dgst.
+func digestExists(ctx context.Context, target oras.ReadOnlyTarget, dgst digest.Digest) (bool, error) {
+	desc, err := target.Resolve(ctx, dgst.String())
+	if err != nil {
+		if errors.Is(err, errdef.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return target.Exists(ctx, desc)
 }
 
 // replacedReferrers returns the digests a referrer list records as replaced.
@@ -610,7 +634,10 @@ func fetchIndex(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descr
 // indexManifests fetches desc and returns the manifests it lists.
 func indexManifests(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 	index, err := fetchIndex(ctx, fetcher, desc)
-	return index.Manifests, err
+	if err != nil {
+		return nil, err
+	}
+	return index.Manifests, nil
 }
 
 // listedManifests returns the manifests desc lists, or none if desc is not an
