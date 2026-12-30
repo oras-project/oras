@@ -17,6 +17,7 @@ package repo
 
 import (
 	"github.com/spf13/cobra"
+	"oras.land/oras/cmd/oras/internal/command"
 )
 
 func Cmd() *cobra.Command {
@@ -30,5 +31,5 @@ func Cmd() *cobra.Command {
 		listCmd(),
 		showTagsCmd(),
 	)
-	return cmd
+	return command.Group(cmd)
 }

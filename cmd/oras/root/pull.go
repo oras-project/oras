@@ -138,7 +138,7 @@ func pullCmd() *cobra.Command {
 			opts.DisableTTY(opts.Debug, opts.output == pullStdout)
 			size, err := parseByteSize(opts.maxUnpackSizeRaw)
 			if err != nil {
-				return fmt.Errorf("invalid --max-unpack-size: %w", err)
+				return oerrors.Usage(fmt.Errorf("invalid --max-unpack-size: %w", err))
 			}
 			opts.maxUnpackSize = size
 			return nil

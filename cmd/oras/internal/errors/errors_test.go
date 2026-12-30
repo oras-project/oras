@@ -16,6 +16,7 @@ limitations under the License.
 package errors
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -54,8 +55,12 @@ func TestCheckMutuallyExclusiveFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := CheckMutuallyExclusiveFlags(fs, tt.exclusiveFlagSet...); (err != nil) != tt.wantErr {
+			err := CheckMutuallyExclusiveFlags(fs, tt.exclusiveFlagSet...)
+			if (err != nil) != tt.wantErr {
 				t.Errorf("CheckMutuallyExclusiveFlags() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr && ExitCode(err) != ExitCodeUsage {
+				t.Errorf("CheckMutuallyExclusiveFlags() exit code = %d, want %d", ExitCode(err), ExitCodeUsage)
 			}
 		})
 	}
@@ -93,10 +98,34 @@ func TestCheckRequiredTogetherFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := CheckRequiredTogetherFlags(fs, tt.requiredTogetherFlags...); (err != nil) != tt.wantErr {
+			err := CheckRequiredTogetherFlags(fs, tt.requiredTogetherFlags...)
+			if (err != nil) != tt.wantErr {
 				t.Errorf("CheckRequiredTogetherFlags() error = %v, wantErr %v", err, tt.wantErr)
 			}
+			if tt.wantErr && ExitCode(err) != ExitCodeUsage {
+				t.Errorf("CheckRequiredTogetherFlags() exit code = %d, want %d", ExitCode(err), ExitCodeUsage)
+			}
 		})
+	}
+}
+
+func TestCheckRequiredFlags(t *testing.T) {
+	fs := &pflag.FlagSet{}
+	var output string
+	fs.StringVar(&output, "output", "", "output")
+	fs.Bool("present", false, "present")
+	if err := fs.Set("present", "true"); err != nil {
+		t.Fatalf("pflag.FlagSet.Set() error = %v", err)
+	}
+	if err := CheckRequiredFlags(fs, "present"); err != nil {
+		t.Errorf("CheckRequiredFlags(present) error = %v, want nil", err)
+	}
+	err := CheckRequiredFlags(fs, "output")
+	if err == nil {
+		t.Fatal("CheckRequiredFlags(output) error = nil, want required flag error")
+	}
+	if got := ExitCode(err); got != ExitCodeUsage {
+		t.Errorf("CheckRequiredFlags(output) exit code = %d, want %d", got, ExitCodeUsage)
 	}
 }
 
@@ -503,4 +532,56 @@ func TestCommand_modifiesErrorsOfEveryStage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExitCode(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"nil", nil, ExitCodeOK},
+		{"generic error", errors.New("failed"), ExitCodeError},
+		{"usage code", &Error{Err: errors.New("bad flag"), Code: ExitCodeUsage}, ExitCodeUsage},
+		{"usage line", &Error{Err: errors.New("bad args"), Usage: "oras cp <from> <to>"}, ExitCodeUsage},
+		{"wrapped usage code", fmt.Errorf("run: %w", &Error{Code: ExitCodeUsage}), ExitCodeUsage},
+		{"explicit error code", &Error{Code: ExitCodeError}, ExitCodeError},
+		{"canceled", context.Canceled, ExitCodeCanceled},
+		{"wrapped canceled", fmt.Errorf("run: %w", context.Canceled), ExitCodeCanceled},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ExitCode(tt.err); got != tt.want {
+				t.Errorf("ExitCode(%v) = %d, want %d", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUsage(t *testing.T) {
+	t.Run("wraps a plain error", func(t *testing.T) {
+		err := Usage(errors.New("invalid value"))
+		var cliErr *Error
+		if !errors.As(err, &cliErr) {
+			t.Fatalf("Usage() = %v, want *Error", err)
+		}
+		if cliErr.Code != ExitCodeUsage {
+			t.Errorf("Code = %d, want %d", cliErr.Code, ExitCodeUsage)
+		}
+		if got, want := err.Error(), "invalid value"; got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("marks an existing error", func(t *testing.T) {
+		existing := &Error{Err: errors.New("bad flag")}
+		got := Usage(existing)
+		var gotErr *Error
+		if !errors.As(got, &gotErr) || gotErr != existing {
+			t.Fatalf("Usage() = %v, want the original *Error", got)
+		}
+		if existing.Code != ExitCodeUsage {
+			t.Errorf("Code = %d, want %d", existing.Code, ExitCodeUsage)
+		}
+	})
 }

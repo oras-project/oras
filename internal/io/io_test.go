@@ -16,11 +16,14 @@ limitations under the License.
 package io_test
 
 import (
+	"context"
 	"errors"
 	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	iotest "oras.land/oras/internal/io"
 )
@@ -117,5 +120,59 @@ func TestReadLine_DataWithEOF(t *testing.T) {
 				t.Errorf("ReadLine() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+type trackingReader struct {
+	data    string
+	reads   atomic.Int32
+	started chan struct{}
+}
+
+func (r *trackingReader) Read(p []byte) (int, error) {
+	r.reads.Add(1)
+	if r.started != nil {
+		select {
+		case <-r.started:
+		default:
+			close(r.started)
+		}
+	}
+	if r.data == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestNewContextReader_DoesNotReadUntilRead(t *testing.T) {
+	r := &trackingReader{data: "hello", started: make(chan struct{})}
+	cr := iotest.NewContextReader(context.Background(), r)
+	select {
+	case <-r.started:
+		t.Fatal("NewContextReader read from the input before Read was called")
+	case <-time.After(50 * time.Millisecond):
+	}
+	got, err := io.ReadAll(cr)
+	if err != nil {
+		t.Fatalf("ReadAll() error = %v", err)
+	}
+	if string(got) != "hello" {
+		t.Errorf("ReadAll() = %q, want %q", got, "hello")
+	}
+}
+
+func TestNewContextReader_CanceledBeforeRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := &trackingReader{data: "hello"}
+	cr := iotest.NewContextReader(ctx, r)
+	buf := make([]byte, 1)
+	if _, err := cr.Read(buf); !errors.Is(err, context.Canceled) {
+		t.Errorf("Read() error = %v, want %v", err, context.Canceled)
+	}
+	if got := r.reads.Load(); got != 0 {
+		t.Errorf("input was read %d time(s) after cancellation, want 0", got)
 	}
 }

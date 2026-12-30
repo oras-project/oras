@@ -27,6 +27,7 @@ import (
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/repository"
 )
 
@@ -47,9 +48,9 @@ func (target *Target) ValidateOCILayoutReference() error {
 		return nil
 	}
 	if target.IsOCILayout && ociLayoutDigestIndex(target.RawReference) != -1 {
-		return properties.Reference{Digest: target.Reference}.ValidateDigest()
+		return oerrors.Usage(properties.Reference{Digest: target.Reference}.ValidateDigest())
 	}
-	return validateOCILayoutRefName(target.Reference)
+	return oerrors.Usage(validateOCILayoutRefName(target.Reference))
 }
 
 // ociRefNameRegexp mirrors the unexported refNameRegexp in oras-go's
@@ -109,11 +110,11 @@ func (target *Target) UniqueExtraTags(tags []string) []string {
 func ValidateExtraTags(tags []string) error {
 	for _, tag := range tags {
 		if tag == "" {
-			return errors.New("empty extra tag")
+			return oerrors.Usage(errors.New("empty extra tag"))
 		}
 
 		if err := validateTag(tag); err != nil {
-			return fmt.Errorf("invalid extra tag: %w", err)
+			return oerrors.Usage(fmt.Errorf("invalid extra tag: %w", err))
 		}
 	}
 	return nil

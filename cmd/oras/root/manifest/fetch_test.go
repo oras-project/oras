@@ -1086,3 +1086,32 @@ func Test_fetchConfig_outputFile_digestMismatch(t *testing.T) {
 		t.Fatalf("output file was modified: got %q, want %q", got, original)
 	}
 }
+
+func Test_fetchCmd_mediaTypeWithOCILayout(t *testing.T) {
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	if err := os.MkdirAll(filepath.Join(layoutDir, "blobs", "sha256"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layoutDir, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layoutDir, "index.json"), []byte(`{"schemaVersion":2,"manifests":[]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := fetchCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{
+		"--oci-layout-path", layoutDir,
+		"--media-type", ocispec.MediaTypeImageManifest,
+		"test:v1",
+	})
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("Execute() error = nil, want a usage error")
+	}
+	if got := errors.ExitCode(err); got != errors.ExitCodeUsage {
+		t.Errorf("ExitCode(%v) = %d, want %d", err, got, errors.ExitCodeUsage)
+	}
+}

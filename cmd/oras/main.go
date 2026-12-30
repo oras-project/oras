@@ -19,18 +19,42 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"syscall"
 
+	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/root"
 )
 
-func run() error {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	return root.New().ExecuteContext(ctx)
+func run() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Restore the default signal behaviour once the first signal arrives, so a
+	// second Ctrl-C terminates the process instead of being caught and ignored.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	cmd := root.New()
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		return exitCode(cmd, os.Args[1:], err)
+	}
+	return oerrors.ExitCodeOK
+}
+
+// exitCode maps an error from executing cmd to the process exit code. Cobra
+// reports an unknown root command as an error from Find before the command
+// runs; that is a usage error.
+func exitCode(cmd *cobra.Command, args []string, err error) int {
+	if err == nil {
+		return oerrors.ExitCodeOK
+	}
+	if _, _, findErr := cmd.Find(args); findErr != nil {
+		return oerrors.ExitCodeUsage
+	}
+	return oerrors.ExitCode(err)
 }
 
 func main() {
-	if err := run(); err != nil {
-		os.Exit(1)
-	}
+	os.Exit(run())
 }

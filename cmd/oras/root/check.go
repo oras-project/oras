@@ -159,7 +159,7 @@ because a layout can only show the referrers it holds.`, defaultMaxReferrerDepth
 			if len(args) > 0 {
 				base, extras, err := splitCheckReference(args[0], opts.IsOCILayout, opts.Path != "")
 				if err != nil {
-					return err
+					return oerrors.Usage(err)
 				}
 				opts.RawReference = base
 				opts.extraTags = extras
@@ -195,10 +195,10 @@ func runCheck(cmd *cobra.Command, opts *checkOptions) error {
 	isLayout := opts.Target.Type == option.TargetTypeOCILayout
 	if isLayout && opts.Reference == "" && (!opts.IsOCILayout || opts.Path == opts.RawReference) {
 		if opts.includeReferrers {
-			return errors.New("--include-referrers needs an artifact reference")
+			return oerrors.Usage(errors.New("--include-referrers needs an artifact reference"))
 		}
 		if opts.Platform.Platform != nil {
-			return errors.New("--platform cannot be used when checking a whole OCI image layout")
+			return oerrors.Usage(errors.New("--platform cannot be used when checking a whole OCI image layout"))
 		}
 		return doCheckWholeLayout(ctx, opts.Path, opts.concurrency, out)
 	}

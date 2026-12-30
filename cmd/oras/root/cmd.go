@@ -19,6 +19,7 @@ import (
 	"context"
 
 	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/root/blob"
 	"oras.land/oras/cmd/oras/root/manifest"
@@ -37,6 +38,10 @@ func New() *cobra.Command {
 		Use:          "oras [command]",
 		SilenceUsage: true,
 	}
+	// Flag parsing failures are usage errors and exit with code 2.
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return oerrors.Usage(err)
+	})
 	cmd.AddCommand(
 		pullCmd(),
 		pushCmd(),

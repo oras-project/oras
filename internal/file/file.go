@@ -28,6 +28,12 @@ import (
 // PrepareManifestContent prepares the content for manifest from the file path
 // or stdin.
 func PrepareManifestContent(path string) ([]byte, error) {
+	return PrepareManifestContentFrom(path, os.Stdin)
+}
+
+// PrepareManifestContentFrom prepares the content for manifest from the file
+// path or the given stdin reader.
+func PrepareManifestContentFrom(path string, stdin io.Reader) ([]byte, error) {
 	if path == "" {
 		return nil, fmt.Errorf("missing file name")
 	}
@@ -35,7 +41,7 @@ func PrepareManifestContent(path string) ([]byte, error) {
 	var content []byte
 	var err error
 	if path == "-" {
-		content, err = io.ReadAll(os.Stdin)
+		content, err = io.ReadAll(stdin)
 	} else {
 		content, err = os.ReadFile(path)
 	}
@@ -50,6 +56,12 @@ func PrepareManifestContent(path string) ([]byte, error) {
 // path or stdin. Use the input digest and size if they are provided. For stdin,
 // a missing size is -1 and a missing digest is empty.
 func PrepareBlobContent(path string, mediaType string, digestString string, size int64) (desc ocispec.Descriptor, rc io.ReadCloser, err error) {
+	return PrepareBlobContentFrom(path, mediaType, digestString, size, os.Stdin)
+}
+
+// PrepareBlobContentFrom prepares the content descriptor for blob from the file
+// path or the given stdin reader.
+func PrepareBlobContentFrom(path string, mediaType string, digestString string, size int64, stdin io.Reader) (desc ocispec.Descriptor, rc io.ReadCloser, err error) {
 	if path == "" {
 		return ocispec.Descriptor{}, nil, errors.New("missing file name")
 	}
@@ -67,11 +79,17 @@ func PrepareBlobContent(path string, mediaType string, digestString string, size
 	// and the digest (empty when unknown) are left for the caller to compute
 	// while pushing, see content.UnsafePusher.
 	if path == "-" {
-		return ocispec.Descriptor{
+		desc = ocispec.Descriptor{
 			MediaType: mediaType,
 			Digest:    blobDigest,
 			Size:      size,
-		}, os.Stdin, nil
+		}
+		var ok bool
+		rc, ok = stdin.(io.ReadCloser)
+		if !ok {
+			rc = io.NopCloser(stdin)
+		}
+		return desc, rc, nil
 	}
 
 	var file *os.File

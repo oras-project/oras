@@ -225,8 +225,9 @@ func (opts *Packer) parseAnnotations(cmd *cobra.Command) error {
 			// A file that cannot be read, e.g. a mistyped path, is not a
 			// malformed annotation file.
 			var pathErr *fs.PathError
-			if errors.As(err, &pathErr) {
-				return fmt.Errorf("failed to read the annotation file: %w", pathErr)
+			var readErr *inputReadError
+			if errors.As(err, &pathErr) || errors.As(err, &readErr) {
+				return fmt.Errorf("failed to read the annotation file: %w", err)
 			}
 			if errors.Is(err, jsonutil.ErrDuplicateKey) {
 				return &oerrors.Error{
@@ -262,13 +263,13 @@ func decodeJSON(filename string, v any) (err error) {
 	}
 	defer func() {
 		closeErr := file.Close()
-		if err == nil {
-			err = closeErr
+		if err == nil && closeErr != nil {
+			err = &inputReadError{err: closeErr}
 		}
 	}()
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return err
+		return &inputReadError{err: err}
 	}
 	data = jsonutil.TrimBOM(data)
 	decoder := json.NewDecoder(bytes.NewReader(data))

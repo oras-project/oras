@@ -46,6 +46,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/dir"
+	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
 	"oras.land/oras/internal/registryutil"
@@ -168,11 +169,12 @@ func pushCmd() *cobra.Command {
 					return &oerrors.Error{
 						Err:            fmt.Errorf("invalid stdin reference %q", ref),
 						Recommendation: `use "-" with --stdin-media-type to set the media type for stdin`,
+						Code:           oerrors.ExitCodeUsage,
 					}
 				}
 			}
 			if stdinCount > 1 {
-				return errors.New(`stdin ("-") can only be specified once`)
+				return oerrors.Usage(errors.New(`stdin ("-") can only be specified once`))
 			}
 			opts.hasStdin = stdinCount == 1
 			if opts.hasStdin {
@@ -208,6 +210,7 @@ func pushCmd() *cobra.Command {
 					return &oerrors.Error{
 						Err:            errors.New(`missing artifact type for OCI image-spec v1.1 artifacts`),
 						Recommendation: "set an artifact type via `--artifact-type` or consider image spec v1.0",
+						Code:           oerrors.ExitCodeUsage,
 					}
 				}
 			}
@@ -260,14 +263,14 @@ func (opts *pushOptions) completeStdinName() {
 // Validate checks the parsed options. It does not change them.
 func (opts *pushOptions) Validate() error {
 	if opts.PackVersion == oras.PackManifestVersion1_0 && opts.manifestConfigRef != "" && opts.artifactType != "" {
-		return errors.New("--artifact-type and --config cannot both be provided for 1.0 OCI image")
+		return oerrors.Usage(errors.New("--artifact-type and --config cannot both be provided for 1.0 OCI image"))
 	}
 	// This method hides the one of the embedded option.Recursive.
 	if err := opts.Recursive.Validate(); err != nil {
-		return err
+		return oerrors.Usage(err)
 	}
 	if !opts.Recursive.Recursive && opts.hasMaxBlobsPerManifest {
-		return errors.New("--max-blobs-per-manifest requires --recursive")
+		return oerrors.Usage(errors.New("--max-blobs-per-manifest requires --recursive"))
 	}
 	if err := opts.validateStdin(); err != nil {
 		return err
@@ -282,28 +285,29 @@ func (opts *pushOptions) Validate() error {
 func (opts *pushOptions) validateStdin() error {
 	if !opts.hasStdin {
 		if opts.hasStdinName {
-			return errors.New(`--stdin-name requires "-" as a file argument`)
+			return oerrors.Usage(errors.New(`--stdin-name requires "-" as a file argument`))
 		}
 		if opts.hasStdinMediaType {
-			return errors.New(`--stdin-media-type requires "-" as a file argument`)
+			return oerrors.Usage(errors.New(`--stdin-media-type requires "-" as a file argument`))
 		}
 		return nil
 	}
 
 	if opts.Recursive.Recursive {
-		return errors.New(`stdin ("-") cannot be used with --recursive`)
+		return oerrors.Usage(errors.New(`stdin ("-") cannot be used with --recursive`))
 	}
 	if opts.stdinName == "" {
 		return &oerrors.Error{
 			Err:            errors.New(`stdin input ("-") requires a name`),
 			Recommendation: `specify a name via --stdin-name or set "org.opencontainers.image.title" for "-" in --annotation-file`,
+			Code:           oerrors.ExitCodeUsage,
 		}
 	}
 	if !opts.PathValidationDisabled && option.IsAbsPath(opts.stdinName) {
-		return fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName)
+		return oerrors.Usage(fmt.Errorf("absolute file paths are insecure and not recommended. If it's intentional, use --disable-path-validation flag to skip this check: %s", opts.stdinName))
 	}
 	if !opts.PathValidationDisabled && option.IsParentPath(opts.stdinName) {
-		return fmt.Errorf("%w: %s", option.ErrParentPathValidation, opts.stdinName)
+		return oerrors.Usage(fmt.Errorf("%w: %s", option.ErrParentPathValidation, opts.stdinName))
 	}
 	for _, ref := range opts.FileRefs {
 		if ref == "-" {
@@ -311,7 +315,7 @@ func (opts *pushOptions) validateStdin() error {
 		}
 		filename, _, err := fileref.Parse(ref, "")
 		if err != nil {
-			return err
+			return oerrors.Usage(err)
 		}
 		name := cleanFileName(filename)
 		fileAnnotations, _ := lookupFileAnnotations(opts.Annotations, filename)
@@ -319,12 +323,12 @@ func (opts *pushOptions) validateStdin() error {
 			name = title
 		}
 		if sameTitlePath(name, opts.stdinName) {
-			return fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref)
+			return oerrors.Usage(fmt.Errorf("stdin name %q duplicates the name of file %q", opts.stdinName, ref))
 		}
 	}
 	if opts.stdinMediaType != "" {
 		if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
-			return fmt.Errorf("invalid --stdin-media-type: %w", err)
+			return oerrors.Usage(fmt.Errorf("invalid --stdin-media-type: %w", err))
 		}
 	}
 	return nil
@@ -333,21 +337,21 @@ func (opts *pushOptions) validateStdin() error {
 // validateRecursive checks the restrictions of a recursive push.
 func (opts *pushOptions) validateRecursive() error {
 	if opts.manifestConfigRef != "" {
-		return errors.New("--config cannot be used with --recursive")
+		return oerrors.Usage(errors.New("--config cannot be used with --recursive"))
 	}
 	if opts.Platform.Platform != nil {
-		return errors.New("--artifact-platform cannot be used with --recursive")
+		return oerrors.Usage(errors.New("--artifact-platform cannot be used with --recursive"))
 	}
 	if opts.Flag == option.ImageSpecV1_0 {
-		return errors.New("--image-spec v1.0 cannot be used with --recursive: hierarchical manifests require OCI image-spec v1.1")
+		return oerrors.Usage(errors.New("--image-spec v1.0 cannot be used with --recursive: hierarchical manifests require OCI image-spec v1.1"))
 	}
 	if opts.artifactType != "" {
 		if err := manifestutil.ValidateMediaType(opts.artifactType); err != nil {
-			return fmt.Errorf("invalid artifact type: %w", err)
+			return oerrors.Usage(fmt.Errorf("invalid artifact type: %w", err))
 		}
 	}
 	if len(opts.FileRefs) != 1 {
-		return errors.New("--recursive requires exactly one directory argument")
+		return oerrors.Usage(errors.New("--recursive requires exactly one directory argument"))
 	}
 	// Verify the argument is a directory
 	info, err := os.Stat(opts.FileRefs[0])
@@ -355,7 +359,7 @@ func (opts *pushOptions) validateRecursive() error {
 		return fmt.Errorf("cannot access %q: %w", opts.FileRefs[0], err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("%q is not a directory; --recursive requires a directory", opts.FileRefs[0])
+		return oerrors.Usage(fmt.Errorf("%q is not a directory; --recursive requires a directory", opts.FileRefs[0]))
 	}
 	return nil
 }
@@ -424,7 +428,7 @@ func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	if err != nil {
 		return err
 	}
-	opts.stdin = cmd.InOrStdin()
+	opts.stdin = orasio.NewContextReader(ctx, cmd.InOrStdin())
 	return doPushCommand(
 		ctx, opts, packOpts, store, memoryStore, union,
 		statusHandler, metadataHandler,

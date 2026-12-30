@@ -37,6 +37,7 @@ import (
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/credential"
+	orasio "oras.land/oras/internal/io"
 	onet "oras.land/oras/internal/net"
 	"oras.land/oras/internal/repository"
 )
@@ -259,9 +260,9 @@ func (remo *Remote) ApplyFlagsWithPrefix(fs *pflag.FlagSet, prefix, description 
 func CheckStdinConflict(flags *pflag.FlagSet) error {
 	switch {
 	case flags.Changed(passwordFromStdinFlag):
-		return fmt.Errorf("`-` read file from input and `--%s` read password from input cannot be both used", passwordFromStdinFlag)
+		return oerrors.Usage(fmt.Errorf("`-` read file from input and `--%s` read password from input cannot be both used", passwordFromStdinFlag))
 	case flags.Changed(identityTokenFromStdinFlag):
-		return fmt.Errorf("`-` read file from input and `--%s` read identity token from input cannot be both used", identityTokenFromStdinFlag)
+		return oerrors.Usage(fmt.Errorf("`-` read file from input and `--%s` read identity token from input cannot be both used", identityTokenFromStdinFlag))
 	}
 	return nil
 }
@@ -333,9 +334,9 @@ func (remo *Remote) readSecret(cmd *cobra.Command) error {
 	}
 	if remo.secretFromStdin {
 		// Prompt for credential
-		secret, err := io.ReadAll(cmd.InOrStdin())
+		secret, err := io.ReadAll(orasio.NewContextReader(cmd.Context(), cmd.InOrStdin()))
 		if err != nil {
-			return err
+			return &inputReadError{err: err}
 		}
 		remo.Secret = strings.TrimSuffix(string(secret), "\n")
 		remo.Secret = strings.TrimSuffix(remo.Secret, "\r")

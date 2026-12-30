@@ -138,7 +138,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 		Args: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("rules") {
 				if opts.rulesPath == "" {
-					return errors.New("the rules file path cannot be empty")
+					return oerrors.Usage(errors.New("the rules file path cannot be empty"))
 				}
 				if len(args) > 0 {
 					return rulesConflictError(fmt.Sprintf("the target %q", args[0]))
@@ -148,6 +148,9 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 			return oerrors.CheckArgs(argument.Exactly(1), "the targets to restore to")(cmd, args)
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := oerrors.CheckRequiredFlags(cmd.Flags(), "input"); err != nil {
+				return err
+			}
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
@@ -171,12 +174,12 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 			// parse target
 			opts.target, err = parseRestoreTarget(args[0])
 			if err != nil {
-				return err
+				return oerrors.Usage(err)
 			}
 			// parse include patterns
 			opts.includePatterns, err = parseIncludePatterns(opts.includes)
 			if err != nil {
-				return err
+				return oerrors.Usage(err)
 			}
 
 			opts.DisableTTY(opts.Debug, false)
@@ -207,7 +210,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 
 func runRestore(cmd *cobra.Command, opts *restoreOptions) error {
 	if opts.input == "" {
-		return errors.New("the input path cannot be empty")
+		return oerrors.Usage(errors.New("the input path cannot be empty"))
 	}
 	startTime := time.Now() // start timing the restore process
 	ctx, logger := command.GetLogger(cmd, &opts.Common)

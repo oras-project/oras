@@ -63,7 +63,8 @@ type restoreRule struct {
 // target or a flag, showing both alternatives.
 func rulesConflictError(what string) error {
 	return &oerrors.Error{
-		Err: fmt.Errorf("--rules cannot be used with %s", what),
+		Err:  fmt.Errorf("--rules cannot be used with %s", what),
+		Code: oerrors.ExitCodeUsage,
 		Recommendation: `Use either a target, optionally with --include or --preserve-source-registry, e.g. "oras restore --input backup.tar --include library/alpine registry.io",` +
 			` or a rules file, e.g. "oras restore --input backup.tar --rules rules.json"`,
 	}

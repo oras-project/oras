@@ -38,6 +38,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/file"
+	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/manifestutil"
 )
 
@@ -91,13 +92,13 @@ func pushCmd() *cobra.Command {
 			// A negative size would otherwise be taken as an unknown size:
 			// ignored for a file, and a streamed upload for stdin.
 			if cmd.Flags().Changed("size") && opts.size < 0 {
-				return &oerrors.Error{
+				return oerrors.Usage(&oerrors.Error{
 					Err:            fmt.Errorf("invalid --size %d: the blob size must not be negative", opts.size),
 					Recommendation: "omit --size and the size is computed from the content",
-				}
+				})
 			}
 			if err := manifestutil.ValidateMediaType(opts.mediaType); err != nil {
-				return fmt.Errorf("invalid --media-type: %w", err)
+				return oerrors.Usage(fmt.Errorf("invalid --media-type: %w", err))
 			}
 			opts.RawReference = args[0]
 			opts.fileRef = args[1]
@@ -133,7 +134,7 @@ func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 	}
 
 	// prepare blob content
-	desc, rc, err := file.PrepareBlobContent(opts.fileRef, opts.mediaType, opts.Reference, opts.size)
+	desc, rc, err := file.PrepareBlobContentFrom(opts.fileRef, opts.mediaType, opts.Reference, opts.size, orasio.NewContextReader(ctx, cmd.InOrStdin()))
 	if err != nil {
 		return err
 	}

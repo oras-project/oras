@@ -136,10 +136,11 @@ func copyCmd() *cobra.Command {
 				return &oerrors.Error{
 					Err:            errors.New("--referrers-only cannot be used with more than one platform"),
 					Recommendation: "use a single --platform value to copy the referrers of a specific platform",
+					Code:           oerrors.ExitCodeUsage,
 				}
 			}
 			if opts.artifactType != "" && !opts.referrersOnly {
-				return errors.New("--artifact-type must be used in conjunction with --referrers-only")
+				return oerrors.Usage(errors.New("--artifact-type must be used in conjunction with --referrers-only"))
 			}
 			opts.DisableTTY(opts.Debug, false)
 			return nil

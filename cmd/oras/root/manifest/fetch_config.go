@@ -74,7 +74,7 @@ func fetchConfigCmd() *cobra.Command {
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the manifest config to fetch"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if opts.outputPath == "-" && opts.OutputDescriptor {
-				return errors.New("`--output -` cannot be used with `--descriptor` at the same time")
+				return oerrors.Usage(errors.New("`--output -` cannot be used with `--descriptor` at the same time"))
 			}
 			opts.RawReference = args[0]
 			return option.Parse(cmd, &opts)

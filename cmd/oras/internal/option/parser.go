@@ -16,10 +16,13 @@ limitations under the License.
 package option
 
 import (
+	"errors"
+	"io/fs"
 	"iter"
 	"reflect"
 
 	"github.com/spf13/cobra"
+	oerrors "oras.land/oras/cmd/oras/internal/errors"
 )
 
 // FlagParser parses flags in an option.
@@ -45,10 +48,37 @@ type FlagParser interface {
 func Parse(cmd *cobra.Command, optsPtr any) error {
 	for parser := range fields[FlagParser](optsPtr) {
 		if err := parser.Parse(cmd); err != nil {
-			return err
+			// Reading user input (a secret from stdin, an annotation file) can
+			// fail for reasons that are not command usage errors; keep their
+			// ordinary exit code. Everything else is flag validation.
+			if isInputError(err) {
+				return err
+			}
+			return oerrors.Usage(err)
 		}
 	}
 	return nil
+}
+
+// inputReadError marks an error from reading user input or an input file, so
+// [Parse] does not report it as a usage error.
+type inputReadError struct {
+	err error
+}
+
+func (e *inputReadError) Error() string { return e.err.Error() }
+
+func (e *inputReadError) Unwrap() error { return e.err }
+
+// isInputError reports whether err came from reading user input or an input
+// file rather than from validating flags.
+func isInputError(err error) bool {
+	var readErr *inputReadError
+	if errors.As(err, &readErr) {
+		return true
+	}
+	var pathErr *fs.PathError
+	return errors.As(err, &pathErr)
 }
 
 // fields returns an iterator that yields all fields of the given struct that

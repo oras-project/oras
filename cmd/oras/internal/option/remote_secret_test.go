@@ -17,11 +17,13 @@ package option
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -145,5 +147,32 @@ func TestRemote_readSecret_stdinError(t *testing.T) {
 	}
 	if err := opts.readSecret(cmd); !errors.Is(err, wantErr) {
 		t.Errorf("readSecret() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestRemote_readSecret_stdinCanceled(t *testing.T) {
+	var opts Remote
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	cmd.SetIn(pr)
+	opts.ApplyFlags(cmd.Flags())
+	if err := cmd.ParseFlags([]string{"--password-stdin"}); err != nil {
+		t.Fatalf("ParseFlags() error = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- opts.readSecret(cmd)
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("readSecret() error = %v, want %v", err, context.Canceled)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("readSecret() did not return after the context was canceled")
 	}
 }

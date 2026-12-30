@@ -37,6 +37,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/file"
+	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/listener"
 	"oras.land/oras/internal/manifestutil"
 )
@@ -127,7 +128,7 @@ func pushManifest(cmd *cobra.Command, opts pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 
 	// prepare manifest content
-	contentBytes, err := file.PrepareManifestContent(opts.fileRef)
+	contentBytes, err := file.PrepareManifestContentFrom(opts.fileRef, orasio.NewContextReader(ctx, cmd.InOrStdin()))
 	if err != nil {
 		return err
 	}

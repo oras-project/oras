@@ -91,7 +91,7 @@ func showTagsCmd() *cobra.Command {
 				return err
 			}
 			if opts.limit < 0 {
-				return fmt.Errorf("invalid limit %d: must be non-negative", opts.limit)
+				return oerrors.Usage(fmt.Errorf("invalid limit %d: must be non-negative", opts.limit))
 			}
 			return nil
 		},

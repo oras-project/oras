@@ -105,6 +105,9 @@ func attachCmd() *cobra.Command {
   SOURCE_DATE_EPOCH=1700000000 oras attach --artifact-type doc/example localhost:5000/hello:v1 hi.txt`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination artifact for attaching."),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := oerrors.CheckRequiredFlags(cmd.Flags(), "artifact-type"); err != nil {
+				return err
+			}
 			opts.RawReference = args[0]
 			opts.FileRefs = args[1:]
 			err := option.Parse(cmd, &opts)
@@ -134,9 +137,9 @@ func attachCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
+	_ = cmd.MarkFlagRequired("artifact-type")
 	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "`path` of image config file")
 	opts.FlagDescription = "attach to an arch-specific subject"
-	_ = cmd.MarkFlagRequired("artifact-type")
 	opts.Concurrency.Concurrency = 5
 	opts.EnableDistributionSpecFlag()
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
