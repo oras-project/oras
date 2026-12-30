@@ -115,35 +115,36 @@ func (l *layoutReferrerLister) prepare(ctx context.Context) error {
 
 func (l *layoutReferrerLister) load(ctx context.Context) {
 	l.bySubject = make(map[digest.Digest][]ocispec.Descriptor)
+	// A failed read can be due to a wrong size in index.json. Try each
+	// distinct size until one read verifies the content for this digest.
 	seen := make(map[digest.Digest]bool)
+	failed := make(map[descKey]bool)
+	var unreadable []checkFinding
 	for _, desc := range l.src.manifests {
 		if err := ctx.Err(); err != nil {
 			l.err = err
 			return
 		}
-		if desc.Digest == "" || seen[desc.Digest] || !isCheckManifest(desc.MediaType) {
+		if desc.Digest == "" || seen[desc.Digest] || failed[keyOf(desc)] || !isCheckManifest(desc.MediaType) {
 			continue
 		}
-		seen[desc.Digest] = true
+		var body []byte
+		var err error
 		if desc.Size > maxCheckManifestSize {
-			l.failures = append(l.failures, checkFinding{
-				desc:  desc,
-				class: classUnchecked,
-				err:   fmt.Errorf("a manifest of %d bytes is larger than the limit of %d bytes, so it was not read", desc.Size, maxCheckManifestSize),
-			})
-			continue
+			err = fmt.Errorf("a manifest of %d bytes is larger than the limit of %d bytes, so it was not read", desc.Size, maxCheckManifestSize)
+		} else {
+			body, err = content.FetchAll(ctx, l.src, desc)
 		}
-		body, err := content.FetchAll(ctx, l.src, desc)
 		if err != nil {
 			if ctx.Err() != nil {
 				l.err = ctx.Err()
 				return
 			}
-			// The manifest may be unrelated to the artifact, so a read error is
-			// not reported as missing or corrupt content of this artifact.
-			l.failures = append(l.failures, checkFinding{desc: desc, class: classUnchecked, err: err})
+			failed[keyOf(desc)] = true
+			unreadable = append(unreadable, checkFinding{desc: desc, class: classUnchecked, err: err})
 			continue
 		}
+		seen[desc.Digest] = true
 		subject, err := manifestSubject(body)
 		if err != nil {
 			l.failures = append(l.failures, checkFinding{
@@ -157,6 +158,13 @@ func (l *layoutReferrerLister) load(ctx context.Context) {
 			continue
 		}
 		l.bySubject[subject.Digest] = append(l.bySubject[subject.Digest], desc)
+	}
+	// Report one failure per digest only if no entry could be read.
+	for _, f := range unreadable {
+		if !seen[f.desc.Digest] {
+			l.failures = append(l.failures, f)
+			seen[f.desc.Digest] = true
+		}
 	}
 }
 

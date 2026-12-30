@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -782,6 +783,53 @@ func Test_check_referrers_platformLeavesIndexReferrers(t *testing.T) {
 		wantFailure(t, text, err, "Unable to check")
 		if !strings.Contains(text, "failed to list referrers") || strings.Contains(text, "multi-platform index are not checked") {
 			t.Errorf("summary = %q", summary(text))
+		}
+	})
+}
+
+func Test_check_referrers_duplicateLayoutEntries(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	wrongSize := manifest
+	wrongSize.Size += 9
+	b.tag(wrongSize, "bad")
+	b.tag(manifest, "v1")
+
+	sig, _ := b.image(&manifest)
+	oversized := sig
+	oversized.Size = maxCheckManifestSize + 1
+	b.tag(oversized, "oversized")
+	b.tag(sig, "sig")
+
+	check := func(t *testing.T) {
+		t.Helper()
+		out, err := runReferrerCheck(t, b.dir, nil, 0, 0)
+		if err != nil {
+			t.Fatalf("check failed: %v\n%s", err, out)
+		}
+		if !slices.Contains(summary(out), "Referrers: 1") {
+			t.Errorf("expected one referrer\n%s", out)
+		}
+	}
+	t.Run("bad first", check)
+	slices.Reverse(b.index.Manifests)
+	b.writeIndex()
+	t.Run("good first", check)
+
+	t.Run("neither entry is readable", func(t *testing.T) {
+		if err := os.Remove(b.blobPath(sig)); err != nil {
+			t.Fatal(err)
+		}
+		layout, err := newCheckLayout(b.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures, err := newLayoutReferrerLister(layout).ListingFailures(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(failures) != 1 || failures[0].desc.Digest != sig.Digest || failures[0].class != classUnchecked {
+			t.Errorf("listing failures = %v, want one unchecked finding for %s", failures, sig.Digest)
 		}
 	})
 }
