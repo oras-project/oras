@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/opencontainers/go-digest"
@@ -2211,6 +2212,125 @@ func Test_doPushCommand_stdin_sizeExceedsLimit(t *testing.T) {
 	)
 	if !stderrors.Is(err, errdef.ErrSizeExceedsLimit) {
 		t.Fatalf("got error %v, want ErrSizeExceedsLimit", err)
+	}
+}
+
+func Test_doPushCommand_stdin_nilReader(t *testing.T) {
+	store, err := file.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	memoryStore := memory.New()
+	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+	recorder := &displaytest.CallRecorder{}
+
+	opts := &pushOptions{}
+	opts.FileRefs = []string{"-"}
+	opts.stdinName = "data.bin"
+	opts.PackVersion = oras.PackManifestVersion1_1
+	opts.artifactType = "application/example"
+
+	err = doPushCommand(
+		context.Background(),
+		opts,
+		oras.PackManifestOptions{},
+		store,
+		memoryStore,
+		union,
+		&displaytest.RecordingPushStatusHandler{Recorder: recorder},
+		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
+		func() (oras.GraphTarget, error) {
+			return memory.New(), nil
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "stdin reader is nil") {
+		t.Fatalf("got error %v, want nil stdin reader error", err)
+	}
+}
+
+func Test_doPushCommand_stdin_direct(t *testing.T) {
+	store, err := file.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	memoryStore := memory.New()
+	union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+	recorder := &displaytest.CallRecorder{}
+	dst := memory.New()
+	payload := "direct stdin payload"
+
+	opts := &pushOptions{}
+	opts.Reference = "v1"
+	opts.FileRefs = []string{"-"}
+	opts.stdinName = "stream.txt"
+	opts.stdinMediaType = "text/plain"
+	opts.stdin = strings.NewReader(payload)
+	opts.PackVersion = oras.PackManifestVersion1_1
+	opts.artifactType = "application/example"
+
+	err = doPushCommand(
+		context.Background(),
+		opts,
+		oras.PackManifestOptions{},
+		store,
+		memoryStore,
+		union,
+		&displaytest.RecordingPushStatusHandler{Recorder: recorder},
+		&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
+		func() (oras.GraphTarget, error) {
+			return dst, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("doPushCommand() error = %v", err)
+	}
+
+	rootDesc, err := dst.Resolve(context.Background(), "v1")
+	if err != nil {
+		t.Fatalf("dst.Resolve() error = %v", err)
+	}
+	rc, err := dst.Fetch(context.Background(), rootDesc)
+	if err != nil {
+		t.Fatalf("dst.Fetch() error = %v", err)
+	}
+	defer rc.Close()
+
+	var manifest ocispec.Manifest
+	if err := json.NewDecoder(rc).Decode(&manifest); err != nil {
+		t.Fatalf("json.Decode() error = %v", err)
+	}
+	if len(manifest.Layers) != 1 {
+		t.Fatalf("len(layers) = %d, want 1", len(manifest.Layers))
+	}
+	layer := manifest.Layers[0]
+	if layer.Digest != digest.FromString(payload) {
+		t.Errorf("layer digest = %s, want %s", layer.Digest, digest.FromString(payload))
+	}
+	if layer.MediaType != "text/plain" {
+		t.Errorf("layer mediaType = %q, want %q", layer.MediaType, "text/plain")
+	}
+	if layer.Annotations[ocispec.AnnotationTitle] != "stream.txt" {
+		t.Errorf("layer title = %q, want %q", layer.Annotations[ocispec.AnnotationTitle], "stream.txt")
+	}
+}
+
+func Test_pushCmd_stdin_readError(t *testing.T) {
+	layoutDir := filepath.Join(t.TempDir(), "layout")
+	wantErr := stderrors.New("stdin read failed")
+
+	err := runPushCmdWithStdin(t,
+		iotest.ErrReader(wantErr),
+		"--oci-layout",
+		"--stdin-name", "broken.bin",
+		layoutDir+":v1",
+		"-",
+	)
+	if !stderrors.Is(err, wantErr) {
+		t.Fatalf("got error %v, want wrapped %v", err, wantErr)
 	}
 }
 

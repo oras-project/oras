@@ -470,6 +470,10 @@ func pushStdin(
 	dst oras.GraphTarget,
 	statusHandler status.PushHandler,
 ) (ocispec.Descriptor, bool, error) {
+	if stdin == nil {
+		return ocispec.Descriptor{}, false, errors.New("stdin reader is nil")
+	}
+
 	unsafePusher, ok := dst.(content.UnsafePusher)
 	if !ok {
 		return ocispec.Descriptor{}, false, &oerrors.Error{
@@ -482,9 +486,6 @@ func pushStdin(
 		return ocispec.Descriptor{}, false, err
 	}
 
-	if stdin == nil {
-		stdin = os.Stdin
-	}
 	desc, err := unsafePusher.UnsafePush(ctx, expected, stdin)
 	if err != nil {
 		if errors.Is(err, errdef.ErrAlreadyExists) {
