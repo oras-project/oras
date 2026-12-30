@@ -355,6 +355,7 @@ func skipReferrerListTags(logger *slog.Logger, tags []string, roots []ocispec.De
 // is an image index, and the digest is that of a manifest in the backup.
 // Tag-only names from backups created by earlier versions are never lists.
 func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, refs []string, roots []ocispec.Descriptor) (keptRefs, keptTags []string, keptRoots []ocispec.Descriptor, lists referrerListSet, err error) {
+	subjects := make(map[digest.Digest]struct{})
 	for i, ref := range refs {
 		repository, tag, full, err := backupRefParts(ref)
 		if err != nil {
@@ -375,12 +376,15 @@ func partitionReferrerLists(ctx context.Context, src oras.ReadOnlyGraphTarget, r
 			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to read referrer list %q: %w", ref, err)
 		}
 		lists.add(repository, subject, cleanReferrers(manifests))
-		if len(manifests) == 0 {
-			// The referrers the list named before it was cleared are still in
-			// the layout. Count them as named so that restore does not warn.
-			if err := lists.nameReplacedReferrers(ctx, src, subject); err != nil {
-				return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to find referrers of %s: %w", subject, err)
-			}
+		// Repositories can share a subject, and its referrers are the same.
+		if _, ok := subjects[subject]; ok {
+			continue
+		}
+		subjects[subject] = struct{}{}
+		// The referrers that an earlier version of the list named are still in
+		// the layout. Count them as named so that restore does not warn.
+		if err := lists.nameReplacedReferrers(ctx, src, subject); err != nil {
+			return nil, nil, nil, referrerListSet{}, fmt.Errorf("failed to find referrers of %s: %w", subject, err)
 		}
 	}
 	return keptRefs, keptTags, keptRoots, lists, nil

@@ -469,6 +469,44 @@ func Test_backupRestore_clearsListWhenReferrersAreGone(t *testing.T) {
 	}
 }
 
+func Test_backupRestore_replacedReferrerDoesNotWarn(t *testing.T) {
+	base := memory.New()
+	subject := packTestManifest(t, base, "application/example", nil)
+	before, after, other := memory.New(), memory.New(), memory.New()
+	for _, repo := range []*memory.Store{before, after, other} {
+		copyTestDescriptor(t, base, repo, subject, "v1")
+	}
+	packTestManifest(t, before, "application/spdx+json", &subject)
+	sbom := packTestManifest(t, after, "application/vnd.cyclonedx+json", &subject)
+	sources := []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+		{repository: "localhost:5000/b", tags: []string{"v1"}},
+	}
+	repos := map[string]oras.GraphTarget{"localhost:5000/a": before, "localhost:5000/b": other}
+	layout := backupTestRepositories(t, true, sources, repos)
+
+	// the SBOM of a is replaced, and the backup is repeated
+	repos["localhost:5000/a"] = after
+	backupTestRepositoriesTo(t, layout, true, sources, repos)
+
+	stores, hook := restoreTestLayout(t, layout, false)
+	for _, warning := range []string{skippedReferrersWarning, unnamedReferrersWarning} {
+		if logContains(hook, warning) {
+			t.Errorf("restore warned %q, want no warning", warning)
+		}
+	}
+	assertReferrers(t, stores["localhost:6000/ns/a"], subject, sbom.Digest)
+	assertReferrers(t, stores["localhost:6000/ns/b"], subject)
+
+	// discover reads the same lists
+	refA := "localhost:5000/a:v1"
+	node, stderr := runDiscoverJSONWithStderr(t, layout, refA)
+	if strings.Contains(stderr, unnamedReferrersWarning) {
+		t.Errorf("discover %s stderr = %q, want no warning", refA, stderr)
+	}
+	assertDiscoverDigests(t, node, sbom.Digest)
+}
+
 func Test_backupRestore_clearsListOfReferrerWhenItsReferrersAreGone(t *testing.T) {
 	before := memory.New()
 	manifest := packTestManifest(t, before, "application/example", nil)
