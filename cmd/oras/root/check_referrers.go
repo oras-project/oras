@@ -428,9 +428,10 @@ func confirmReferrer(ctx context.Context, fetcher content.Fetcher, local bool, r
 	subject, err := manifestSubject(body)
 	if err != nil {
 		return checkFinding{
-			desc:  referrer,
-			class: classInvalid,
-			err:   fmt.Errorf("%w: the referrer is not a manifest: %w", errCheckInvalid, err),
+			desc:        referrer,
+			class:       classInvalid,
+			err:         fmt.Errorf("%w: the referrer is not a manifest: %w", errCheckInvalid, err),
+			contextOnly: true,
 		}, false
 	}
 	if !subjectNames(subject, listedFor) {
@@ -439,9 +440,10 @@ func confirmReferrer(ctx context.Context, fetcher content.Fetcher, local bool, r
 			got = subject.Digest.String()
 		}
 		return checkFinding{
-			desc:  referrer,
-			class: classInvalid,
-			err:   fmt.Errorf("%w: subject is %s, not %s", errCheckInvalid, got, listedFor.Digest),
+			desc:        referrer,
+			class:       classInvalid,
+			err:         fmt.Errorf("%w: subject is %s, not %s", errCheckInvalid, got, listedFor.Digest),
+			contextOnly: true,
 		}, false
 	}
 	return checkFinding{}, true
@@ -490,22 +492,23 @@ func checkedSubjects(root digest.Digest, seen map[digest.Digest]bool, groups ...
 	return skip
 }
 
-// mergeFindings appends extra to base, keeping the first finding for a digest.
-// A digest that fails is taken out of seen (which may be nil), so it is not
-// also counted as verified.
+// mergeFindings appends extra to base, keeping the first finding for a
+// descriptor. A digest that fails is taken out of seen (which may be nil), so
+// it is not also counted as verified.
 func mergeFindings(seen map[digest.Digest]bool, base, extra []checkFinding) []checkFinding {
-	have := make(map[digest.Digest]bool, len(base))
+	have := make(map[descKey]bool, len(base))
 	for _, finding := range base {
 		if finding.desc.Digest != "" {
-			have[finding.desc.Digest] = true
+			have[keyOf(finding.desc)] = true
 		}
 	}
 	for _, finding := range extra {
 		if finding.desc.Digest != "" {
-			if have[finding.desc.Digest] {
+			key := keyOf(finding.desc)
+			if have[key] {
 				continue
 			}
-			have[finding.desc.Digest] = true
+			have[key] = true
 			delete(seen, finding.desc.Digest)
 		}
 		base = append(base, finding)

@@ -32,6 +32,8 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"oras.land/oras/cmd/oras/internal/display/metadata/model"
+	"oras.land/oras/cmd/oras/internal/display/metadata/structured"
 	"oras.land/oras/cmd/oras/internal/output"
 )
 
@@ -1032,4 +1034,81 @@ func runPlatformReferrerCheck(t *testing.T, layoutPath string, opts oras.Resolve
 		lister: newLayoutReferrerLister(layout),
 	})
 	return out.String(), err
+}
+
+func Test_check_referrers_confirmFailureDoesNotPoisonLaterTag(t *testing.T) {
+	runJSON := func(t *testing.T, layoutPath string, refs []string, lister referrerLister) (model.Check, error) {
+		t.Helper()
+		layout, err := newCheckLayout(layoutPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err = runCheckSession(context.Background(), layout, "example", refs, oras.DefaultResolveOptions, true, 0, checkOutput{
+			handler: structured.NewCheckHandler(&out, output.PrintPrettyJSON),
+		}, &referrerCheck{lister: lister})
+		return decodeCheck(t, out.String()), err
+	}
+
+	t.Run("subject mismatch on earlier tag does not poison valid referrer of later tag", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		m1, _ := b.image(nil, b.blob(testLayerType, []byte("m1 layer")))
+		m2, _ := b.image(nil, b.blob(testLayerType, []byte("m2 layer")))
+		sigLayer := b.blob(testLayerType, []byte("m2 signature"))
+		sig, _ := b.image(&m2, sigLayer)
+		b.tag(m1, "v1")
+		b.tag(m2, "v2")
+		b.tag(sig, "sig")
+
+		lister := mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			m1.Digest: {sig},
+			m2.Digest: {sig},
+		}}
+
+		got, err := runJSON(t, b.dir, []string{"v1", "v2"}, lister)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want only v1 to fail\n%+v", err, got)
+		}
+		if got.Artifacts[0].OK {
+			t.Errorf("v1 passed unexpectedly: %+v", got.Artifacts[0])
+		}
+		if !got.Artifacts[1].OK || got.Artifacts[1].Verified != 5 {
+			t.Errorf("v2 = %+v, want OK with 5 verified nodes", got.Artifacts[1])
+		}
+
+		// Removing the referrer's layer must still be caught on v2 rather than
+		// skipping sig due to v1's subject-mismatch finding.
+		os.Remove(b.blobPath(sigLayer))
+		got, err = runJSON(t, b.dir, []string{"v1", "v2"}, lister)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 2 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want both v1 and v2 to fail\n%+v", err, got)
+		}
+		if len(got.Artifacts[1].Failures) != 1 || got.Artifacts[1].Failures[0].Class != model.CheckClassMissing || got.Artifacts[1].Failures[0].Digest != sigLayer.Digest.String() {
+			t.Errorf("v2 failures = %+v, want Missing failure on %s", got.Artifacts[1].Failures, sigLayer.Digest)
+		}
+	})
+
+	t.Run("non-manifest blob listed as referrer does not poison valid layer of later tag", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		m1, _ := b.image(nil, b.blob(testLayerType, []byte("m1 layer")))
+		binLayer := b.blob(testLayerType, []byte("not json binary layer"))
+		m2, _ := b.image(nil, binLayer)
+		b.tag(m1, "v1")
+		b.tag(m2, "v2")
+
+		lister := mapReferrers{refs: map[digest.Digest][]ocispec.Descriptor{
+			m1.Digest: {binLayer},
+		}}
+
+		got, err := runJSON(t, b.dir, []string{"v1", "v2"}, lister)
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want only v1 to fail\n%+v", err, got)
+		}
+		if got.Artifacts[0].OK {
+			t.Errorf("v1 passed unexpectedly: %+v", got.Artifacts[0])
+		}
+		if !got.Artifacts[1].OK || got.Artifacts[1].Verified != 3 {
+			t.Errorf("v2 = %+v, want OK with 3 verified nodes", got.Artifacts[1])
+		}
+	})
 }

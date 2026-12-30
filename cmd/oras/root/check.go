@@ -392,15 +392,17 @@ func (o checkOutput) report(check *model.Check) error {
 	return fmt.Errorf("check failed: %d of %d artifacts did not pass", failed, len(check.Artifacts))
 }
 
-// descKey identifies a node by the digest and size a manifest claims for it.
-// The same digest with a different size is checked on its own.
+// descKey identifies a node by the media type, digest and size a manifest
+// claims for it. The same digest with a different media type or size is checked
+// on its own.
 type descKey struct {
-	digest digest.Digest
-	size   int64
+	mediaType string
+	digest    digest.Digest
+	size      int64
 }
 
 func keyOf(desc ocispec.Descriptor) descKey {
-	return descKey{digest: desc.Digest, size: desc.Size}
+	return descKey{mediaType: desc.MediaType, digest: desc.Digest, size: desc.Size}
 }
 
 // checkClass is the kind of problem found in a node.
@@ -450,6 +452,9 @@ type checkFinding struct {
 	path  string
 	class checkClass
 	err   error
+	// contextOnly marks a finding that depends on how the node was reached
+	// (such as a referrer check) and must not be remembered across tags.
+	contextOnly bool
 }
 
 // walkOutcome is what verifying one graph reported.
@@ -786,7 +791,7 @@ func (s *checkSession) resolve(ctx context.Context, references []string) ([]reso
 		return []resolvedRef{{desc: desc, tags: checkTags(references[0]), index: index}}, nil
 	}
 	var items []resolvedRef
-	byDigest := make(map[digest.Digest]int)
+	byDesc := make(map[descKey]int)
 	for _, ref := range references {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -804,14 +809,15 @@ func (s *checkSession) resolve(ctx context.Context, references []string) ([]reso
 			items = append(items, resolvedRef{ref: ref, err: err})
 			continue
 		}
-		if i, ok := byDigest[desc.Digest]; ok {
+		key := keyOf(desc)
+		if i, ok := byDesc[key]; ok {
 			items[i].tags = addCheckTag(items[i].tags, ref)
 			if items[i].index == nil {
 				items[i].index = index
 			}
 			continue
 		}
-		byDigest[desc.Digest] = len(items)
+		byDesc[key] = len(items)
 		items = append(items, resolvedRef{desc: desc, tags: checkTags(ref), index: index})
 	}
 	return items, nil
@@ -939,7 +945,7 @@ func (s *checkSession) remember(groups ...[]checkFinding) {
 	defer s.mu.Unlock()
 	for _, findings := range groups {
 		for _, finding := range findings {
-			if finding.desc.Digest == "" || finding.class == classUnchecked {
+			if finding.desc.Digest == "" || finding.class == classUnchecked || finding.contextOnly {
 				continue
 			}
 			key := keyOf(finding.desc)
