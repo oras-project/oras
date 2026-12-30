@@ -2430,3 +2430,38 @@ func TestRemote_ModifyError_keepsCredentialRecommendation(t *testing.T) {
 		t.Errorf("Remote.ModifyError() Recommendation = %q, want %q", gotErr.Recommendation, want)
 	}
 }
+
+func TestRemote_DecorateCredentialError_trimsRequestLine(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Www-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Remote{
+		Configs:   []string{writeTestAuthConfig(t, nil)},
+		plainHTTP: plainHTTPEnabled,
+	}
+	repo, err := opts.NewRepository(u.Host+"/test", Common{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+
+	_, err = repo.Resolve(t.Context(), "v1")
+	if !errors.Is(err, auth.ErrBasicCredentialNotFound) {
+		t.Fatalf("Resolve() error = %v, want %v", err, auth.ErrBasicCredentialNotFound)
+	}
+	decorated := opts.DecorateCredentialError(fmt.Errorf("Error from source registry for %q: %w", u.Host+"/test:v1", err))
+
+	want := fmt.Sprintf("Error from source registry for %q: %v", u.Host+"/test:v1", auth.ErrBasicCredentialNotFound)
+	if got := decorated.Err.Error(); got != want {
+		t.Errorf("DecorateCredentialError().Err = %q, want %q", got, want)
+	}
+	var reqErr *errcode.RequestError
+	if !errors.As(decorated.Err, &reqErr) || reqErr.URL.Host != u.Host {
+		t.Errorf("errors.As(DecorateCredentialError().Err, *errcode.RequestError) = %v, want the request to %s", reqErr, u.Host)
+	}
+}

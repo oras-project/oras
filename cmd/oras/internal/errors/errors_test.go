@@ -18,6 +18,7 @@ package errors
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"testing"
 
@@ -342,11 +343,16 @@ func TestCommand(t *testing.T) {
 func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 	target := auth.ErrBasicCredentialNotFound
 	// oras-go wraps the credential error with the request that needed it.
-	requestErr := fmt.Errorf("GET %q: %w", "https://localhost:5000/v2/repo/manifests/v1", target)
+	reqURL, err := url.Parse("https://localhost:5000/v2/repo/manifests/v1")
+	if err != nil {
+		t.Fatalf("failed to parse URL: %v", err)
+	}
+	requestErr := &errcode.RequestError{Method: http.MethodGet, URL: reqURL, Err: target}
 	tests := []struct {
-		name string
-		err  error
-		want string
+		name    string
+		err     error
+		want    string
+		trimmed bool
 	}{
 		{
 			name: "not wrapped",
@@ -354,24 +360,28 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 			want: "basic credential not found",
 		},
 		{
-			name: "request line is trimmed",
-			err:  requestErr,
-			want: "basic credential not found",
+			name:    "request line is trimmed",
+			err:     requestErr,
+			want:    "basic credential not found",
+			trimmed: true,
 		},
 		{
-			name: "outer context is kept",
-			err:  fmt.Errorf("Error from source registry for %q: %w", "localhost:5000/repo:v1", requestErr),
-			want: `Error from source registry for "localhost:5000/repo:v1": basic credential not found`,
+			name:    "outer context is kept",
+			err:     fmt.Errorf("Error from source registry for %q: %w", "localhost:5000/repo:v1", requestErr),
+			want:    `Error from source registry for "localhost:5000/repo:v1": basic credential not found`,
+			trimmed: true,
 		},
 		{
-			name: "multi-error with wrapped sibling preserves outer context",
-			err:  fmt.Errorf("Error from source registry: %w: %w", fmt.Errorf("detail: %w", errors.New("other")), requestErr),
-			want: "Error from source registry: detail: other: basic credential not found",
+			name:    "multi-error with wrapped sibling preserves outer context",
+			err:     fmt.Errorf("Error from source registry: %w: %w", fmt.Errorf("detail: %w", errors.New("other")), requestErr),
+			want:    "Error from source registry: detail: other: basic credential not found",
+			trimmed: true,
 		},
 		{
-			name: "wrapped joined error with wrapped sibling trims only credential branch",
-			err:  fmt.Errorf("Error from source registry: %w", errors.Join(fmt.Errorf("detail: %w", errors.New("other")), requestErr)),
-			want: "Error from source registry: detail: other\nbasic credential not found",
+			name:    "wrapped joined error with wrapped sibling trims only credential branch",
+			err:     fmt.Errorf("Error from source registry: %w", errors.Join(fmt.Errorf("detail: %w", errors.New("other")), requestErr)),
+			want:    "Error from source registry: detail: other\nbasic credential not found",
+			trimmed: true,
 		},
 	}
 	for _, tt := range tests {
@@ -383,7 +393,55 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 			if !errors.Is(got, target) {
 				t.Error("errors.Is(got, auth.ErrBasicCredentialNotFound) = false, want true")
 			}
+			if tt.trimmed {
+				// Only the message changes: the request is still there.
+				var gotReqErr *errcode.RequestError
+				if !errors.As(got, &gotReqErr) || gotReqErr != requestErr {
+					t.Errorf("errors.As(got, *errcode.RequestError) = %v, want %v", gotReqErr, requestErr)
+				}
+			}
 		})
+	}
+}
+
+func TestTrimErrBasicCredentialNotFound_unchanged(t *testing.T) {
+	reqURL, err := url.Parse("https://localhost:5000/v2/repo/manifests/v1")
+	if err != nil {
+		t.Fatalf("failed to parse URL: %v", err)
+	}
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{
+			name: "request error for another cause",
+			err:  &errcode.RequestError{Method: http.MethodGet, URL: reqURL, Err: errors.New("failed to decode response")},
+		},
+		{
+			name: "request line that is not an errcode.RequestError",
+			err:  fmt.Errorf("GET %q: %w", reqURL, auth.ErrBasicCredentialNotFound),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := TrimErrBasicCredentialNotFound(tt.err)
+			var trimmed *trimmedRequestError
+			if errors.As(got, &trimmed) || got.Error() != tt.err.Error() {
+				t.Errorf("TrimErrBasicCredentialNotFound() = %v, want %v unchanged", got, tt.err)
+			}
+		})
+	}
+}
+
+func TestTrimErrBasicCredentialNotFound_redactedURL(t *testing.T) {
+	reqURL, err := url.Parse("https://user:secret@localhost:5000/v2/repo/manifests/v1")
+	if err != nil {
+		t.Fatalf("failed to parse URL: %v", err)
+	}
+	reqErr := &errcode.RequestError{Method: http.MethodGet, URL: reqURL, Err: auth.ErrBasicCredentialNotFound}
+	got := TrimErrBasicCredentialNotFound(fmt.Errorf("Error from source registry: %w", reqErr))
+	if want := "Error from source registry: basic credential not found"; got.Error() != want {
+		t.Errorf("TrimErrBasicCredentialNotFound() = %q, want %q", got.Error(), want)
 	}
 }
 
@@ -425,14 +483,6 @@ func TestTrimErrBasicCredentialNotFound_nonMatchingMultiErrorTerminates(t *testi
 			t.Errorf("TrimErrBasicCredentialNotFound(nil) = %v, want nil", got)
 		}
 	})
-}
-
-func Test_reWrap_midNotInOuter(t *testing.T) {
-	inner := errors.New("inner")
-	got := reWrap(errors.New("outer"), errors.New("mid"), inner)
-	if !errors.Is(got, inner) {
-		t.Errorf("reWrap() = %v, want inner", got)
-	}
 }
 
 func TestNewErrEmptyTagOrDigest(t *testing.T) {

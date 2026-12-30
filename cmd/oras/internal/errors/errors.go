@@ -150,53 +150,36 @@ func UnwrapCopyError(err error) error {
 	return err
 }
 
-// TrimErrBasicCredentialNotFound trims the credentials from err.
-// If err does not wrap auth.ErrBasicCredentialNotFound, err is returned unchanged.
+// TrimErrBasicCredentialNotFound drops the request line that oras-go adds to
+// auth.ErrBasicCredentialNotFound, keeping any context around it, so that
+// "Error from source registry for X: GET "<url>": basic credential not found"
+// reads "Error from source registry for X: basic credential not found".
+// If err does not wrap auth.ErrBasicCredentialNotFound inside an
+// errcode.RequestError, err is returned unchanged.
+//
+// The returned error still wraps err, so errors.Is and errors.As reach the
+// errcode.RequestError and everything else in it; only the message changes.
 func TrimErrBasicCredentialNotFound(err error) error {
-	if !errors.Is(err, auth.ErrBasicCredentialNotFound) {
+	var reqErr *errcode.RequestError
+	if !errors.As(err, &reqErr) || !errors.Is(reqErr.Err, auth.ErrBasicCredentialNotFound) {
 		return err
 	}
-	toTrim := err
-	inner := err
-	for {
-		if next := errors.Unwrap(inner); next != nil {
-			toTrim = inner
-			inner = next
-			continue
-		}
-		var multiUnwrapper interface{ Unwrap() []error }
-		if errors.As(inner, &multiUnwrapper) {
-			var found bool
-			for _, errItem := range multiUnwrapper.Unwrap() {
-				if errors.Is(errItem, auth.ErrBasicCredentialNotFound) {
-					toTrim = errItem
-					inner = errItem
-					found = true
-					break
-				}
-			}
-			if found {
-				continue
-			}
-		}
-		break
-	}
-	return reWrap(err, toTrim, auth.ErrBasicCredentialNotFound)
+	return &trimmedRequestError{err: err, reqErr: reqErr}
 }
 
-// reWrap re-wraps outer to inner by trimming out mid, returns inner if extraction fails.
-// +---------- outer ----------+      +------ outer ------+
-// |         +---- mid ----+   |      |                   |
-// |         |    inner    |   |  =>  |       inner       |
-// |         +-------------+   |      |                   |
-// +---------------------------+      +-------------------+
-func reWrap(outer, mid, inner error) error {
-	msgOuter := outer.Error()
-	msgMid := mid.Error()
-	if idx := strings.Index(msgOuter, msgMid); idx > 0 {
-		return fmt.Errorf("%s%w", msgOuter[:idx], inner)
-	}
-	return inner
+// trimmedRequestError is err with the message of reqErr, which err wraps,
+// replaced by the message of reqErr.Err.
+type trimmedRequestError struct {
+	err    error
+	reqErr *errcode.RequestError
+}
+
+func (e *trimmedRequestError) Error() string {
+	return strings.Replace(e.err.Error(), e.reqErr.Error(), e.reqErr.Err.Error(), 1)
+}
+
+func (e *trimmedRequestError) Unwrap() error {
+	return e.err
 }
 
 // NewErrEmptyTagOrDigest creates a new error based on the reference string.
