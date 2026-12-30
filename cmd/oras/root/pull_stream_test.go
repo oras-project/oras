@@ -265,6 +265,7 @@ func TestPullStream_flagConflicts(t *testing.T) {
 		{"--keep-old-files"},
 		{"--allow-path-traversal"},
 		{"--max-unpack-size", "1GiB"},
+		{"--config-output", "config.json"},
 		{"--config", "config.json"},
 		{"--include-subject"},
 		{"--format", "json"},

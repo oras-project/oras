@@ -62,7 +62,7 @@ var _ = Describe("1.1 registry users:", func() {
 		It("pull", func() {
 			tempDir := GinkgoT().TempDir()
 			ORAS("pull", "-d", "-H", FoobarHeaderInput, "-H", AbHeaderInput,
-				RegistryRef(Host, ImageRepo, "foobar"), "--config", "config.json").
+				RegistryRef(Host, ImageRepo, "foobar"), "--config-output", "config.json").
 				WithWorkDir(tempDir).MatchRequestHeaders(FoobarHeader, AbHeader).Exec()
 		})
 		It("push", func() {

@@ -80,7 +80,7 @@ The digest of the content is only known at its end, after the bytes have been wr
 
 ### Flags that do not apply
 
-These flags only make sense for files in a directory, so using them with `--output -` is an error: `--keep-old-files`, `--allow-path-traversal`, `--max-unpack-size`, `--config` and `--include-subject`. A `--format` other than `text` is an error too.
+These flags only make sense for files in a directory, so using them with `--output -` is an error: `--keep-old-files`, `--allow-path-traversal`, `--max-unpack-size`, `--config-output` and `--include-subject`. A `--format` other than `text` is an error too.
 
 ### Behavior change
 

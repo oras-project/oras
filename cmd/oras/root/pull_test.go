@@ -550,7 +550,7 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 	}
 }
 
-// TestDoPull_ConfigMediaTypeInIndex checks that --config <file>:<type> saves the
+// TestDoPull_ConfigMediaTypeInIndex checks that --config-output <file>:<type> saves the
 // config of the manifest of an index that matches the media type, whichever
 // manifest is reached first.
 func TestDoPull_ConfigMediaTypeInIndex(t *testing.T) {
@@ -659,7 +659,7 @@ func (h configFirstHandler) OnNodeDownloading(desc ocispec.Descriptor) error {
 }
 
 // A layer with the same content as the config can be copied first, and content
-// is copied only once. The file given by --config must be written and reported
+// is copied only once. The file given by --config-output must be written and reported
 // anyway.
 func TestDoPull_ConfigSharesContentWithLayer(t *testing.T) {
 	ctx := context.Background()
@@ -1230,6 +1230,41 @@ func TestPull_unrelatedSizeLimitDoesNotNameUnpackFlag(t *testing.T) {
 				t.Fatalf("unrelated size error names --max-unpack-size: %v", err)
 			}
 		})
+	}
+}
+
+func TestPullCmd_configOutput(t *testing.T) {
+	layout := newStreamLayout(t)
+	args := layout.tag(layout.image("amd64", layout.push("text/plain", "hello.txt", "hello")))
+	const want = `{"architecture":"amd64","os":"linux"}`
+
+	for _, flag := range []string{"--config-output", "--config"} {
+		t.Run(flag, func(t *testing.T) {
+			output := t.TempDir()
+			if err := runPullCmd(t, append([]string{flag, "saved.json", "--output", output}, args...)...); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(output, "saved.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Errorf("config = %s, want %s", got, want)
+			}
+		})
+	}
+
+	err := runPullCmd(t, append([]string{"--config-output", "a.json", "--config", "b.json", "--output", t.TempDir()}, args...)...)
+	if err == nil || !strings.Contains(err.Error(), "--config-output, --config cannot be used at the same time") {
+		t.Errorf("got %v, want an error that names both flags", err)
+	}
+
+	flags := pullCmd().Flags()
+	if got := flags.Lookup("config").Deprecated; !strings.Contains(got, "--config-output") {
+		t.Errorf("--config deprecation = %q, want it to name --config-output", got)
+	}
+	if got := flags.Lookup("config-output").Deprecated; got != "" {
+		t.Errorf("--config-output is deprecated: %q", got)
 	}
 }
 

@@ -46,7 +46,7 @@ var _ = Describe("OCI image user:", Ordered, func() {
 			MatchFile(filepath.Join(tempDir, manifestName), string(fetched), DefaultTimeout)
 
 			pullRoot := "pulled"
-			ORAS("pull", RegistryRef(Host, repo, tag), "--config", files[0], "-o", pullRoot).
+			ORAS("pull", RegistryRef(Host, repo, tag), "--config-output", files[0], "-o", pullRoot).
 				MatchStatus(statusKeys, true, 3).
 				WithWorkDir(tempDir).
 				WithDescription("pull files with config").Exec()

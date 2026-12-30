@@ -132,6 +132,9 @@ func pullCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "config-output", "config"); err != nil {
+				return err
+			}
 			if err := checkPullStreamFlags(cmd.Flags(), &opts); err != nil {
 				return err
 			}
@@ -159,7 +162,9 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory, or - to write a single file to stdout")
 	cmd.Flags().StringVar(&opts.fileName, "name", "", "with --output -, select the file with this name")
 	cmd.Flags().StringSliceVar(&opts.fileMediaTypes, "media-type", nil, "with --output -, select the file whose layer has one of these media types, repeatable or comma-separated")
-	cmd.Flags().StringVarP(&opts.manifestConfigRef, "config", "", "", "output manifest config file")
+	cmd.Flags().StringVar(&opts.manifestConfigRef, "config-output", "", "write the manifest config to this `path`")
+	cmd.Flags().StringVar(&opts.manifestConfigRef, "config", "", "output manifest config file")
+	_ = cmd.Flags().MarkDeprecated("config", "use --config-output instead")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -357,9 +362,9 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		_ = stopTrack()
 	}()
 	var printed sync.Map
-	// A file may be named by multiple manifests or by both --config and a manifest.
+	// A file may be named by multiple manifests or by both --config-output and a manifest.
 	var reported sync.Map
-	// The name supplied by --config may be absent from the manifest,
+	// The name supplied by --config-output may be absent from the manifest,
 	// so report the config after the copy, if it was copied.
 	var titledConfig atomic.Pointer[ocispec.Descriptor]
 	var configCopied atomic.Bool
@@ -393,7 +398,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		// configIndex is the position of the config in nodes, or -1.
 		configIndex := -1
 		if config != nil {
-			// --config names the first config it selects. A config with
+			// --config-output names the first config it selects. A config with
 			// another media type is not selected, so a later manifest, such
 			// as another manifest of an index, can still provide it.
 			if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) && titledConfig.Load() == nil {
@@ -502,7 +507,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	if config := titledConfig.Load(); err == nil && config != nil {
 		// Copy writes the same content once, so a named layer may have been
 		// written instead of the config. The file store restores such a file
-		// by its name in the manifest, but this name is given by --config.
+		// by its name in the manifest, but this name is given by --config-output.
 		// Nothing is copied if the config has been written.
 		if err = oras.CopyGraph(ctx, src, dst, *config, opts.CopyGraphOptions); err == nil && configCopied.Load() {
 			err = reportFile(*config)

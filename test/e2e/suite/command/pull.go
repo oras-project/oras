@@ -192,7 +192,7 @@ var _ = Describe("ORAS beginners:", func() {
 
 		It("should fail if manifest config reference is invalid", func() {
 			root := PrepareTempOCI(ImageRepo)
-			ORAS("pull", Flags.Layout, LayoutRef(root, foobar.Tag), "--config", ":").
+			ORAS("pull", Flags.Layout, LayoutRef(root, foobar.Tag), "--config-output", ":").
 				MatchErrKeyWords("Error: ").ExpectFailure().Exec()
 		})
 
@@ -222,7 +222,7 @@ var _ = Describe("OCI spec 1.1 registry users:", func() {
 			pullRoot := "pulled"
 			tempDir := PrepareTempFiles()
 			stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(configName))
-			ORAS("pull", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--config", configName, "-o", pullRoot).
+			ORAS("pull", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--config-output", configName, "-o", pullRoot).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				WithWorkDir(tempDir).Exec()
 			// check config
@@ -247,7 +247,7 @@ var _ = Describe("OCI spec 1.1 registry users:", func() {
 			pullRoot := "pulled"
 			tempDir := PrepareTempFiles()
 			stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey)
-			ORAS("pull", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--config", fmt.Sprintf("%s:%s", configName, "???"), "-o", pullRoot).
+			ORAS("pull", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--config-output", fmt.Sprintf("%s:%s", configName, "???"), "-o", pullRoot).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				WithWorkDir(tempDir).Exec()
 			// check config
@@ -423,7 +423,7 @@ var _ = Describe("OCI spec 1.0 registry users:", func() {
 		configName := "test.config"
 		tempDir := PrepareTempFiles()
 		stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(configName))
-		ORAS("pull", RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag), "--config", configName, "-o", pullRoot).
+		ORAS("pull", RegistryRef(FallbackHost, ArtifactRepo, foobar.Tag), "--config-output", configName, "-o", pullRoot).
 			MatchStatus(stateKeys, true, len(stateKeys)).
 			WithWorkDir(tempDir).Exec()
 		// check config
@@ -466,7 +466,7 @@ var _ = Describe("OCI image layout users:", func() {
 			pullRoot := "pulled"
 			root := PrepareTempOCI(ImageRepo)
 			stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(configName))
-			ORAS("pull", Flags.Layout, LayoutRef(root, foobar.Tag), "--config", configName, "-o", pullRoot).
+			ORAS("pull", Flags.Layout, LayoutRef(root, foobar.Tag), "--config-output", configName, "-o", pullRoot).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				WithWorkDir(root).Exec()
 			// check config
@@ -491,7 +491,7 @@ var _ = Describe("OCI image layout users:", func() {
 			pullRoot := "pulled"
 			root := PrepareTempOCI(ImageRepo)
 			stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey)
-			ORAS("pull", Flags.Layout, LayoutRef(root, foobar.Tag), "--config", fmt.Sprintf("%s:%s", configName, "???"), "-o", pullRoot).
+			ORAS("pull", Flags.Layout, LayoutRef(root, foobar.Tag), "--config-output", fmt.Sprintf("%s:%s", configName, "???"), "-o", pullRoot).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				WithWorkDir(root).Exec()
 			// check config
@@ -537,7 +537,7 @@ var _ = Describe("OCI image spec v1.1.0-rc2 artifact users:", func() {
 		configName := "test.config"
 		tempDir := PrepareTempFiles()
 		stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(configName))
-		ORAS("pull", RegistryRef(Host, ImageRepo, foobar.Tag), "--config", configName, "-o", pullRoot).
+		ORAS("pull", RegistryRef(Host, ImageRepo, foobar.Tag), "--config-output", configName, "-o", pullRoot).
 			MatchStatus(stateKeys, true, len(stateKeys)).
 			WithWorkDir(tempDir).Exec()
 		// check config
