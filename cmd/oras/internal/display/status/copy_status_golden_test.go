@@ -33,10 +33,16 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
 	"oras.land/oras/cmd/oras/internal/output"
+	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/testutils"
 )
 
 var errGoldenPush = errors.New("push failed")
+
+func titled(desc ocispec.Descriptor, title string) ocispec.Descriptor {
+	desc.Annotations = map[string]string{ocispec.AnnotationTitle: title}
+	return desc
+}
 
 // goldenGraph is an image with a config, a layer, a second layer with the same
 // content and another title, and a layer that the destination already has.
@@ -49,10 +55,6 @@ type goldenGraph struct {
 func newGoldenGraph(t *testing.T) (goldenGraph, oras.GraphTarget) {
 	t.Helper()
 	g := goldenGraph{MockFetcher: testutils.NewMockFetcher()}
-	titled := func(desc ocispec.Descriptor, title string) ocispec.Descriptor {
-		desc.Annotations = map[string]string{ocispec.AnnotationTitle: title}
-		return desc
-	}
 	same := g.PushBlob("test/layer", bytes.Repeat([]byte("same"), 1024))
 	g.exists = titled(g.PushBlob("test/layer", []byte("exists")), "exists.txt")
 	g.root = titled(g.PushOCIImage(nil, g.PushBlob("test/config", []byte("{}")),
@@ -338,5 +340,62 @@ Pushed    fbcf9ed72235 image
 				t.Errorf("TTY output of a failed copy:\n%s\nwant:\n%s", got, tt.wantFailed)
 			}
 		})
+	}
+}
+
+// TestCopyStatusHandlers_secondTitles checks that PostCopy reports the other
+// names of layers that already existed or were mounted.
+func TestCopyStatusHandlers_secondTitles(t *testing.T) {
+	src := testutils.NewMockFetcher()
+	existing := titled(src.PushBlob("test/layer", []byte("exists")), "exists.txt")
+	mounted := src.ImageLayer
+	root := titled(src.PushOCIImage(nil, src.Config,
+		existing, titled(existing, "exists-alias.txt"),
+		mounted, titled(mounted, "layer-alias.txt")), "image")
+
+	report := func(handler CopyHandler) {
+		ctx := context.Background()
+		_, stop, err := handler.TrackTarget(memory.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := stop(); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := handler.OnCopySkipped(ctx, existing); err != nil {
+			t.Fatal(err)
+		}
+		if err := handler.OnMounted(ctx, mounted); err != nil {
+			t.Fatal(err)
+		}
+		if err := handler.PostCopy(ctx, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var buf bytes.Buffer
+	report(NewTextCopyHandler(output.NewPrinter(&buf, os.Stderr), src.Fetcher))
+	wantText := `Exists  ad5aabc97d88 exists.txt
+Mounted f6b87e8e0fe1 layer
+Skipped ad5aabc97d88 exists-alias.txt
+Skipped f6b87e8e0fe1 layer-alias.txt
+Copied  ` + descriptor.ShortDigest(root) + ` image
+`
+	if got := buf.String(); got != wantText {
+		t.Errorf("text output:\n%s\nwant:\n%s", got, wantText)
+	}
+
+	out := captureTTY(t, func(tty console.Terminal) {
+		report(NewTTYCopyHandler(tty, src.Fetcher))
+	})
+	wantTTY := `✓ Exists  exists.txt
+✓ Mounted layer
+✓ Skipped exists-alias.txt
+✓ Skipped layer-alias.txt
+`
+	if got := lastFrame(out); got != wantTTY {
+		t.Errorf("TTY output:\n%s\nwant:\n%s", got, wantTTY)
 	}
 }
