@@ -135,7 +135,7 @@ func Test_fetchSourceManifests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := fetchSourceManifests(tt.ctx, tt.displayStatus, tt.target, tt.sources)
+			got, err := fetchSourceManifests(tt.ctx, tt.displayStatus, tt.target, tt.sources, nil)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("fetchSourceManifests() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -445,7 +445,7 @@ func Test_enrichDescriptor(t *testing.T) {
 				Digest:    digest.FromBytes(tt.manifestBytes),
 				Size:      int64(len(tt.manifestBytes)),
 			}
-			gotDesc, err := enrichDescriptor(t.Context(), tt.target, inputDesc, tt.manifestBytes)
+			gotDesc, err := enrichDescriptor(t.Context(), tt.target, inputDesc, tt.manifestBytes, nil)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("enrichDescriptor() error = %v, wantErr %v", err, tt.wantErr)
 			}
