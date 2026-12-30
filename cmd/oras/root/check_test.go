@@ -2824,3 +2824,127 @@ func Test_checkCmd_multipleTags(t *testing.T) {
 		}
 	})
 }
+
+func Test_check_multiTag_mediaTypeMismatchNotCachedForValidMediaType(t *testing.T) {
+	t.Run("healthy tag passes after wrong media type on same manifest", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		layer := b.blob(testLayerType, []byte("shared layer"))
+		manifest, _ := b.image(nil, layer)
+		wrongManifest := manifest
+		wrongManifest.MediaType = ocispec.MediaTypeImageIndex
+
+		badIndex := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specVersion,
+			Manifests: []ocispec.Descriptor{wrongManifest},
+		})
+		goodIndex := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specVersion,
+			Manifests: []ocispec.Descriptor{manifest},
+		})
+		b.tag(badIndex, "bad")
+		b.tag(goodIndex, "good")
+
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+":bad,good")
+		if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want 1 of 2 artifacts to fail\n%s", err, stdout)
+		}
+		got := decodeCheck(t, stdout)
+		if len(got.Artifacts) != 2 {
+			t.Fatalf("artifacts = %d, want 2", len(got.Artifacts))
+		}
+		if got.Artifacts[0].OK {
+			t.Errorf("bad artifact passed unexpectedly: %+v", got.Artifacts[0])
+		}
+		if !got.Artifacts[1].OK || got.Artifacts[1].Verified != 4 {
+			t.Errorf("good artifact = %+v, want OK with 4 verified nodes", got.Artifacts[1])
+		}
+	})
+
+	t.Run("missing layer under valid media type is still detected after wrong media type", func(t *testing.T) {
+		b := newLayoutBuilder(t)
+		layer := b.blob(testLayerType, []byte("missing layer"))
+		manifest, _ := b.image(nil, layer)
+		os.Remove(b.blobPath(layer))
+		wrongManifest := manifest
+		wrongManifest.MediaType = ocispec.MediaTypeImageIndex
+
+		badIndex := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specVersion,
+			Manifests: []ocispec.Descriptor{wrongManifest},
+		})
+		goodIndex := b.json(ocispec.MediaTypeImageIndex, ocispec.Index{
+			Versioned: specVersion,
+			Manifests: []ocispec.Descriptor{manifest},
+		})
+		b.tag(badIndex, "bad")
+		b.tag(goodIndex, "good")
+
+		stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+":bad,good")
+		if err == nil || !strings.Contains(err.Error(), "check failed: 2 of 2 artifacts did not pass") {
+			t.Fatalf("err = %v, want both artifacts to fail\n%s", err, stdout)
+		}
+		got := decodeCheck(t, stdout)
+		if len(got.Artifacts) != 2 {
+			t.Fatalf("artifacts = %d, want 2", len(got.Artifacts))
+		}
+		if len(got.Artifacts[1].Failures) != 1 || got.Artifacts[1].Failures[0].Class != model.CheckClassMissing || got.Artifacts[1].Failures[0].Digest != layer.Digest.String() {
+			t.Errorf("good failures = %+v, want Missing failure on %s", got.Artifacts[1].Failures, layer.Digest)
+		}
+	})
+}
+
+func Test_check_multiTag_sameDigestDifferentDescriptorNotMerged(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(ocispec.Descriptor) ocispec.Descriptor
+	}{
+		{
+			name: "wrong size",
+			mutate: func(d ocispec.Descriptor) ocispec.Descriptor {
+				d.Size += 99
+				return d
+			},
+		},
+		{
+			name: "wrong media type",
+			mutate: func(d ocispec.Descriptor) ocispec.Descriptor {
+				d.MediaType = ocispec.MediaTypeImageIndex
+				return d
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newLayoutBuilder(t)
+			manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+			b.tag(manifest, "good")
+			b.tag(tc.mutate(manifest), "bad")
+
+			for _, order := range []string{"good,bad", "bad,good"} {
+				t.Run(order, func(t *testing.T) {
+					stdout, _, err := runCheckCmdSplit(t, "--format", "json", "--oci-layout", b.dir+":"+order)
+					if err == nil || !strings.Contains(err.Error(), "check failed: 1 of 2 artifacts did not pass") {
+						t.Fatalf("err = %v, want 1 of 2 artifacts to fail\n%s", err, stdout)
+					}
+					got := decodeCheck(t, stdout)
+					if len(got.Artifacts) != 2 {
+						t.Fatalf("artifacts = %d, want 2 (tags must not be merged): %+v", len(got.Artifacts), got.Artifacts)
+					}
+					byTag := make(map[string]model.CheckedArtifact, 2)
+					for _, a := range got.Artifacts {
+						if len(a.Tags) != 1 {
+							t.Fatalf("artifact tags = %v, want 1 tag per descriptor", a.Tags)
+						}
+						byTag[a.Tags[0]] = a
+					}
+					if !byTag["good"].OK {
+						t.Errorf("good artifact failed: %+v", byTag["good"])
+					}
+					if byTag["bad"].OK {
+						t.Errorf("bad artifact passed: %+v", byTag["bad"])
+					}
+				})
+			}
+		})
+	}
+}
