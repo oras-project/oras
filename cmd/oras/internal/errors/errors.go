@@ -160,11 +160,37 @@ func UnwrapCopyError(err error) error {
 // The returned error still wraps err, so errors.Is and errors.As reach the
 // errcode.RequestError and everything else in it; only the message changes.
 func TrimErrBasicCredentialNotFound(err error) error {
-	var reqErr *errcode.RequestError
-	if !errors.As(err, &reqErr) || !errors.Is(reqErr.Err, auth.ErrBasicCredentialNotFound) {
+	reqErr := findCredentialRequestError(err)
+	if reqErr == nil {
 		return err
 	}
 	return &trimmedRequestError{err: err, reqErr: reqErr}
+}
+
+// findCredentialRequestError returns the innermost errcode.RequestError in the
+// tree of err whose Err is auth.ErrBasicCredentialNotFound, or nil if none.
+func findCredentialRequestError(err error) *errcode.RequestError {
+	if err == nil {
+		return nil
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range multi.Unwrap() {
+			if found := findCredentialRequestError(child); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	if found := findCredentialRequestError(errors.Unwrap(err)); found != nil {
+		return found
+	}
+	// Everything below err has been searched, so errors.As can only find err
+	// itself or a request error for another cause.
+	var reqErr *errcode.RequestError
+	if errors.As(err, &reqErr) && errors.Is(reqErr.Err, auth.ErrBasicCredentialNotFound) {
+		return reqErr
+	}
+	return nil
 }
 
 // trimmedRequestError is err with the message of reqErr, which err wraps,

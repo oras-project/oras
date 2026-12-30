@@ -348,6 +348,7 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 		t.Fatalf("failed to parse URL: %v", err)
 	}
 	requestErr := &errcode.RequestError{Method: http.MethodGet, URL: reqURL, Err: target}
+	otherRequestErr := &errcode.RequestError{Method: http.MethodGet, URL: reqURL, Err: errors.New("failed to decode response")}
 	tests := []struct {
 		name    string
 		err     error
@@ -383,6 +384,12 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 			want:    "Error from source registry: detail: other\nbasic credential not found",
 			trimmed: true,
 		},
+		{
+			name:    "joined sibling request error for another cause does not block trimming",
+			err:     fmt.Errorf("Error from source registry: %w", errors.Join(otherRequestErr, requestErr)),
+			want:    "Error from source registry: " + otherRequestErr.Error() + "\nbasic credential not found",
+			trimmed: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -395,9 +402,12 @@ func TestTrimErrBasicCredentialNotFound(t *testing.T) {
 			}
 			if tt.trimmed {
 				// Only the message changes: the request is still there.
-				var gotReqErr *errcode.RequestError
-				if !errors.As(got, &gotReqErr) || gotReqErr != requestErr {
-					t.Errorf("errors.As(got, *errcode.RequestError) = %v, want %v", gotReqErr, requestErr)
+				if !errors.Is(got, requestErr) {
+					t.Errorf("errors.Is(got, requestErr) = false, want true")
+				}
+				var trimmed *trimmedRequestError
+				if !errors.As(got, &trimmed) || trimmed.reqErr != requestErr {
+					t.Errorf("trimmed request error = %v, want %v", trimmed, requestErr)
 				}
 			}
 		})
