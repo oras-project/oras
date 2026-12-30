@@ -589,12 +589,14 @@ func Test_restore_warnsForReferrerThatOnlyOtherIndexesList(t *testing.T) {
 		index func(t *testing.T, store *oci.Store, signature ocispec.Descriptor)
 	}{
 		{"tagged index", func(t *testing.T, store *oci.Store, signature ocispec.Descriptor) {
+			t.Helper()
 			index := pushTestIndex(t, store, subject, signature)
 			if err := store.Tag(ctx, index, "localhost:5000/a:index"); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{"list of a backup that was rolled back", func(t *testing.T, store *oci.Store, signature ocispec.Descriptor) {
+			t.Helper()
 			before, err := snapshotBackupTags(ctx, store)
 			if err != nil {
 				t.Fatal(err)
