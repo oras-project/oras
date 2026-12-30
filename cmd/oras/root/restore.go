@@ -198,7 +198,6 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 	cmd.Flags().BoolVar(&opts.preserveSourceRegistry, "preserve-source-registry", false, "keep the source registry as the first path component of each target repository, lowercased and with ':' replaced by '_' (e.g. localhost_5000)")
 	cmd.Flags().StringVar(&opts.rulesPath, "rules", "", "restore the repositories mapped in a JSON rules `file` to their targets, instead of to a target argument")
 	cmd.Flags().StringArrayVar(&opts.includes, "include", nil, "restore only the artifacts whose source reference matches the `pattern` [<registry>/]<repository>[:<tag>], where '*' matches any characters; repeatable")
-	opts.Concurrency.Concurrency = 5
 	opts.UseContainersRegistryConfig()
 	// apply flags
 	option.ApplyFlags(&opts, cmd.Flags())

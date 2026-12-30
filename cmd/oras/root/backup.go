@@ -505,7 +505,7 @@ func backupOneTag(
 func inspectBackupTags(ctx context.Context, opts *backupOptions, set backupSet, stats *backupStats, repoStats *digestCounter) ([]int, []int, []int64, error) {
 	limit := opts.Concurrency.Concurrency
 	if limit <= 0 {
-		limit = 8 // the default of --concurrency
+		limit = option.DefaultConcurrency
 	}
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(limit)

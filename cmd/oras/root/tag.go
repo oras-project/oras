@@ -96,7 +96,6 @@ func tagCmd() *cobra.Command {
 		},
 	}
 
-	opts.Concurrency.Concurrency = 5
 	option.ApplyFlags(&opts, cmd.Flags())
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)

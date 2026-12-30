@@ -22,7 +22,8 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const defaultConcurrency = 8
+// DefaultConcurrency is the default concurrency level shared by commands.
+const DefaultConcurrency = 8
 
 // Concurrency option struct.
 type Concurrency struct {
@@ -32,7 +33,7 @@ type Concurrency struct {
 // ApplyFlags applies flags to a command flag set.
 func (opts *Concurrency) ApplyFlags(fs *pflag.FlagSet) {
 	if opts.Concurrency <= 0 {
-		opts.Concurrency = defaultConcurrency
+		opts.Concurrency = DefaultConcurrency
 	}
 	fs.IntVarP(&opts.Concurrency, "concurrency", "", opts.Concurrency, "concurrency level")
 }
