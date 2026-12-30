@@ -116,7 +116,6 @@ func pushCmd() *cobra.Command {
 		},
 	}
 
-	opts.Concurrency.Concurrency = 5
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", "", "media type of manifest")

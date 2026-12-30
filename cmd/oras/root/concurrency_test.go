@@ -31,7 +31,7 @@ func Test_concurrencyFlag_validationAndDefaults(t *testing.T) {
 		{
 			name:        "attach",
 			newCmd:      attachCmd,
-			wantDefault: "5",
+			wantDefault: "8",
 			args:        []string{"--artifact-type", "doc/example", "localhost:5000/hello:v1", "hi.txt"},
 		},
 		{
@@ -55,19 +55,19 @@ func Test_concurrencyFlag_validationAndDefaults(t *testing.T) {
 		{
 			name:        "push",
 			newCmd:      pushCmd,
-			wantDefault: "5",
+			wantDefault: "8",
 			args:        []string{"localhost:5000/hello:v1", "hi.txt"},
 		},
 		{
 			name:        "restore",
 			newCmd:      restoreCmd,
-			wantDefault: "5",
+			wantDefault: "8",
 			args:        []string{"--input", "in", "localhost:5000"},
 		},
 		{
 			name:        "tag",
 			newCmd:      tagCmd,
-			wantDefault: "5",
+			wantDefault: "8",
 			args:        []string{"localhost:5000/hello:v1", "v2"},
 		},
 	}

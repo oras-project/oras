@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,6 +66,16 @@ func Test_pushManifestCmd_invalidHeader(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || err.Error() != `invalid header: "invalid"` {
 		t.Fatalf("got %v, want invalid header error", err)
+	}
+}
+
+func Test_pushManifestCmd_defaultConcurrency(t *testing.T) {
+	f := pushCmd().Flags().Lookup("concurrency")
+	if f == nil {
+		t.Fatal("expected --concurrency flag to be registered")
+	}
+	if want := strconv.Itoa(option.DefaultConcurrency); f.DefValue != want {
+		t.Fatalf("--concurrency default = %q, want %q", f.DefValue, want)
 	}
 }
 
