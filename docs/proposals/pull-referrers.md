@@ -107,7 +107,7 @@ Rules:
 
 - **Directory name.** The digest is written as `<algorithm>-<encoded>`, for example `sha256-3f9a…`. This is the same digest-to-name conversion as the [referrers tag schema](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#unavailable-referrers-api), without the 64-character truncation, which only exists because of the tag length limit. A `:` is not used because it is not allowed in Windows file names.
 - **Referrers of referrers.** Referrers are pulled recursively, as `oras cp --include-referrers` copies them. They are placed flat under `referrers/`, not nested under their subject, so paths stay short on Windows. The parent of each referrer is reported in the formatted output.
-- **`--artifact-type`.** The filter applies to every level. A referrer of a filtered-out referrer is not pulled.
+- **`--artifact-type`.** The filter applies to every level, as in `oras cp`. A referrer of a filtered-out referrer is not pulled. So the layout above cannot be produced with a filter: `--artifact-type application/spdx+json` pulls the SPDX SBOM `sha256-3f9a…` but not its signature `sha256-a07e…`, whose type differs. To pull SBOMs together with their signatures, pull without `--artifact-type` and select from the formatted output.
 - **Named layers of a referrer** follow the existing `oras pull` rules: they are named by `org.opencontainers.image.title`, and directories pushed with `oras push` are unpacked.
 - **Unnamed layers of a referrer** are written as `<algorithm>-<encoded>`, the layer's own digest in the same form as the directory name. Signatures and attestations are often pushed without a title, so skipping these layers, as `oras pull` does for the subject, could leave nothing on disk. The empty descriptor (`application/vnd.oci.empty.v1+json`) and unnamed configs are still skipped. Unnamed layers of the subject are skipped as today.
 - **Index referrers.** A referrer that is an image index is pulled into its own directory. The manifests it lists are pulled into the same directory, as `oras pull` does today for an index.
@@ -129,7 +129,7 @@ A digest is unique, stable across pulls, needs no user input, and is how ORAS al
 
 ### Formatted Output
 
-Because directory names are digests, scripts find referrers through `--format json` or `--format go-template`, not by path. The pull output gains a `referrers` list. Each entry has the referrer's descriptor, its subject's digest, and the files written for it. File entries are shortened below; they keep every field of the current `oras pull` output.
+Because directory names are digests, scripts find referrers through `--format json` or `--format go-template`, not by path. The formatted output, not a listing of `referrers/`, is the source of truth for the referrers of the current pull (see [Compatibility](#compatibility)). The pull output gains a `referrers` list. Each entry has the referrer's descriptor, its subject's descriptor, and the files written for it. File entries are shortened below; they keep every field of the current `oras pull` output.
 
 ```json
 {
@@ -144,7 +144,7 @@ Because directory names are digests, scripts find referrers through `--format js
       "artifactType": "application/spdx+json",
       "digest": "sha256:3f9a…",
       "size": 712,
-      "subject": "sha256:9d1c…",
+      "subject": { "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:9d1c…", "size": 1180 },
       "files": [
         { "path": "/work/out/referrers/sha256-3f9a…/sbom.json", "mediaType": "application/spdx+json", "digest": "sha256:…", "size": 2048, "annotations": { "org.opencontainers.image.title": "sbom.json" } }
       ]
@@ -160,6 +160,8 @@ oras pull --referrers-only --format json localhost:5000/app:v1 \
   | jq -r '.referrers[] | select(.artifactType == "application/spdx+json") | .files[].path'
 ```
 
+The list is flat, matching the flat directory layout, rather than nested as in `oras discover --format json`, where each descriptor carries its own `referrers` list. A flat list lets `jq` select referrers at any level with one filter, as above, instead of a recursive walk; the graph is still available through each entry's `subject`. A script that already walks `discover` output can rebuild the tree by grouping on `subject.digest`. `subject` is a full descriptor, as in `discover`, rather than a bare digest, so that it does not have to change shape later.
+
 The `referrers` field is added only when `--include-referrers` or `--referrers-only` is used, so the existing output does not change. With `--referrers-only`, `files` is empty.
 
 The text output prints one line per referrer with its digest, artifact type and directory, followed by its files.
@@ -170,7 +172,7 @@ Anyone who can push to a repository can attach referrers to any manifest in it. 
 
 - Each referrer's files are written by a file store rooted at that referrer's own directory. Path traversal is checked against that directory, so a title such as `../../app.tar.gz` cannot reach the subject's files or another referrer's files. `--allow-path-traversal` does not lift this restriction for referrers.
 - `--max-unpack-size` applies to each unpacked layer of every referrer.
-- If a subject file's title would place it under `referrers/`, the pull fails instead of mixing it with referrer content.
+- If a subject file's title would place it at or under `referrers` (a file titled `referrers`, a pushed directory named `referrers`, or a title such as `referrers/x`), the pull fails instead of mixing it with referrer content.
 - On failure, partial output is removed, as `oras pull` does today.
 - The documentation states that pulling a referrer does not verify it, and points to Notation and cosign for verification.
 
@@ -180,10 +182,12 @@ Anyone who can push to a repository can attach referrers to any manifest in it. 
 - On a registry without the Referrers API, referrers are found through the referrers tag schema, as in `oras discover` and `oras cp`. `oras pull` gains the `--distribution-spec` flag that `oras discover` has, to select the method.
 - `--include-subject` and `--include-referrers` can be combined. The subject of the pulled artifact is pulled as today, and referrers are pulled for the artifact named in the reference only.
 - `--keep-old-files` applies to every file written, including referrer files.
+- Pulling again into the same output directory does not remove `referrers/<digest>/` directories left by an earlier pull, as cleanup only removes what the current pull created. If a referrer was deleted from the registry since, its directory remains on disk. Scripts should take the current set of referrers from the formatted output, not from a listing of `referrers/`.
 
 ### Future Work
 
 - A `--depth` option to stop after direct referrers, as in `oras discover`. It can be added later without changing the layout, if the `--artifact-type` filter turns out not to be enough.
+- An option to apply `--artifact-type` to the first level only and pull every referrer below a match, for example to pull the SBOMs together with their signatures.
 
 ## Implementation
 
