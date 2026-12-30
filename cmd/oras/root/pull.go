@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -368,6 +369,8 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	// so report the config after the copy, if it was copied.
 	var titledConfig atomic.Pointer[ocispec.Descriptor]
 	var configCopied atomic.Bool
+	firstNode := true
+	var configManifest *ocispec.Descriptor
 	opts.FindSuccessors = func(ctx context.Context, fetcher content.Fetcher, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		statusFetcher := content.FetcherFunc(func(ctx context.Context, target ocispec.Descriptor) (fetched io.ReadCloser, fetchErr error) {
 			if _, ok := printed.LoadOrStore(descriptor.GenerateContentKey(target), true); ok {
@@ -395,22 +398,36 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		if subject != nil && po.includeSubject {
 			nodes = append(nodes, *subject)
 		}
+		// The root's successors are found before any child is scheduled. Select
+		// the config here, in index order, using the copy's caching fetcher.
+		if firstNode {
+			firstNode = false
+			if configPath != "" {
+				var selected *ocispec.Descriptor
+				configManifest, selected, err = findConfig(ctx, fetcher, []ocispec.Descriptor{desc}, configMediaType, po.includeSubject)
+				if err != nil {
+					return nil, err
+				}
+				if selected != nil {
+					titled := *selected
+					titled.Annotations = maps.Clone(selected.Annotations)
+					if titled.Annotations == nil {
+						titled.Annotations = make(map[string]string)
+					}
+					titled.Annotations[ocispec.AnnotationTitle] = configPath
+					// The copy skips the manifest if its content was already
+					// written, so the config may only be written afterwards.
+					cleanup.track(configPath)
+					titledConfig.Store(&titled)
+				}
+			}
+		}
+
 		// configIndex is the position of the config in nodes, or -1.
 		configIndex := -1
 		if config != nil {
-			// --config-output names the first config it selects. A config with
-			// another media type is not selected, so a later manifest, such
-			// as another manifest of an index, can still provide it.
-			if configPath != "" && (configMediaType == "" || config.MediaType == configMediaType) && titledConfig.Load() == nil {
-				titled := *config
-				titled.Annotations = maps.Clone(config.Annotations)
-				if titled.Annotations == nil {
-					titled.Annotations = make(map[string]string)
-				}
-				titled.Annotations[ocispec.AnnotationTitle] = configPath
-				if titledConfig.CompareAndSwap(nil, &titled) {
-					config = &titled
-				}
+			if configManifest != nil && content.Equal(desc, *configManifest) {
+				config = titledConfig.Load()
 			}
 			if config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "" {
 				configIndex = len(nodes)
@@ -514,6 +531,47 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 		}
 	}
 	return desc, oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
+}
+
+// findConfig returns the first config of the media type, if any, and its
+// manifest. It visits the nodes depth first, and the subject of a node after
+// its other successors if requested.
+func findConfig(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, mediaType string, includeSubject bool) (manifest, config *ocispec.Descriptor, err error) {
+	type nodeKey struct {
+		mediaType string
+		digest    digest.Digest
+		size      int64
+	}
+	seen := make(map[nodeKey]struct{})
+	var find func([]ocispec.Descriptor) (manifest, config *ocispec.Descriptor, err error)
+	find = func(nodes []ocispec.Descriptor) (*ocispec.Descriptor, *ocispec.Descriptor, error) {
+		for _, node := range nodes {
+			key := nodeKey{node.MediaType, node.Digest, node.Size}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			children, subject, config, err := graph.Successors(ctx, fetcher, node)
+			if err != nil {
+				return nil, nil, err
+			}
+			if config != nil && (mediaType == "" || config.MediaType == mediaType) {
+				return &node, config, nil
+			}
+			if subject != nil && includeSubject {
+				children = append(children, *subject)
+			}
+			if config != nil {
+				// The copy also follows a config that is a manifest itself.
+				children = append(children, *config)
+			}
+			if manifest, config, err := find(children); config != nil || err != nil {
+				return manifest, config, err
+			}
+		}
+		return nil, nil, nil
+	}
+	return find(nodes)
 }
 
 // restoreDirectory creates the directory recorded in a descriptor's directory

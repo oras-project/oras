@@ -32,6 +32,7 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/content/oci"
@@ -550,10 +551,34 @@ func testDoPullReportsConfigFile(t *testing.T, title string) {
 	}
 }
 
-// TestDoPull_ConfigMediaTypeInIndex checks that --config-output <file>:<type> saves the
-// config of the manifest of an index that matches the media type, whichever
-// manifest is reached first.
-func TestDoPull_ConfigMediaTypeInIndex(t *testing.T) {
+// configIndexOrderHandler holds the first manifest's copy fetch until the
+// second manifest has been copied.
+type configIndexOrderHandler struct {
+	status.DiscardHandler
+	first, second digest.Digest
+	secondCopied  chan struct{}
+	ctx           context.Context
+}
+
+func (h configIndexOrderHandler) OnNodeDownloading(desc ocispec.Descriptor) error {
+	if desc.Digest == h.first {
+		select {
+		case <-h.secondCopied:
+		case <-h.ctx.Done():
+			return h.ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (h configIndexOrderHandler) OnNodeDownloaded(desc ocispec.Descriptor) error {
+	if desc.Digest == h.second {
+		close(h.secondCopied)
+	}
+	return nil
+}
+
+func TestDoPull_ConfigInIndex(t *testing.T) {
 	ctx := context.Background()
 	src := memory.New()
 	push := func(mediaType string, data []byte, annotations map[string]string) ocispec.Descriptor {
@@ -593,44 +618,95 @@ func TestDoPull_ConfigMediaTypeInIndex(t *testing.T) {
 			},
 		})
 	}
-	// Both orders of the manifests are pulled with one worker, so for one of
-	// them the config that does not match is reached first.
-	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
-		index := pushJSON(ocispec.MediaTypeImageIndex, ocispec.Index{
+	// Titled manifests are fetched by their own workers, without the
+	// unnamed-node check fetching them during the index's traversal.
+	for name, manifest := range manifests {
+		manifest.Annotations = map[string]string{ocispec.AnnotationTitle: name}
+		manifests[name] = manifest
+	}
+	a, b := manifests["a"], manifests["b"]
+	pushIndex := func(manifests ...ocispec.Descriptor) ocispec.Descriptor {
+		t.Helper()
+		return pushJSON(ocispec.MediaTypeImageIndex, ocispec.Index{
 			Versioned: specs.Versioned{SchemaVersion: 2},
 			MediaType: ocispec.MediaTypeImageIndex,
-			Manifests: []ocispec.Descriptor{manifests[order[0]], manifests[order[1]]},
+			Manifests: manifests,
 		})
-		tag := "index-" + strings.Join(order, "")
-		if err := src.Tag(ctx, index, tag); err != nil {
-			t.Fatalf("Tag() error = %v", err)
-		}
-		for _, configType := range []string{"application/vnd.test.a", "application/vnd.test.b"} {
-			t.Run(tag+" "+configType, func(t *testing.T) {
-				output := t.TempDir()
-				dst, err := file.New(output)
-				if err != nil {
-					t.Fatalf("file.New() error = %v", err)
+	}
+	index := pushIndex(a, b)
+
+	// The bytes of manifest b as an opaque file, unnamed in a layer of the
+	// first manifest or named in the index.
+	bData, err := content.FetchAll(ctx, src, b)
+	if err != nil {
+		t.Fatalf("FetchAll() error = %v", err)
+	}
+	opaque := push("application/octet-stream", bData, nil)
+	carrier := pushJSON(ocispec.MediaTypeImageManifest, ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    push("application/vnd.test.carrier", []byte(`{"config":"carrier"}`), nil),
+		Layers:    []ocispec.Descriptor{opaque},
+	})
+	namedOpaque := opaque
+	namedOpaque.Annotations = map[string]string{ocispec.AnnotationTitle: "b.json"}
+	for _, tt := range []struct {
+		name, mediaType string
+		want            []byte
+		index           ocispec.Descriptor
+	}{
+		{name: "index order", want: configs["application/vnd.test.a"], index: index},
+		{name: "nested index order", want: configs["application/vnd.test.a"], index: pushIndex(pushIndex(a), b)},
+		{name: "filter first", mediaType: "application/vnd.test.a", want: configs["application/vnd.test.a"], index: index},
+		{name: "filter second", mediaType: "application/vnd.test.b", want: configs["application/vnd.test.b"], index: index},
+		{name: "manifest also an unnamed layer", mediaType: "application/vnd.test.b", want: configs["application/vnd.test.b"], index: pushIndex(carrier, b)},
+		{name: "manifest also a named file", mediaType: "application/vnd.test.b", want: configs["application/vnd.test.b"], index: pushIndex(namedOpaque, b)},
+		{name: "no match", mediaType: "application/vnd.test.missing", index: index},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := src.Tag(ctx, tt.index, "index"); err != nil {
+				t.Fatalf("Tag() error = %v", err)
+			}
+			output := t.TempDir()
+			dst, err := file.New(output)
+			if err != nil {
+				t.Fatalf("file.New() error = %v", err)
+			}
+			cleanup, err := newPullCleanup(output)
+			if err != nil {
+				t.Fatalf("newPullCleanup() error = %v", err)
+			}
+			po := &pullOptions{
+				Target:            option.Target{Reference: "index"},
+				output:            output,
+				manifestConfigRef: "config.json",
+			}
+			copyOpts := oras.CopyOptions{}
+			copyOpts.Concurrency = 1
+			var handler status.PullHandler = status.NewDiscardHandler()
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			if tt.mediaType == "" {
+				handler = configIndexOrderHandler{
+					first: a.Digest, second: b.Digest,
+					secondCopied: make(chan struct{}), ctx: ctx,
 				}
-				cleanup, err := newPullCleanup(output)
-				if err != nil {
-					t.Fatalf("newPullCleanup() error = %v", err)
+				copyOpts.Concurrency = 2
+			} else {
+				po.manifestConfigRef += ":" + tt.mediaType
+			}
+			if _, err := doPull(ctx, src, dst, copyOpts, pullMetadataHandler{}, handler, po, cleanup); err != nil {
+				t.Fatalf("doPull() error = %v", err)
+			}
+			got, err := os.ReadFile(filepath.Join(output, "config.json"))
+			if tt.want == nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("config.json = %q, %v, want no file", got, err)
 				}
-				po := &pullOptions{
-					Target:            option.Target{Reference: tag},
-					output:            output,
-					manifestConfigRef: "config.json:" + configType,
-				}
-				copyOpts := oras.CopyOptions{}
-				copyOpts.Concurrency = 1
-				if _, err := doPull(ctx, src, dst, copyOpts, pullMetadataHandler{}, status.NewDiscardHandler(), po, cleanup); err != nil {
-					t.Fatalf("doPull() error = %v", err)
-				}
-				if got, err := os.ReadFile(filepath.Join(output, "config.json")); err != nil || !bytes.Equal(got, configs[configType]) {
-					t.Fatalf("config.json = %q, %v, want %q", got, err, configs[configType])
-				}
-			})
-		}
+			} else if err != nil || !bytes.Equal(got, tt.want) {
+				t.Fatalf("config.json = %q, %v, want %q", got, err, tt.want)
+			}
+		})
 	}
 }
 
