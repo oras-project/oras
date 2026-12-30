@@ -243,6 +243,17 @@ var _ = Describe("OCI spec 1.1 registry users:", func() {
 				WithDescription("fail if overwrite old files are disabled")
 		})
 
+		It("should show deprecation message for --config and pull the config", func() {
+			pullRoot := "pulled"
+			tempDir := PrepareTempFiles()
+			stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(configName))
+			ORAS("pull", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), "--config", configName, "-o", pullRoot).
+				MatchErrKeyWords("Flag --config has been deprecated, use --config-output instead").
+				MatchStatus(stateKeys, true, len(stateKeys)).
+				WithWorkDir(tempDir).Exec()
+			Expect(filepath.Join(tempDir, pullRoot, configName)).Should(BeAnExistingFile())
+		})
+
 		It("should skip config if media type not matching", func() {
 			pullRoot := "pulled"
 			tempDir := PrepareTempFiles()

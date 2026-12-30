@@ -162,7 +162,7 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory, or - to write a single file to stdout")
 	cmd.Flags().StringVar(&opts.fileName, "name", "", "with --output -, select the file with this name")
 	cmd.Flags().StringSliceVar(&opts.fileMediaTypes, "media-type", nil, "with --output -, select the file whose layer has one of these media types, repeatable or comma-separated")
-	cmd.Flags().StringVar(&opts.manifestConfigRef, "config-output", "", "write the manifest config to this `path`")
+	cmd.Flags().StringVar(&opts.manifestConfigRef, "config-output", "", "write the manifest config to this `path`, relative to the output directory")
 	cmd.Flags().StringVar(&opts.manifestConfigRef, "config", "", "output manifest config file")
 	_ = cmd.Flags().MarkDeprecated("config", "use --config-output instead")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
