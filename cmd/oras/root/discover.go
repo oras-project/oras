@@ -198,7 +198,7 @@ func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, refer
 	})
 
 	if concurrency <= 0 {
-		concurrency = 8 // the default of --concurrency
+		concurrency = option.DefaultConcurrency
 	}
 	subjects := make([]*ocispec.Descriptor, len(referrers))
 	readErrs := make([]error, len(referrers))
