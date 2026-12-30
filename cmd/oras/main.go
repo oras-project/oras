@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/spf13/cobra"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/root"
 )
@@ -34,10 +35,24 @@ func run() int {
 		<-ctx.Done()
 		stop()
 	}()
-	if err := root.New().ExecuteContext(ctx); err != nil {
-		return oerrors.ExitCode(err)
+	cmd := root.New()
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		return exitCode(cmd, os.Args[1:], err)
 	}
 	return oerrors.ExitCodeOK
+}
+
+// exitCode maps an error from executing cmd to the process exit code. Cobra
+// reports an unknown root command as an error from Find before the command
+// runs; that is a usage error.
+func exitCode(cmd *cobra.Command, args []string, err error) int {
+	if err == nil {
+		return oerrors.ExitCodeOK
+	}
+	if _, _, findErr := cmd.Find(args); findErr != nil {
+		return oerrors.ExitCodeUsage
+	}
+	return oerrors.ExitCode(err)
 }
 
 func main() {

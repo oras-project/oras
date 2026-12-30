@@ -44,21 +44,21 @@ func checkPullStreamFlags(fs *pflag.FlagSet, opts *pullOptions) error {
 	if opts.output != pullStdout {
 		for _, name := range []string{"name", "media-type"} {
 			if fs.Changed(name) {
-				return fmt.Errorf("`--%s` can only be used with `--output -`", name)
+				return oerrors.Usage(fmt.Errorf("`--%s` can only be used with `--output -`", name))
 			}
 		}
 		return nil
 	}
 	for _, name := range []string{"keep-old-files", "allow-path-traversal", "max-unpack-size", "config", "include-subject"} {
 		if fs.Changed(name) {
-			return fmt.Errorf("`--output -` cannot be used with `--%s` at the same time", name)
+			return oerrors.Usage(fmt.Errorf("`--output -` cannot be used with `--%s` at the same time", name))
 		}
 	}
 	if opts.Format.Type != option.FormatTypeText.Name {
-		return fmt.Errorf("`--output -` cannot be used with `--format %s` at the same time", opts.Format.Type)
+		return oerrors.Usage(fmt.Errorf("`--output -` cannot be used with `--format %s` at the same time", opts.Format.Type))
 	}
 	if fs.Changed("name") && opts.fileName == "" {
-		return errors.New("`--name` cannot be empty")
+		return oerrors.Usage(errors.New("`--name` cannot be empty"))
 	}
 	return nil
 }

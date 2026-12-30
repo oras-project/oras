@@ -168,12 +168,12 @@ func applyLoginScheme(opts *loginOptions) error {
 	switch loginScheme(opts.Hostname) {
 	case "http":
 		if explicit && !enabled {
-			return fmt.Errorf("%w: http:// conflicts with --plain-http=false", errdef.ErrInvalidReference)
+			return oerrors.Usage(fmt.Errorf("%w: http:// conflicts with --plain-http=false", errdef.ErrInvalidReference))
 		}
 		opts.ForcePlainHTTP()
 	case "https":
 		if explicit && enabled {
-			return fmt.Errorf("%w: https:// conflicts with --plain-http", errdef.ErrInvalidReference)
+			return oerrors.Usage(fmt.Errorf("%w: https:// conflicts with --plain-http", errdef.ErrInvalidReference))
 		}
 		opts.ForceTLS()
 	}

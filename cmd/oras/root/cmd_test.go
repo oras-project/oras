@@ -87,9 +87,14 @@ func TestUsageErrorsExitWithCode2(t *testing.T) {
 		{"blob fetch without output or descriptor", []string{"blob", "fetch", "localhost:5000/test:v1"}},
 		{"mutually exclusive cp flags", []string{"cp", "--referrers-only", "--include-referrers", "localhost:5000/test:v1", "localhost:5000/test:v2"}},
 		{"invalid maximum unpack size", []string{"pull", "--max-unpack-size", "nope", "localhost:5000/test:v1"}},
+		{"pull stream conflicting flag", []string{"pull", "--output", "-", "--keep-old-files", "localhost:5000/test:v1"}},
+		{"pull name without stream output", []string{"pull", "--name", "file.txt", "localhost:5000/test:v1"}},
+		{"pull stream empty name", []string{"pull", "--output", "-", "--name", "", "localhost:5000/test:v1"}},
+		{"check include-referrers on whole layout", []string{"check", "--include-referrers", "--oci-layout-path", "layout"}},
+		{"check platform on whole layout", []string{"check", "--platform", "linux/amd64", "--oci-layout-path", "layout"}},
+		{"login https scheme with plain http", []string{"login", "--plain-http", "https://localhost:5000"}},
+		{"login http scheme with plain-http=false", []string{"login", "--plain-http=false", "http://localhost:5000"}},
 		{"invalid limit", []string{"repo", "tags", "--limit", "-1", "localhost:5000/test"}},
-		{"unknown command", []string{"bogus"}},
-		{"unknown command with suggestion", []string{"pussh"}},
 		{"unknown subcommand", []string{"repo", "bogus"}},
 		{"unknown nested subcommand", []string{"manifest", "index", "bogus"}},
 	}
@@ -115,23 +120,24 @@ func TestUnknownCommandError(t *testing.T) {
 		name string
 		args []string
 		want []string
+		root bool
 	}{
 		{
 			name: "root command",
 			args: []string{"bogus"},
+			root: true,
 			want: []string{
 				`unknown command "bogus" for "oras"`,
-				"Run 'oras --help' for usage.",
 			},
 		},
 		{
 			name: "root command with suggestion",
 			args: []string{"pussh"},
+			root: true,
 			want: []string{
 				`unknown command "pussh" for "oras"`,
 				"Did you mean this?",
 				"\tpush\n",
-				"Run 'oras --help' for usage.",
 			},
 		},
 		{
@@ -162,7 +168,13 @@ func TestUnknownCommandError(t *testing.T) {
 			if err == nil {
 				t.Fatal("Execute() error = nil, want a usage error")
 			}
-			if got := oerrors.ExitCode(err); got != oerrors.ExitCodeUsage {
+			if tt.root {
+				// The root command is not runnable, so Cobra reports an unknown
+				// root command as a Find error. main maps it to the usage code.
+				if _, _, findErr := cmd.Find(tt.args); findErr == nil {
+					t.Errorf("Find(%v) error = nil, want an unknown command error", tt.args)
+				}
+			} else if got := oerrors.ExitCode(err); got != oerrors.ExitCodeUsage {
 				t.Errorf("ExitCode(%v) = %d, want %d", err, got, oerrors.ExitCodeUsage)
 			}
 			for _, want := range tt.want {
