@@ -91,11 +91,11 @@ func TestTextCopyHandler_PostCopy_titled(t *testing.T) {
 
 func TestTextCopyHandler_PostCopy_skipped(t *testing.T) {
 	builder.Reset()
-	ch := &TextCopyHandler{
-		printer:   printer,
-		fetcher:   mockFetcher.Fetcher,
-		committed: &sync.Map{},
-	}
+	ch := &TextCopyHandler{textCopyStatusHandler{
+		printer: printer,
+		fetcher: mockFetcher.Fetcher,
+		prompts: cpPrompts,
+	}}
 	ch.committed.Store(mockFetcher.ImageLayer.Digest.String(), mockFetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"bogus")
 	if err := ch.PostCopy(ctx, mockFetcher.OciImage); err != nil {
 		t.Error("PostCopy() returns unexpected err:", err)
@@ -309,11 +309,11 @@ func TestTextBackupHandler(t *testing.T) {
 
 	t.Run("PostCopy_Skipped", func(t *testing.T) {
 		builder.Reset()
-		bh := &TextBackupHandler{
-			printer:   printer,
-			fetcher:   mockFetcher.Fetcher,
-			committed: &sync.Map{},
-		}
+		bh := &TextBackupHandler{textCopyStatusHandler{
+			printer: printer,
+			fetcher: mockFetcher.Fetcher,
+			prompts: backupPrompts,
+		}}
 		bh.committed.Store(mockFetcher.ImageLayer.Digest.String(), mockFetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"bogus")
 		if err := bh.PostCopy(ctx, mockFetcher.OciImage); err != nil {
 			t.Error("PostCopy() returns unexpected err:", err)
@@ -367,11 +367,11 @@ func TestTextRestoreHandler(t *testing.T) {
 
 	t.Run("PostCopy_Skipped", func(t *testing.T) {
 		builder.Reset()
-		rh := &TextRestoreHandler{
-			printer:   printer,
-			fetcher:   mockFetcher.Fetcher,
-			committed: &sync.Map{},
-		}
+		rh := &TextRestoreHandler{textCopyStatusHandler{
+			printer: printer,
+			fetcher: mockFetcher.Fetcher,
+			prompts: restorePrompts,
+		}}
 		rh.committed.Store(mockFetcher.ImageLayer.Digest.String(), mockFetcher.ImageLayer.Annotations[ocispec.AnnotationTitle]+"bogus")
 		if err := rh.PostCopy(ctx, mockFetcher.OciImage); err != nil {
 			t.Error("PostCopy() returns unexpected err:", err)
@@ -658,7 +658,7 @@ func TestTextPushHandler_reportProgress(t *testing.T) {
 
 	out := &lockedBuffer{}
 	p := output.NewPrinter(out, os.Stderr)
-	ph := &TextPushHandler{printer: p}
+	ph := &TextPushHandler{textCopyStatusHandler{printer: p}}
 	if err := ph.reportProgress(titled, "titled line"); err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +672,7 @@ func TestTextPushHandler_reportProgress(t *testing.T) {
 	out = &lockedBuffer{}
 	p = output.NewPrinter(out, os.Stderr)
 	p.Verbose = true
-	ph = &TextPushHandler{printer: p}
+	ph = &TextPushHandler{textCopyStatusHandler{printer: p}}
 	if err := ph.reportProgress(untitled, "untitled line"); err != nil {
 		t.Fatal(err)
 	}
