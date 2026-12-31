@@ -20,6 +20,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -681,5 +686,81 @@ func Test_graphTarget_Report_closesTrackerOnUpdateError(t *testing.T) {
 	}
 	if !tracker.closed {
 		t.Error("expected Report() to close tracker even when Update fails")
+	}
+}
+
+func Test_graphTarget_Push_retry(t *testing.T) {
+	blob := []byte("hello world")
+	desc := ocispec.Descriptor{
+		MediaType: "application/octet-stream",
+		Digest:    digest.FromBytes(blob),
+		Size:      int64(len(blob)),
+	}
+	path := filepath.Join(t.TempDir(), "blob")
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+
+	tests := []struct {
+		name      string
+		content   io.Reader
+		wantRetry bool
+	}{
+		{"file", file, true},
+		{"in-memory content", io.NopCloser(bytes.NewReader(blob)), true},
+		{"section of a file", io.NopCloser(io.NewSectionReader(file, 0, desc.Size)), true},
+		{"seekable content without io.ReaderAt", struct{ io.ReadSeeker }{bytes.NewReader(blob)}, false},
+		{"content that cannot be read again", struct{ io.Reader }{bytes.NewReader(blob)}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// a registry that fails the first upload
+			var uploads []string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPost:
+					w.Header().Set("Location", "/v2/test/blobs/uploads/1")
+					w.WriteHeader(http.StatusAccepted)
+				case http.MethodPut:
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Errorf("failed to read the upload: %v", err)
+					}
+					uploads = append(uploads, string(body))
+					if len(uploads) == 1 {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer ts.Close()
+			repo, err := remote.NewRepository(strings.TrimPrefix(ts.URL, "http://") + "/test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.Registry.PlainHTTP = true
+
+			target := NewTargetWithManager(repo, &mockReportManager{tracker: &mockCloseTracker{}})
+			err = target.Push(t.Context(), desc, tt.content)
+			want := []string{string(blob)}
+			if tt.wantRetry {
+				want = append(want, string(blob))
+			}
+			if (err == nil) != tt.wantRetry {
+				t.Errorf("Push() error = %v, want retry %v", err, tt.wantRetry)
+			}
+			if !slices.Equal(uploads, want) {
+				t.Errorf("uploads = %q, want %q", uploads, want)
+			}
+		})
 	}
 }

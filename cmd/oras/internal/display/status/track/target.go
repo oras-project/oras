@@ -143,7 +143,7 @@ func (t *graphTarget) Push(ctx context.Context, expected ocispec.Descriptor, con
 	if err := progress.Start(r.Tracker()); err != nil {
 		return err
 	}
-	if err := t.GraphTarget.Push(ctx, expected, r); err != nil {
+	if err := t.GraphTarget.Push(ctx, expected, r.content()); err != nil {
 		if errors.Is(err, errdef.ErrAlreadyExists) {
 			// allowed error types in oras-go oci and memory store
 			if doneErr := progress.Done(r.Tracker()); doneErr != nil {
