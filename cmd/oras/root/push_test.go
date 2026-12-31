@@ -3087,3 +3087,47 @@ func Test_runPush_stdin_literalDollarConfigTitle(t *testing.T) {
 		t.Fatalf("got error %v, want a duplicate config title error", err)
 	}
 }
+
+func Test_runPush_forceRestoresMissingBlob(t *testing.T) {
+	for _, recursive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recursive=%v", recursive), func(t *testing.T) {
+			content := []byte("hello world")
+			sourceDir := t.TempDir()
+			filePath := filepath.Join(sourceDir, "hi.txt")
+			if err := os.WriteFile(filePath, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			layoutDir := filepath.Join(t.TempDir(), "layout")
+			push := func(flags ...string) {
+				t.Helper()
+				// a fixed creation time gives every push the same manifest
+				args := append(flags, "--oci-layout", "--disable-path-validation",
+					"--annotation", "org.opencontainers.image.created=2000-01-01T00:00:00Z",
+					layoutDir+":v1")
+				if recursive {
+					args = append(args, "--recursive", sourceDir)
+				} else {
+					args = append(args, filePath)
+				}
+				cmd := pushCmd()
+				cmd.SetArgs(args)
+				cmd.SetOut(&strings.Builder{})
+				cmd.SetErr(&strings.Builder{})
+				cmd.SetContext(context.Background())
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			push()
+			blobPath := filepath.Join(layoutDir, "blobs", "sha256", digest.FromBytes(content).Encoded())
+			if err := os.Remove(blobPath); err != nil {
+				t.Fatal(err)
+			}
+			push("--force")
+			if _, err := os.Stat(blobPath); err != nil {
+				t.Errorf("the missing blob was not restored: %v", err)
+			}
+		})
+	}
+}

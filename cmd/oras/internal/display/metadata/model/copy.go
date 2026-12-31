@@ -38,8 +38,11 @@ type CopySummary struct {
 	// Mounted counts the blobs mounted from another repository.
 	Mounted CopyCount
 	// Existing counts the content found at the destination. What an existing
-	// manifest references is not checked, so it is not counted.
+	// manifest references is counted only if ExistingTraversed is true.
 	Existing CopyCount
+	// ExistingTraversed is true when the content of existing manifests was
+	// checked too, as with --force.
+	ExistingTraversed bool
 	// Duration is the time taken by the copy.
 	Duration time.Duration
 }
