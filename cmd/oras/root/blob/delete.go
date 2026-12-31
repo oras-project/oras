@@ -62,7 +62,11 @@ func deleteCmd() *cobra.Command {
 			if opts.OutputDescriptor && !opts.Force {
 				return errors.New("must apply --force to confirm the deletion if the descriptor is outputted")
 			}
-			return option.Parse(cmd, &opts)
+			if err := option.Parse(cmd, &opts); err != nil {
+				return err
+			}
+			opts.ParseLayoutPathBlobReference()
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return deleteBlob(cmd, &opts)
