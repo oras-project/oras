@@ -166,7 +166,22 @@ oras pull --referrers-only --format json localhost:5000/app:v1 \
 
 The list is flat, matching the flat directory layout, rather than nested as in `oras discover --format json`, where each descriptor carries its own `referrers` list. A flat list lets `jq` select referrers at any level with one filter, as above, instead of a recursive walk; the graph is still available through each entry's `subject`. A script that already walks `discover` output can rebuild the tree by grouping on `subject.digest`. `subject` is a full descriptor, as in `discover`, rather than a bare digest, so that it does not have to change shape later.
 
-The `referrers` field is added only when `--include-referrers` or `--referrers-only` is used, so the existing output does not change. With `--referrers-only`, `files` is empty.
+Referrers skipped for their content (see [Security](#security)) are listed in a `skippedReferrers` field, each with its descriptor, its subject's descriptor and an `error` message, so that an audit script can detect an incomplete result without parsing stderr:
+
+```json
+"skippedReferrers": [
+  {
+    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+    "artifactType": "application/vnd.cncf.notary.signature",
+    "digest": "sha256:c5d4…",
+    "size": 640,
+    "subject": { "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:9d1c…", "size": 1180 },
+    "error": "path traversal disallowed: ../../app.tar.gz"
+  }
+]
+```
+
+The `referrers` and `skippedReferrers` fields are added only when `--include-referrers` or `--referrers-only` is used, so the existing output does not change. With `--referrers-only`, `files` is empty.
 
 The text output prints one line per referrer with its digest, artifact type and directory, followed by its files.
 
@@ -175,7 +190,8 @@ The text output prints one line per referrer with its digest, artifact type and 
 Anyone who can push to a repository can attach referrers to any manifest in it. Referrer content is therefore less trusted than the subject:
 
 - Each referrer's files are written by a file store rooted at that referrer's own directory. Path traversal is checked against that directory, so a title such as `../../app.tar.gz` cannot reach the subject's files or another referrer's files. `--allow-path-traversal` does not lift this restriction for referrers.
-- A referrer that fails this check, or any other check on its files, is skipped rather than failing the pull. Its directory is removed, a warning naming its digest is printed to stderr, and it is left out of the `referrers` list, as are its own referrers. Failing the whole pull would let anyone who can push a referrer break `--include-referrers` for everyone pulling from that repository. Errors not caused by referrer content, such as network or registry errors, still fail the pull.
+- A referrer that fails this check, or any other check on its content, is skipped rather than failing the pull. The files the current pull created for it are removed, a warning naming its digest is printed to stderr, and it is left out of the `referrers` list, as are its own referrers. It is listed in `skippedReferrers` instead (see [Formatted Output](#formatted-output)). Failing the whole pull would let anyone who can push a referrer break `--include-referrers` for everyone pulling from that repository. Errors not caused by referrer content, such as network or registry errors, still fail the pull.
+- A file that already exists on disk is not a failed check on referrer content. With `--keep-old-files`, an existing file at a referrer's path fails the pull, as it does for the subject's files today, and nothing that existed before the pull is removed.
 - `--max-unpack-size` applies to each unpacked layer of every referrer.
 - No limit is placed on the number of referrers or their total size, as in `oras cp --include-referrers`. `--artifact-type` narrows what is pulled; a `--depth` option is listed under [Future Work](#future-work).
 - If a subject file's title would place it at or under `referrers` (a file titled `referrers`, a pushed directory named `referrers`, or a title such as `referrers/x`), the pull fails instead of mixing it with referrer content.
@@ -188,7 +204,8 @@ Anyone who can push to a repository can attach referrers to any manifest in it. 
 - On a registry without the Referrers API, referrers are found through the referrers tag schema, as in `oras discover` and `oras cp`. `oras pull` gains the `--distribution-spec` flag that `oras discover` has, to select the method.
 - `--include-subject` and `--include-referrers` can be combined. The subject of the pulled artifact is pulled as today, and referrers are pulled for the artifact named in the reference only. `--include-subject` cannot be combined with `--referrers-only`, since no files of the artifact, and so none of its subject, are pulled.
 - `--config-output` (and the deprecated `--config`) only ever writes the config of the artifact named in the reference, never the config of a referrer. It cannot be combined with `--referrers-only`.
-- `--keep-old-files` applies to every file written, including referrer files.
+- `--keep-old-files` applies to every file written, including referrer files. An existing file fails the pull; it does not cause the referrer to be skipped.
+- `--output -` writes a single file to stdout and cannot be combined with `--include-referrers`, `--referrers-only` or `--artifact-type`, as it already cannot be combined with `--include-subject`.
 - Pulling again into the same output directory does not remove `referrers/<digest>/` directories left by an earlier pull, as cleanup only removes what the current pull created. If a referrer was deleted from the registry since, its directory remains on disk. Scripts should take the current set of referrers from the formatted output, not from a listing of `referrers/`.
 
 ### Future Work
@@ -202,5 +219,5 @@ If this proposal is accepted, the implementation will be tracked in new issues, 
 
 1. `--include-referrers` and `--referrers-only` with the digest directory layout and the security rules above.
 2. `--artifact-type` filtering.
-3. The `referrers` field in the JSON, go-template and text output, plus documentation.
-4. E2E tests: two referrers with the same file name, a referrer with an unnamed layer, an index referrer whose manifests share a file name, an index without `--platform`, `--platform`, `--artifact-type`, `--referrers-only`, no matching referrers, a referrer skipped for path traversal, and a registry without the Referrers API.
+3. The `referrers` and `skippedReferrers` fields in the JSON, go-template and text output, plus documentation.
+4. E2E tests: two referrers with the same file name, a referrer with an unnamed layer, an index referrer whose manifests share a file name, an index without `--platform`, `--platform`, `--artifact-type`, `--referrers-only`, no matching referrers, a referrer skipped for path traversal, `--keep-old-files` with an existing referrer file, `--output -` rejecting the new flags, and a registry without the Referrers API.
