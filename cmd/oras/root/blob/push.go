@@ -132,7 +132,7 @@ func pushCmd() *cobra.Command {
 
 func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	opts.Target.ChunkSize = int64(opts.chunkSize)
+	opts.ChunkSize = int64(opts.chunkSize)
 
 	target, err := opts.NewTarget(opts.Common, logger)
 	if err != nil {

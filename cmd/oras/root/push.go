@@ -366,7 +366,7 @@ func (opts *pushOptions) validateRecursive() error {
 
 func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	opts.Target.ChunkSize = int64(opts.chunkSize)
+	opts.ChunkSize = int64(opts.chunkSize)
 
 	// prepare pack
 	packOpts := oras.PackManifestOptions{
