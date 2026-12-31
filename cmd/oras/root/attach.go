@@ -195,7 +195,7 @@ func runAttach(cmd *cobra.Command, opts *attachOptions) error {
 	ctx = registryutil.WithScopeHint(ctx, dst, auth.ActionPull, auth.ActionPush)
 	fetchOpts := oras.DefaultResolveOptions
 	fetchOpts.TargetPlatform = opts.Platform.Platform
-	subject, err := oras.Resolve(ctx, dst, opts.Reference, fetchOpts)
+	subject, err := oras.Resolve(ctx, contentutil.TagSource(dst), opts.Reference, fetchOpts)
 	if err != nil {
 		return fmt.Errorf("failed to resolve %s: %w", opts.Reference, err)
 	}

@@ -19,10 +19,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
 )
 
 type multiReadOnlyTarget struct {
@@ -75,4 +77,42 @@ func (m *multiReadOnlyTarget) Resolve(ctx context.Context, ref string) (ocispec.
 		lastErr = err
 	}
 	return ocispec.Descriptor{}, lastErr
+}
+
+// tagSource reads tags from the registry of a repository, never from a mirror.
+type tagSource struct {
+	registry.Repository
+}
+
+// TagSource returns the target to read a tag from when the command changes it or
+// builds on it. A mirror can be behind the registry, and what is written from an
+// old tag would replace newer content there. A digest names the same content
+// everywhere, so it is still read from the mirrors.
+func TagSource(target oras.ReadOnlyTarget) oras.ReadOnlyTarget {
+	if repo, ok := target.(registry.Repository); ok {
+		return &tagSource{Repository: repo}
+	}
+	return target
+}
+
+// hasDigest reports whether reference is a digest, alone or after a tag as in
+// <tag>@<digest>. A tag cannot contain "@".
+func hasDigest(reference string) bool {
+	return IsDigest(reference) || strings.Contains(reference, "@")
+}
+
+// Resolve resolves reference to a descriptor.
+func (t *tagSource) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
+	if hasDigest(reference) {
+		return t.Repository.Resolve(ctx, reference)
+	}
+	return t.Manifests().Resolve(ctx, reference)
+}
+
+// FetchReference fetches the manifest identified by reference.
+func (t *tagSource) FetchReference(ctx context.Context, reference string) (ocispec.Descriptor, io.ReadCloser, error) {
+	if hasDigest(reference) {
+		return t.Repository.FetchReference(ctx, reference)
+	}
+	return t.Manifests().FetchReference(ctx, reference)
 }

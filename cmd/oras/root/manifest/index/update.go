@@ -156,7 +156,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexUpdateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	index, indexBytes, err := fetchIndex(ctx, displayStatus, target, opts.Reference)
+	index, indexBytes, err := fetchIndex(ctx, displayStatus, contentutil.TagSource(target), opts.Reference)
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err != nil {
 		return err
 	}
-	sources := opts.SourceTagTarget(target)
+	sources := opts.SourceTagTarget(contentutil.TagSource(target))
 	manifests, err = addManifests(ctx, displayStatus, manifests, sources, opts.addArguments, opts.SourcePlatforms)
 	if err != nil {
 		return err
