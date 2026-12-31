@@ -37,6 +37,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/file"
 	"oras.land/oras/internal/manifestutil"
 )
@@ -174,7 +175,7 @@ func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.Gr
 			err = stopErr
 		}
 	}()
-	exists, err := gt.Exists(ctx, desc)
+	exists, err := destinationHas(ctx, t, desc)
 	if err != nil {
 		return err
 	}
@@ -188,6 +189,20 @@ func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.Gr
 		return err
 	}
 	return statusHandler.OnBlobUploaded()
+}
+
+// destinationHas reports whether desc is where a push to t would store it. The
+// Exists method of a remote repository also looks in its mirrors, which a push
+// does not write to.
+func destinationHas(ctx context.Context, t oras.GraphTarget, desc ocispec.Descriptor) (bool, error) {
+	repo, ok := t.(registry.Repository)
+	if !ok {
+		return t.Exists(ctx, desc)
+	}
+	if contentutil.IsManifestMediaType(desc.MediaType) {
+		return repo.Manifests().Exists(ctx, desc)
+	}
+	return repo.Blobs().Exists(ctx, desc)
 }
 
 // isStreamed reports whether the blob is pushed without a known size or digest,
