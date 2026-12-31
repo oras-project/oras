@@ -70,7 +70,7 @@ func Test_runPush_errType(t *testing.T) {
 }
 
 // Test_runPush_force exercises pushing with --force, including the extra-tag
-// path that uses the TraversingTarget-wrapped destination.
+// path.
 func Test_runPush_force(t *testing.T) {
 	// prepare a file to push
 	tempDir := t.TempDir()

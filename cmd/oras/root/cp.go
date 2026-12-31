@@ -42,7 +42,6 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
-	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/copyutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
@@ -386,15 +385,11 @@ func doCopy(ctx context.Context, logger *slog.Logger, copyHandler status.CopyHan
 		}
 	}
 
-	if opts.force {
-		// Defeat the sub-DAG skip in oras-go's copyGraph so that every
-		// referenced manifest is visited and any missing successor (manifest
-		// or blob) is copied to the destination before the root tag is
-		// updated. This handles destinations that hold only a partial copy
-		// of the artifact (e.g. registries with a pull-through cache that
-		// has been populated from a single platform).
-		dst = &contentutil.TraversingTarget{GraphTarget: dst}
-	}
+	// With --force, visit every referenced manifest and copy any missing
+	// successor before the root tag is updated. This handles destinations that
+	// hold only a partial copy of the artifact (e.g. registries with a
+	// pull-through cache that has been populated from a single platform).
+	extendedCopyGraphOptions.TraverseExisting = opts.force
 	subjectAbsent := false
 	var subjectWarning string
 	defer func() {
