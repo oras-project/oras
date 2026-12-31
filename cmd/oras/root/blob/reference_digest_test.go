@@ -47,6 +47,12 @@ func Test_blobCmds_layoutPathNameAndDigest(t *testing.T) {
 	if err := run(pushCmd(), "--oci-layout-path", layout, "example.com/foo", filePath); err != nil {
 		t.Fatalf("blob push by name error = %v", err)
 	}
+	if err := run(pushCmd(), "--oci-layout-path", layout, "my-blob", filePath); err != nil {
+		t.Fatalf("blob push by short name error = %v", err)
+	}
+	if err := run(pushCmd(), "--oci-layout-path", layout, "sha256:abc", filePath); err == nil {
+		t.Fatal("blob push to a mistyped digest succeeded")
+	}
 	if err := run(pushCmd(), "--oci-layout-path", layout, reference, filePath); err != nil {
 		t.Fatalf("blob push by name@digest error = %v", err)
 	}

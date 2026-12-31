@@ -18,25 +18,27 @@ package option
 import (
 	"strings"
 
+	"github.com/opencontainers/go-digest"
 	"oras.land/oras/internal/contentutil"
-	"oras.land/oras/internal/repository"
 )
 
-// ParseLayoutPathBlobReference reduces the <name>[@<digest>] reference of a
-// blob in an --oci-layout-path target to its digest, which is empty if there is
-// none. A blob is stored by its digest alone, so the name is not used, like the
-// path of an --oci-layout reference. Any other reference is left as it is.
+// ParseLayoutPathBlobReference reduces the reference of a blob in an
+// --oci-layout-path target to its digest. A blob is stored by its digest alone,
+// so a name is not used, like the path of an --oci-layout reference: the digest
+// of <name>@<digest> is taken, and a name without a digest leaves the reference
+// empty. A mistyped digest is left as it is, to be reported.
 func (target *Target) ParseLayoutPathBlobReference() {
 	if target.Type != TargetTypeOCILayout || target.IsOCILayout {
 		return
 	}
-	if idx := strings.LastIndex(target.Reference, "@"); idx > 0 {
-		if d := target.Reference[idx+1:]; contentutil.IsDigest(d) {
+	if idx := strings.LastIndex(target.Reference, "@"); idx >= 0 {
+		if d := target.Reference[idx+1:]; idx > 0 && contentutil.IsDigest(d) {
 			target.Reference = d
 		}
 		return
 	}
-	if ref, err := repository.ParseReference(target.Reference); err == nil && ref.GetReference() == "" {
-		target.Reference = ""
+	if algorithm, _, ok := strings.Cut(target.Reference, ":"); ok && digest.Algorithm(algorithm).Available() {
+		return // a digest, valid or not
 	}
+	target.Reference = ""
 }
