@@ -62,6 +62,10 @@ type Target struct {
 
 	IsOCILayout bool
 
+	// ChunkSize, if positive, is the size of each chunk of a blob upload to a
+	// remote target. It overrides the default of the registry client.
+	ChunkSize int64
+
 	description string
 }
 
@@ -240,7 +244,14 @@ func (target *Target) newExistingOCIStore() (*oci.Store, error) {
 func (target *Target) newRepository(common Common, logger *slog.Logger) (*remote.Repository, error) {
 	// Path holds the reference with any tag or digest stripped, which is what
 	// remote.NewRepository requires.
-	return target.NewRepository(target.Path, common, logger)
+	repo, err := target.NewRepository(target.Path, common, logger)
+	if err != nil {
+		return nil, err
+	}
+	if target.ChunkSize > 0 {
+		repo.MaxChunkSize = target.ChunkSize
+	}
+	return repo, nil
 }
 
 func resolveByTargetType[T any](target *Target, ociFn func() (T, error), remoteFn func() (T, error)) (T, error) {

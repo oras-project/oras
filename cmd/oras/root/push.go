@@ -69,6 +69,7 @@ type pushOptions struct {
 	force             bool
 	stdinName         string
 	stdinMediaType    string
+	chunkSize         option.ByteSize
 	hasStdin          bool
 	stdin             io.Reader
 	// The following report whether the flag was given, for Validate.
@@ -239,6 +240,7 @@ func pushCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().StringVar(&opts.stdinName, "stdin-name", "", `name (org.opencontainers.image.title) for content read from stdin ("-")`)
+	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which needs about twice this much memory`)
 	cmd.Flags().StringVar(&opts.stdinMediaType, "stdin-media-type", "", `media type for content read from stdin ("-") (default "application/vnd.oci.image.layer.v1.tar")`)
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
@@ -285,6 +287,9 @@ func (opts *pushOptions) validateStdin() error {
 		}
 		if opts.hasStdinMediaType {
 			return errors.New(`--stdin-media-type requires "-" as a file argument`)
+		}
+		if opts.chunkSize != 0 {
+			return errors.New(`--chunk-size requires "-" as a file argument`)
 		}
 		return nil
 	}
@@ -361,6 +366,7 @@ func (opts *pushOptions) validateRecursive() error {
 
 func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
+	opts.Target.ChunkSize = int64(opts.chunkSize)
 
 	// prepare pack
 	packOpts := oras.PackManifestOptions{
@@ -509,7 +515,7 @@ func pushStdin(
 		}
 		return ocispec.Descriptor{}, false, &oerrors.Error{
 			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
-			Recommendation: "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead",
+			Recommendation: "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead; if it requires chunks larger than 32 MiB, raise the chunk size with --chunk-size",
 		}
 	}
 

@@ -52,6 +52,7 @@ type pushBlobOptions struct {
 	fileRef   string
 	mediaType string
 	size      int64
+	chunkSize option.ByteSize
 }
 
 func pushCmd() *cobra.Command {
@@ -101,6 +102,9 @@ func pushCmd() *cobra.Command {
 			}
 			opts.RawReference = args[0]
 			opts.fileRef = args[1]
+			if opts.chunkSize != 0 && opts.fileRef != "-" {
+				return errors.New(`--chunk-size requires "-" as the file argument`)
+			}
 			if opts.fileRef == "-" {
 				if err := option.CheckStdinConflict(cmd.Flags()); err != nil {
 					return err
@@ -120,6 +124,7 @@ func pushCmd() *cobra.Command {
 	}
 
 	cmd.Flags().Int64VarP(&opts.size, "size", "", -1, "provide the blob size; optional for stdin, where it is computed while uploading")
+	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which needs about twice this much memory`)
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", ocispec.MediaTypeImageLayer, "specify the returned media type in the descriptor if --descriptor is used")
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -127,6 +132,7 @@ func pushCmd() *cobra.Command {
 
 func pushBlob(cmd *cobra.Command, opts *pushBlobOptions) (err error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
+	opts.Target.ChunkSize = int64(opts.chunkSize)
 
 	target, err := opts.NewTarget(opts.Common, logger)
 	if err != nil {
@@ -270,7 +276,7 @@ func doUnsafePush(ctx context.Context, t oras.GraphTarget, expected ocispec.Desc
 	default:
 		return ocispec.Descriptor{}, false, &oerrors.Error{
 			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
-			Recommendation: "if the destination registry does not support chunked uploads, provide the blob size with `--size` and its digest in the reference, or push from a file",
+			Recommendation: "if the destination registry does not support chunked uploads, provide the blob size with `--size` and its digest in the reference, or push from a file; if it requires chunks larger than 32 MiB, raise the chunk size with `--chunk-size`",
 		}
 	}
 }
