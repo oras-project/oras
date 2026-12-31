@@ -96,20 +96,68 @@ type readTracker struct {
 func (rt *readTracker) Read(p []byte) (int, error) {
 	n, err := rt.base.Read(p)
 	rt.offset += int64(n)
+	return n, rt.report(n, rt.offset, err)
+}
+
+// report updates the status after n bytes are read up to offset with err, and
+// returns the error of the read.
+func (rt *readTracker) report(n int, offset int64, err error) error {
 	if n > 0 {
 		if updateErr := rt.tracker.Update(Status{
 			State:  StateTransmitting,
-			Offset: rt.offset,
+			Offset: offset,
 		}); updateErr != nil {
 			err = updateErr
 		}
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		if failErr := rt.tracker.Fail(err); failErr != nil {
-			return n, failErr
+			return failErr
 		}
 	}
+	return err
+}
+
+// ReadSeekerAt is content that can be read more than once, also at the same
+// time, since [io.ReaderAt] does not share an offset.
+type ReadSeekerAt interface {
+	io.ReadSeeker
+	io.ReaderAt
+}
+
+// TrackReadSeekerAt binds content that can be read more than once with a
+// tracker. The tracked offset follows Seek and ReadAt, so that content that is
+// read again is not counted twice.
+func TrackReadSeekerAt(t Tracker, r ReadSeekerAt) ReadSeekerAt {
+	return &readSeekAtTracker{
+		readTracker: readTracker{
+			base:    r,
+			tracker: t,
+		},
+		content: r,
+	}
+}
+
+// readSeekAtTracker is readTracker with Seek and ReadAt support.
+type readSeekAtTracker struct {
+	readTracker
+	content ReadSeekerAt
+}
+
+// Seek seeks the base reader and moves the tracked offset.
+func (rt *readSeekAtTracker) Seek(offset int64, whence int) (int64, error) {
+	n, err := rt.content.Seek(offset, whence)
+	if err == nil {
+		rt.offset = n
+	}
 	return n, err
+}
+
+// ReadAt reads from the base reader and updates the status. It does not use the
+// offset of Read, so it is safe for concurrent use like any [io.ReaderAt].
+func (rt *readSeekAtTracker) ReadAt(p []byte, off int64) (int, error) {
+	n, err := rt.content.ReadAt(p, off)
+	return n, rt.report(n, off+int64(n), err)
 }
 
 // readTrackerWriteTo is readTracker with WriteTo support.

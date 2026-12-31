@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 )
 
@@ -441,4 +442,55 @@ type failingWriter struct {
 
 func (w failingWriter) Write(_ []byte) (int, error) {
 	return 0, w.err
+}
+
+func TestTrackReadSeekerAt(t *testing.T) {
+	content := []byte("hello world")
+	var offsets []int64
+	var failure error
+	tracker := TrackerFunc(func(status Status, err error) error {
+		if err == nil {
+			offsets = append(offsets, status.Offset)
+		}
+		failure = errors.Join(failure, err)
+		return nil
+	})
+	reader := TrackReadSeekerAt(tracker, bytes.NewReader(content))
+
+	buf := make([]byte, 6)
+	if _, err := io.ReadFull(reader, buf); err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	if _, err := reader.Seek(-1, io.SeekStart); err == nil {
+		t.Error("Seek() to a negative position succeeded")
+	}
+	if n, err := reader.Seek(2, io.SeekStart); n != 2 || err != nil {
+		t.Fatalf("Seek() = %d, %v, want 2, nil", n, err)
+	}
+	if _, err := io.ReadFull(reader, buf); err != nil {
+		t.Fatalf("Read() after Seek() error = %v", err)
+	}
+	if want := content[2:8]; !bytes.Equal(buf, want) {
+		t.Errorf("Read() after Seek() = %q, want %q", buf, want)
+	}
+	for _, off := range []int64{5, 0} {
+		if n, err := reader.ReadAt(buf, off); n != len(buf) || err != nil {
+			t.Fatalf("ReadAt(%d) = %d, %v, want %d, nil", off, n, err, len(buf))
+		}
+		if want := content[off : off+6]; !bytes.Equal(buf, want) {
+			t.Errorf("ReadAt(%d) read %q, want %q", off, buf, want)
+		}
+	}
+	if n, err := reader.ReadAt(buf, int64(len(content))); n != 0 || !errors.Is(err, io.EOF) {
+		t.Errorf("ReadAt() at the end = %d, %v, want 0, EOF", n, err)
+	}
+	if want := []int64{6, 8, 11, 6}; !slices.Equal(offsets, want) {
+		t.Errorf("tracked offsets = %v, want %v", offsets, want)
+	}
+	if failure != nil {
+		t.Errorf("tracked failure = %v, want nil", failure)
+	}
+	if _, err := reader.ReadAt(buf, -1); err == nil || !errors.Is(failure, err) {
+		t.Errorf("ReadAt(-1) error = %v, tracked failure = %v, want the same error", err, failure)
+	}
 }

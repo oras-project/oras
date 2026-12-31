@@ -17,6 +17,7 @@ package track
 
 import (
 	"io"
+	"reflect"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
@@ -52,11 +53,51 @@ func newReader(r io.Reader, descriptor ocispec.Descriptor, manager progress.Mana
 		return nil, err
 	}
 
+	var tracked io.Reader
+	if rereadable, ok := unwrapNopCloser(r).(progress.ReadSeekerAt); ok {
+		tracked = progress.TrackReadSeekerAt(tracker, rereadable)
+	} else {
+		tracked = progress.TrackReader(tracker, r)
+	}
 	return &Reader{
-		Reader:  progress.TrackReader(tracker, r),
+		Reader:  tracked,
 		tracker: tracker,
 		manager: manager,
 	}, nil
+}
+
+// content returns the tracked content to push. It keeps io.Seeker and
+// io.ReaderAt if the content being tracked has both, because a remote
+// repository retries the upload of a blob only if it can read the content again.
+//
+// Content with io.Seeker alone, like a blob fetched from a registry, is not
+// exposed as seekable: the failed upload may still be reading it when the retry
+// seeks back, and both would share one offset.
+func (r *Reader) content() io.Reader {
+	if rereadable, ok := r.Reader.(progress.ReadSeekerAt); ok {
+		return rereadable
+	}
+	return r
+}
+
+// Types returned by [io.NopCloser].
+var (
+	nopCloserType         = reflect.TypeOf(io.NopCloser(nil))
+	nopCloserWriterToType = reflect.TypeOf(io.NopCloser(struct {
+		io.Reader
+		io.WriterTo
+	}{}))
+)
+
+// unwrapNopCloser returns the reader wrapped by [io.NopCloser], which hides
+// that in-memory content can be read again. net/http and oras-go unwrap it too.
+func unwrapNopCloser(r io.Reader) io.Reader {
+	switch reflect.TypeOf(r) {
+	case nopCloserType, nopCloserWriterToType:
+		return reflect.ValueOf(r).Field(0).Interface().(io.Reader)
+	default:
+		return r
+	}
 }
 
 // Tracker returns the progress tracker.
