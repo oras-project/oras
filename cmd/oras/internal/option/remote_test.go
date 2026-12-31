@@ -2465,3 +2465,41 @@ func TestRemote_DecorateCredentialError_trimsRequestLine(t *testing.T) {
 		t.Errorf("errors.As(DecorateCredentialError().Err, *errcode.RequestError) = %v, want the request to %s", reqErr, u.Host)
 	}
 }
+
+func TestRemote_DecorateCredentialError_keepsOneRecommendation(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Www-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer ts.Close()
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Remote{
+		Configs:   []string{writeTestAuthConfig(t, nil)},
+		plainHTTP: plainHTTPEnabled,
+	}
+	repo, err := opts.NewRepository(u.Host+"/test", Common{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+	_, err = repo.Resolve(t.Context(), "v1")
+	if !errors.Is(err, auth.ErrBasicCredentialNotFound) {
+		t.Fatalf("Resolve() error = %v, want %v", err, auth.ErrBasicCredentialNotFound)
+	}
+	// A command can attach its own recommendation before the error reaches
+	// the remote handler, as oras push does for "-".
+	const rec = `specify a name via --stdin-name`
+	decorated := opts.DecorateCredentialError(&oerrors.Error{Err: err, Recommendation: rec})
+
+	if decorated.Recommendation != rec {
+		t.Errorf("DecorateCredentialError().Recommendation = %q, want %q", decorated.Recommendation, rec)
+	}
+	if got := strings.Count(decorated.Error(), rec); got != 1 {
+		t.Errorf("DecorateCredentialError().Error() = %q, has the recommendation %d times, want 1", decorated.Error(), got)
+	}
+	if want := auth.ErrBasicCredentialNotFound.Error() + "\n" + rec; decorated.Error() != want {
+		t.Errorf("DecorateCredentialError().Error() = %q, want %q", decorated.Error(), want)
+	}
+}

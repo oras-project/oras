@@ -201,7 +201,12 @@ type trimmedRequestError struct {
 }
 
 func (e *trimmedRequestError) Error() string {
-	return strings.Replace(e.err.Error(), e.reqErr.Error(), e.reqErr.Err.Error(), 1)
+	msg := strings.Replace(e.err.Error(), e.reqErr.Error(), e.reqErr.Err.Error(), 1)
+	if rec := RecommendationOf(e.err); rec != "" {
+		// The caller attaches the recommendation again.
+		msg = strings.TrimSuffix(msg, "\n"+rec)
+	}
+	return msg
 }
 
 func (e *trimmedRequestError) Unwrap() error {
