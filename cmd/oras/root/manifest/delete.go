@@ -33,6 +33,10 @@ import (
 	"oras.land/oras/internal/registryutil"
 )
 
+// unknownMediaType is the media type that an OCI image layout resolves a digest
+// to when the content exists but is not known to be a manifest.
+const unknownMediaType = "application/octet-stream"
+
 type deleteOptions struct {
 	option.Common
 	option.Confirmation
@@ -124,6 +128,13 @@ func doDeleteManifest(
 			return fmt.Errorf("%s: the specified manifest does not exist", opts.RawReference)
 		}
 		return err
+	}
+	if opts.Type == option.TargetTypeOCILayout && desc.MediaType == unknownMediaType {
+		// not reported as missing, because the content exists
+		return &oerrors.Error{
+			Err:            fmt.Errorf("%s: %s is not listed as a manifest in the OCI image layout", opts.RawReference, desc.Digest),
+			Recommendation: "Use `oras blob delete` to delete a layer or a config",
+		}
 	}
 
 	prompt := fmt.Sprintf("Are you sure you want to delete the manifest %q and all tags associated with it?", desc.Digest)
