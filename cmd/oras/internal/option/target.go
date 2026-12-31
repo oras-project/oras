@@ -311,9 +311,16 @@ func (target *Target) NewBlobDeleter(common Common, logger *slog.Logger) (Resolv
 
 // NewManifestDeleter generates a new manifest deleter based on target.
 func (target *Target) NewManifestDeleter(common Common, logger *slog.Logger) (ResolvableDeleter, error) {
-	return target.newDeleter(common, logger, func(repo *remote.Repository) ResolvableDeleter {
+	deleter, err := target.newDeleter(common, logger, func(repo *remote.Repository) ResolvableDeleter {
 		return repo.Manifests()
 	})
+	if err != nil {
+		return nil, err
+	}
+	if target.Type == TargetTypeOCILayout && !target.IsOCILayout {
+		return layoutPathManifestDeleter{deleter}, nil
+	}
+	return deleter, nil
 }
 
 // NewReadonlyTarget generates a new read only target based on target.
