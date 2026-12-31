@@ -52,6 +52,7 @@ type restoreOptions struct {
 
 	// flags
 	input                  string
+	includeReferrers       bool
 	excludeReferrers       bool
 	dryRun                 bool
 	preserveSourceRegistry bool
@@ -84,21 +85,21 @@ repository instead, and no target is given. Repositories that no rule maps are n
 different registries. For example:
 
   {
-    "settings": {"exclude-referrers": false},
+    "settings": {"include-referrers": true},
     "mappings": [
       {
         "source": "docker.io/library/nginx",
         "target": "registry.example.com/web/nginx",
         "tags": ["1.25", "1.26"],
         "tag-mappings": {"1.25": "stable"},
-        "exclude-referrers": true
+        "include-referrers": false
       },
       {"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
     ]
   }
 
 Each mapping restores its "source" repository to its "target" repository, both given as <registry>/<repository>.
-The optional "tags" restores only the listed tags, "tag-mappings" renames tags in the target, and "exclude-referrers"
+The optional "tags" restores only the listed tags, "tag-mappings" renames tags in the target, and "include-referrers"
 overrides the setting of the same name. The optional "settings" apply to every mapping; "fail-fast" only supports
 true, the default.
 
@@ -127,7 +128,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
   oras restore --input hello --rules rules.json
 
   # Exclude referrers when restoring artifacts
-  oras restore --input hello --exclude-referrers localhost:5000
+  oras restore --input hello --include-referrers=false localhost:5000
 
   # Log in before restoring to a private registry
   oras login registry.example.com
@@ -151,6 +152,10 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "include-referrers", "exclude-referrers"); err != nil {
+				return err
+			}
+			opts.excludeReferrers = opts.excludeReferrers || !opts.includeReferrers
 
 			var err error
 			if opts.rulesPath != "" {
@@ -193,7 +198,9 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 	cmd.Flags().StringVar(&opts.input, "input", "", "path to the OCI layout, either a tar archive (*.tar) or a directory")
 	_ = cmd.MarkFlagRequired("input")
 	// optional flags
+	cmd.Flags().BoolVar(&opts.includeReferrers, "include-referrers", true, "restore artifacts including their referrers")
 	cmd.Flags().BoolVar(&opts.excludeReferrers, "exclude-referrers", false, "restore artifacts excluding their referrers")
+	_ = cmd.Flags().MarkDeprecated("exclude-referrers", "use --include-referrers=false instead")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the restore process without actually uploading any artifacts")
 	cmd.Flags().BoolVar(&opts.preserveSourceRegistry, "preserve-source-registry", false, "keep the source registry as the first path component of each target repository, lowercased and with ':' replaced by '_' (e.g. localhost_5000)")
 	cmd.Flags().StringVar(&opts.rulesPath, "rules", "", "restore the repositories mapped in a JSON rules `file` to their targets, instead of to a target argument")
@@ -211,6 +218,9 @@ func runRestore(cmd *cobra.Command, opts *restoreOptions) error {
 	}
 	startTime := time.Now() // start timing the restore process
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
+	if opts.rules != nil && opts.rules.usesExcludeReferrers() {
+		logger.Warn(`"exclude-referrers" in the rules file is deprecated; use "include-referrers" instead`)
+	}
 
 	// prepare the target repositories on demand
 	newTarget := func(repo string) (oras.GraphTarget, error) {

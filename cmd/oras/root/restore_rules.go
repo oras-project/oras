@@ -41,7 +41,8 @@ type restoreRules struct {
 
 // restoreRuleSettings holds the settings that apply to every mapping.
 type restoreRuleSettings struct {
-	ExcludeReferrers bool  `json:"exclude-referrers"`
+	IncludeReferrers *bool `json:"include-referrers"`
+	ExcludeReferrers *bool `json:"exclude-referrers"`
 	FailFast         *bool `json:"fail-fast"`
 }
 
@@ -55,8 +56,21 @@ type restoreRule struct {
 	Tags []string `json:"tags"`
 	// TagMappings renames tags in the target.
 	TagMappings map[string]string `json:"tag-mappings"`
-	// ExcludeReferrers overrides the setting of the same name.
+	// IncludeReferrers overrides the setting of the same name.
+	IncludeReferrers *bool `json:"include-referrers"`
+	// ExcludeReferrers is the deprecated inverse of IncludeReferrers.
 	ExcludeReferrers *bool `json:"exclude-referrers"`
+}
+
+// usesExcludeReferrers reports whether the rules file sets the deprecated
+// "exclude-referrers" key in settings or any mapping.
+func (r *restoreRules) usesExcludeReferrers() bool {
+	if r.Settings.ExcludeReferrers != nil {
+		return true
+	}
+	return slices.ContainsFunc(r.Mappings, func(m restoreRule) bool {
+		return m.ExcludeReferrers != nil
+	})
 }
 
 // rulesConflictError returns the error for --rules used with what, such as a
@@ -100,6 +114,9 @@ func loadRestoreRules(path string) (*restoreRules, error) {
 
 // validate checks the rules.
 func (r *restoreRules) validate() error {
+	if r.Settings.IncludeReferrers != nil && r.Settings.ExcludeReferrers != nil {
+		return errors.New(`settings: "include-referrers" and "exclude-referrers" cannot both be set`)
+	}
 	if r.Settings.FailFast != nil && !*r.Settings.FailFast {
 		return errors.New(`"fail-fast": false is not supported yet`)
 	}
@@ -109,6 +126,9 @@ func (r *restoreRules) validate() error {
 	sources := make(map[string]bool, len(r.Mappings))
 	for i := range r.Mappings {
 		rule := &r.Mappings[i]
+		if rule.IncludeReferrers != nil && rule.ExcludeReferrers != nil {
+			return fmt.Errorf(`mapping %d: "include-referrers" and "exclude-referrers" cannot both be set`, i+1)
+		}
 		source, err := parseRuleRepository(rule.Source)
 		if err != nil {
 			return fmt.Errorf("mapping %d: invalid source: %w", i+1, err)
@@ -245,14 +265,21 @@ func (r *restoreRules) apply(srcRefs, tags []string) (restorePlan, error) {
 			continue
 		}
 		written[dstRef] = srcRef
-		exclude := r.Settings.ExcludeReferrers
-		if rule.ExcludeReferrers != nil {
-			exclude = *rule.ExcludeReferrers
+		include := true
+		if r.Settings.IncludeReferrers != nil {
+			include = *r.Settings.IncludeReferrers
+		} else if r.Settings.ExcludeReferrers != nil {
+			include = !*r.Settings.ExcludeReferrers
+		}
+		if rule.IncludeReferrers != nil {
+			include = *rule.IncludeReferrers
+		} else if rule.ExcludeReferrers != nil {
+			include = !*rule.ExcludeReferrers
 		}
 		plan.selected = append(plan.selected, i)
 		plan.dstRepos = append(plan.dstRepos, rule.Target)
 		plan.dstTags = append(plan.dstTags, dstTag)
-		plan.excludeReferrers = append(plan.excludeReferrers, exclude)
+		plan.excludeReferrers = append(plan.excludeReferrers, !include)
 	}
 
 	var missing []string
