@@ -16,6 +16,7 @@ limitations under the License.
 package option
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -1046,4 +1048,147 @@ func TestTarget_ModifyError_noMatchingPlatform(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenReadonlyLayout(t *testing.T) {
+	layoutDir := t.TempDir()
+	if _, err := oci.New(layoutDir); err != nil {
+		t.Fatalf("oci.New() error = %v", err)
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "layout.tar")
+	if err := writeTestLayoutTar(tarPath, layoutDir); err != nil {
+		t.Fatalf("writeTestLayoutTar() error = %v", err)
+	}
+
+	nonTarPath := filepath.Join(t.TempDir(), "not-a-tar.txt")
+	if err := os.WriteFile(nonTarPath, []byte("plain text"), 0600); err != nil {
+		t.Fatalf("os.WriteFile() error = %v", err)
+	}
+
+	invalidDir := t.TempDir()
+	missingPath := filepath.Join(t.TempDir(), "missing")
+
+	tests := []struct {
+		name       string
+		path       string
+		wantErr    error
+		wantErrSub string
+		wantNilFI  bool
+	}{
+		{
+			name: "valid directory",
+			path: layoutDir,
+		},
+		{
+			name: "valid tar archive",
+			path: tarPath,
+		},
+		{
+			name:    "non-tar regular file",
+			path:    nonTarPath,
+			wantErr: ErrNotTarArchive,
+		},
+		{
+			name:      "missing path",
+			path:      missingPath,
+			wantErr:   fs.ErrNotExist,
+			wantNilFI: true,
+		},
+		{
+			name:       "invalid layout directory",
+			path:       invalidDir,
+			wantErrSub: "failed to prepare OCI store from directory",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, fi, err := OpenReadonlyLayout(t.Context(), tt.path)
+			if tt.wantErr != nil || tt.wantErrSub != "" {
+				if err == nil {
+					t.Fatalf("OpenReadonlyLayout(%q) error = nil, want error", tt.path)
+				}
+				if store != nil {
+					t.Errorf("OpenReadonlyLayout(%q) store = %v, want nil", tt.path, store)
+				}
+				if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+					t.Errorf("OpenReadonlyLayout(%q) error = %v, want %v", tt.path, err, tt.wantErr)
+				}
+				if tt.wantErrSub != "" && !strings.Contains(err.Error(), tt.wantErrSub) {
+					t.Errorf("OpenReadonlyLayout(%q) error = %q, want substring %q", tt.path, err.Error(), tt.wantErrSub)
+				}
+				if (fi == nil) != tt.wantNilFI {
+					t.Errorf("OpenReadonlyLayout(%q) fi == nil is %v, want %v", tt.path, fi == nil, tt.wantNilFI)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenReadonlyLayout(%q) unexpected error = %v", tt.path, err)
+			}
+			if store == nil {
+				t.Errorf("OpenReadonlyLayout(%q) store = nil, want non-nil", tt.path)
+			}
+			if fi == nil {
+				t.Errorf("OpenReadonlyLayout(%q) fi = nil, want non-nil", tt.path)
+			}
+		})
+	}
+}
+
+func TestTarget_NewReadonlyTarget_missingPath(t *testing.T) {
+	missingPath := filepath.Join(t.TempDir(), "missing")
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: missingPath + ":latest",
+		Path:         missingPath,
+		IsOCILayout:  true,
+	}
+	_, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("NewReadonlyTarget() error = %v, want wrapping fs.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), "failed to find path") {
+		t.Errorf("NewReadonlyTarget() error = %q, want substring %q", err.Error(), "failed to find path")
+	}
+}
+
+func writeTestLayoutTar(tarPath, dir string) error {
+	f, err := os.Create(tarPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	tw := tar.NewWriter(f)
+	fsys := os.DirFS(dir)
+	if err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == "." {
+			return walkErr
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = path
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+		_, err = tw.Write(data)
+		return err
+	}); err != nil {
+		_ = tw.Close()
+		return err
+	}
+	return tw.Close()
 }
