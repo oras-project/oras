@@ -170,6 +170,95 @@ func Test_doDiscover_handlerErrorSkipsRender(t *testing.T) {
 	}
 }
 
+// orderedDiscoverHandler records the digests of the discovered referrers.
+type orderedDiscoverHandler struct {
+	digests []digest.Digest
+}
+
+func (h *orderedDiscoverHandler) OnDiscovered(referrer, _ ocispec.Descriptor) error {
+	h.digests = append(h.digests, referrer.Digest)
+	return nil
+}
+
+func (h *orderedDiscoverHandler) Render() error {
+	return nil
+}
+
+func Test_doDiscover_layoutOrder(t *testing.T) {
+	ctx := t.Context()
+	store, err := oci.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := func(name string, subject *ocispec.Descriptor) ocispec.Descriptor {
+		t.Helper()
+		desc, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/"+name, oras.PackManifestOptions{Subject: subject})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return desc
+	}
+	byDigest := func(a, b ocispec.Descriptor) int {
+		return strings.Compare(a.Digest.String(), b.Digest.String())
+	}
+
+	// Enough referrers at both levels that a random order is not sorted by chance.
+	subject := pack("subject", nil)
+	var direct []ocispec.Descriptor
+	for i := range 8 {
+		direct = append(direct, pack(fmt.Sprintf("direct.%d", i), &subject))
+	}
+	var nested []ocispec.Descriptor
+	for i := range 8 {
+		nested = append(nested, pack(fmt.Sprintf("nested.%d", i), &direct[0]))
+	}
+	slices.SortFunc(nested, byDigest)
+	parent := direct[0].Digest
+	slices.SortFunc(direct, byDigest)
+	var want []digest.Digest
+	for _, d := range direct {
+		want = append(want, d.Digest)
+		if d.Digest == parent {
+			for _, n := range nested {
+				want = append(want, n.Digest)
+			}
+		}
+	}
+
+	handler := &orderedDiscoverHandler{}
+	if err := doDiscover(ctx, store, subject, "", 0, handler); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(handler.digests, want) {
+		t.Errorf("referrers = %v, want them sorted by digest: %v", handler.digests, want)
+	}
+}
+
+func Test_doDiscover_keepsListedOrder(t *testing.T) {
+	subject := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("subject"), Size: 1}
+	var listed []ocispec.Descriptor
+	for _, name := range []string{"a", "b", "c", "d"} {
+		listed = append(listed, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString(name), Size: 1})
+	}
+	// The reverse of the digest order, which sorting would change.
+	slices.SortFunc(listed, func(a, b ocispec.Descriptor) int {
+		return strings.Compare(b.Digest.String(), a.Digest.String())
+	})
+	target := &cyclicReferrerTarget{referrers: map[digest.Digest][]ocispec.Descriptor{subject.Digest: listed}}
+
+	handler := &orderedDiscoverHandler{}
+	if err := doDiscover(t.Context(), target, subject, "", 0, handler); err != nil {
+		t.Fatal(err)
+	}
+	var want []digest.Digest
+	for _, d := range listed {
+		want = append(want, d.Digest)
+	}
+	if !slices.Equal(handler.digests, want) {
+		t.Errorf("referrers = %v, want the listed order %v", handler.digests, want)
+	}
+}
+
 func Test_findAbsentSubject(t *testing.T) {
 	ctx := context.Background()
 	repo, err := oci.New(t.TempDir())
