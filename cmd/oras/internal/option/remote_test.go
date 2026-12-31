@@ -164,7 +164,7 @@ func writeTestAuthConfig(t *testing.T, auths map[string]credentials.Credential) 
 // it as an *auth.Client.
 func newTestAuthClient(t *testing.T, opts *Remote, registry string, plainHTTP bool) (*auth.Client, error) {
 	t.Helper()
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	opts.plainHTTP = func() (bool, bool) { return plainHTTP, true }
 	reg, err := opts.NewRegistry(registry, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -1211,7 +1211,7 @@ func TestRemoteNewRegistryScopesClientCertificateToEffectiveHost(t *testing.T) {
 	defer server.Close()
 	addr := server.Listener.Addr().(*net.TCPAddr)
 
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	opts := Remote{
 		CertFilePath: clientCertPath,
 		KeyFilePath:  clientKeyPath,
@@ -2335,7 +2335,7 @@ func TestRemote_registryClient_CredentialStoreError(t *testing.T) {
 func TestRemote_headerSetsUserAgent(t *testing.T) {
 	for _, flag := range []string{"User-Agent: custom/1.0", "user-agent: custom/1.0"} {
 		t.Run(flag, func(t *testing.T) {
-			useClientBuilder(t)
+			useEmptyContainersConfig(t)
 			received := make(chan []string, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				select {

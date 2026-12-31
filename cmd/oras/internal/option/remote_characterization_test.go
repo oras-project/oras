@@ -54,27 +54,12 @@ import (
 )
 
 // registryClientModes lists the ways the CLI builds a registry client. Every
-// test that runs per mode must pass in each of them. Both modes use
-// ClientBuilder; the containers configuration also loads the container
-// ecosystem files.
+// test that runs per mode must pass in each of them.
 var registryClientModes = []struct {
 	name  string
 	setup func(t *testing.T)
 }{
-	{
-		name: "default",
-		setup: func(t *testing.T) {
-			t.Helper()
-			t.Setenv(ContainersConfigEnv, "")
-		},
-	},
-	{
-		name: "containers-config",
-		setup: func(t *testing.T) {
-			t.Helper()
-			useContainersConfig(t, "")
-		},
-	},
+	{name: "default", setup: useEmptyContainersConfig},
 }
 
 const characterizationHeader = "X-Oras-Characterization"
@@ -521,7 +506,6 @@ func newUnrelatedCertificate(t *testing.T) (certPEM, keyPEM []byte) {
 // registries.conf and a certs.d directory for host holding files.
 func useContainersConfigWithCertsDir(t *testing.T, registriesConf, host string, files map[string][]byte) {
 	t.Helper()
-	t.Setenv(ContainersConfigEnv, "true")
 	dir := t.TempDir()
 	hostDir := filepath.Join(dir, "certs.d", certsDirName(host))
 	if err := os.MkdirAll(hostDir, 0o700); err != nil {

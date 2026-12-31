@@ -25,79 +25,67 @@ import (
 	"testing"
 
 	"github.com/oras-project/oras-go/v3/errdef"
-	"oras.land/oras/cmd/oras/internal/option"
 )
 
 func Test_runLogout_hostLevel(t *testing.T) {
-	for _, enabled := range []string{"", "true"} {
-		t.Run(enabled, func(t *testing.T) {
-			t.Setenv(option.ContainersConfigEnv, enabled)
-			const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
+	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
-			configPath := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-				t.Fatal(err)
-			}
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
 
-			cmd := logoutCmd()
-			cmd.SetContext(context.Background())
-			cmd.SetArgs([]string{
-				"--registry-config",
-				configPath,
-				"localhost:5000",
-			})
+	cmd := logoutCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{
+		"--registry-config",
+		configPath,
+		"localhost:5000",
+	})
 
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("logout error = %v, want nil", err)
-			}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("logout error = %v, want nil", err)
+	}
 
-			content, err := os.ReadFile(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(content), "localhost:5000") {
-				t.Fatalf("config %s still contains credential for %q", content, "localhost:5000")
-			}
-		})
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(content), "localhost:5000") {
+		t.Fatalf("config %s still contains credential for %q", content, "localhost:5000")
 	}
 }
 
 func Test_runLogout_pathScoped(t *testing.T) {
-	for _, enabled := range []string{"", "true"} {
-		t.Run(enabled, func(t *testing.T) {
-			t.Setenv(option.ContainersConfigEnv, enabled)
-			const config = `{"auths":{"localhost:5000/hello":{"auth":"Ym9iOnNlY3JldA=="}}}`
+	const config = `{"auths":{"localhost:5000/hello":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
-			configPath := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-				t.Fatal(err)
-			}
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
 
-			cmd := logoutCmd()
-			cmd.SetContext(context.Background())
-			cmd.SetArgs([]string{
-				"--registry-config",
-				configPath,
-				"localhost:5000/hello",
-			})
+	cmd := logoutCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{
+		"--registry-config",
+		configPath,
+		"localhost:5000/hello",
+	})
 
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("logout error = %v, want nil", err)
-			}
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("logout error = %v, want nil", err)
+	}
 
-			content, err := os.ReadFile(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(content), "localhost:5000/hello") {
-				t.Fatalf("config %s still contains credential for %q", content, "localhost:5000/hello")
-			}
-		})
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(content), "localhost:5000/hello") {
+		t.Fatalf("config %s still contains credential for %q", content, "localhost:5000/hello")
 	}
 }
 
 func Test_runLogout_missingHostCredential(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
@@ -133,7 +121,6 @@ func Test_runLogout_missingHostCredential(t *testing.T) {
 }
 
 func Test_runLogout_missingScopedCredential(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const config = `{"auths":{"localhost:5000/hello":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
@@ -169,57 +156,45 @@ func Test_runLogout_missingScopedCredential(t *testing.T) {
 }
 
 func Test_runLogout_pathScopedUnsupportedRegistry(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		enabled string
-	}{
-		{name: "default", enabled: ""},
-		{name: "containers-config-enabled", enabled: "true"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(option.ContainersConfigEnv, tt.enabled)
-			const config = `{"auths":{"https://index.docker.io/v1/":{"auth":"Ym9iOnNlY3JldA=="}}}`
+	const config = `{"auths":{"https://index.docker.io/v1/":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
-			configPath := filepath.Join(t.TempDir(), "config.json")
-			if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
-				t.Fatal(err)
-			}
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
 
-			cmd := logoutCmd()
-			cmd.SetContext(context.Background())
-			cmd.SetArgs([]string{
-				"--registry-config",
-				configPath,
-				"docker.io/team",
-			})
+	cmd := logoutCmd()
+	cmd.SetContext(context.Background())
+	cmd.SetArgs([]string{
+		"--registry-config",
+		configPath,
+		"docker.io/team",
+	})
 
-			err := cmd.Execute()
-			if err == nil {
-				t.Fatal("logout error = nil, want error")
-			}
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("logout error = nil, want error")
+	}
 
-			// Verify the same error remote.Logout returns for an unsupported
-			// path-scoped credential.
-			if !errors.Is(err, errdef.ErrUnsupported) {
-				t.Fatalf("logout error = %v, want errdef.ErrUnsupported", err)
-			}
-			if !strings.Contains(err.Error(), `registry "docker.io" does not support path-scoped credentials`) {
-				t.Fatalf("logout error = %q, want substring 'registry \"docker.io\" does not support path-scoped credentials'", err.Error())
-			}
+	// Verify the same error remote.Logout returns for an unsupported
+	// path-scoped credential.
+	if !errors.Is(err, errdef.ErrUnsupported) {
+		t.Fatalf("logout error = %v, want errdef.ErrUnsupported", err)
+	}
+	if !strings.Contains(err.Error(), `registry "docker.io" does not support path-scoped credentials`) {
+		t.Fatalf("logout error = %q, want substring 'registry \"docker.io\" does not support path-scoped credentials'", err.Error())
+	}
 
-			content, err := os.ReadFile(configPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(content) != config {
-				t.Fatalf("config changed after rejected logout:\n%s", content)
-			}
-		})
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != config {
+		t.Fatalf("config changed after rejected logout:\n%s", content)
 	}
 }
 
 func Test_runLogout_preservesOtherCredentials(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "true")
 	// Two credentials: host-level and scoped
 	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="},"localhost:5000/team":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
@@ -256,7 +231,6 @@ func Test_runLogout_preservesOtherCredentials(t *testing.T) {
 }
 
 func Test_runLogout_preservesHostAndOtherScoped(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	// Three credentials: host-level, target scoped, other scoped
 	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="},"localhost:5000/team":{"auth":"Ym9iOnNlY3JldA=="},"localhost:5000/other":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
@@ -265,7 +239,7 @@ func Test_runLogout_preservesHostAndOtherScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Log out of scoped entry only (also with the feature flag unset).
+	// Log out of scoped entry only.
 	cmd := logoutCmd()
 	cmd.SetContext(context.Background())
 	cmd.SetArgs([]string{
@@ -297,7 +271,6 @@ func Test_runLogout_preservesHostAndOtherScoped(t *testing.T) {
 }
 
 func Test_runLogout_withoutRegistryConfig(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
 	dockerDir := t.TempDir()
@@ -327,7 +300,6 @@ func Test_runLogout_withoutRegistryConfig(t *testing.T) {
 }
 
 func Test_runLogout_fallbackRegistryConfig(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const primary = `{"auths":{}}`
 	const fallback = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
@@ -374,7 +346,6 @@ func Test_runLogout_fallbackRegistryConfig(t *testing.T) {
 }
 
 func Test_runLogout_invalidFallbackRegistryConfig(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const primary = `{"auths":{}}`
 	const fallback = `not json`
 
@@ -424,7 +395,6 @@ func Test_runLogout_invalidFallbackRegistryConfig(t *testing.T) {
 }
 
 func Test_runLogout_primaryRegistryConfig(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const primary = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 	const fallback = `{"auths":{"localhost:6000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
@@ -467,7 +437,6 @@ func Test_runLogout_primaryRegistryConfig(t *testing.T) {
 }
 
 func Test_runLogout_credentialInPrimaryAndFallback(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	const config = `{"auths":{"localhost:5000":{"auth":"Ym9iOnNlY3JldA=="}}}`
 
 	dir := t.TempDir()
@@ -668,7 +637,6 @@ func assertCredentialRemoved(t *testing.T, configPath, key string) {
 }
 
 func Test_runLogout_printsRemovedCredential(t *testing.T) {
-	t.Setenv(option.ContainersConfigEnv, "")
 	tests := []struct {
 		name string
 		arg  string

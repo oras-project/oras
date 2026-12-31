@@ -27,7 +27,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
@@ -112,24 +111,18 @@ type Remote struct {
 	store                 credentials.Store
 	authCaches            *authCacheStore
 
-	// containersRegistryConfig makes this remote always read containers
-	// configuration and registers only the flags that name a host. backup
-	// and restore use it because they can talk to more than one registry.
+	// containersRegistryConfig registers only the flags that name a host.
+	// backup and restore use it because they can talk to more than one
+	// registry.
 	containersRegistryConfig bool
 	insecurePlainHTTP        *insecurePlainHTTPCache
 }
 
-// UseContainersRegistryConfig makes backup and restore read containers
-// configuration without ORAS_EXPERIMENTAL_CONTAINERS_CONFIG, and registers
-// only --registry-config, --resolve and --tls-key-exchange.
+// UseContainersRegistryConfig registers only --registry-config, --resolve and
+// --tls-key-exchange, leaving per-registry settings to the containers
+// configuration.
 func (remo *Remote) UseContainersRegistryConfig() {
 	remo.containersRegistryConfig = true
-}
-
-// usesContainersConfig reports whether this remote reads registries.conf,
-// certs.d, containers auth.json, policy.json and registries.d.
-func (remo *Remote) usesContainersConfig() bool {
-	return remo.containersRegistryConfig || containersConfigEnabled()
 }
 
 // EnableDistributionSpecFlag set distribution specification flag as applicable.
@@ -504,13 +497,10 @@ func (remo *Remote) NewRegistry(registry string, common Common, logger *slog.Log
 	if err := repository.RejectScheme(registry); err != nil {
 		return nil, err
 	}
-	// Bind the invocation's auth cache before a path builds a client, so that
+	// Bind the invocation's auth cache before building a client, so that
 	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
-	if remo.usesContainersConfig() {
-		return remo.newConfiguredRegistry(registry, common, logger)
-	}
-	return remo.newClientBuilderRegistry(registry, common, logger)
+	return remo.newConfiguredRegistry(registry, common, logger)
 }
 
 // NewRepository assembles a oras remote repository.
@@ -518,77 +508,10 @@ func (remo *Remote) NewRepository(reference string, common Common, logger *slog.
 	if err := repository.RejectScheme(reference); err != nil {
 		return nil, err
 	}
-	// Bind the invocation's auth cache before a path builds a client, so that
+	// Bind the invocation's auth cache before building a client, so that
 	// clients with the same credential share it.
 	remo.ensureAuthCaches(common)
-	if remo.usesContainersConfig() {
-		return remo.newConfiguredRepository(reference, common, logger)
-	}
-	return remo.newClientBuilderRepository(reference, common, logger)
-}
-
-// newClientBuilderRegistry assembles a registry with ClientBuilder when the
-// containers configuration is disabled. It does not read registries.conf,
-// certs.d or containers auth.json: TLS and headers come from the CLI flags
-// only.
-func (remo *Remote) newClientBuilderRegistry(registry string, common Common, logger *slog.Logger) (*remote.Registry, error) {
-	parsed, err := remote.NewRegistry(registry)
-	if err != nil {
-		return nil, err
-	}
-	props := properties.NewRegistryFromReference(parsed.Reference)
-	props.Attributes.TokenFlow = properties.TokenFlowDistribution
-	// PlainHTTP is set before Build. Origin scoping reads the scheme from it,
-	// and an explicit --plain-http=false still overrides the localhost default.
-	// --insecure falls back to plain HTTP when the registry does not speak TLS.
-	props.Transport.PlainHTTP = remo.configuredPlainHTTP(parsed.Reference.Registry, false)
-	remo.applyPrimaryTransportFlags(&props.Transport)
-
-	builder, err := remo.newClientBuilder(props, common, logger, nil)
-	if err != nil {
-		return nil, err
-	}
-	reg, err := builder.NewRegistry(props)
-	if err != nil {
-		return nil, err
-	}
-	reg.HandleWarning = remo.warningHandler(reg.Reference.Registry, logger)
-	return reg, nil
-}
-
-// newClientBuilderRepository assembles a repository with ClientBuilder when
-// the containers configuration is disabled. Invalid references are wrapped
-// with the reference, as the containers configuration path does.
-func (remo *Remote) newClientBuilderRepository(reference string, common Common, logger *slog.Logger) (*remote.Repository, error) {
-	parsed, err := remote.NewRepository(reference)
-	if err != nil {
-		if errors.Is(err, errdef.ErrInvalidReference) {
-			return nil, fmt.Errorf("%q: %w", reference, err)
-		}
-		return nil, err
-	}
-	props := properties.NewRegistryFromReference(parsed.Reference())
-	// ClientBuilder defaults to OAuth2. Registries that only implement the
-	// distribution-spec token flow need this set explicitly.
-	props.Attributes.TokenFlow = properties.TokenFlowDistribution
-	props.Transport.PlainHTTP = remo.configuredPlainHTTP(props.Reference.Registry, false)
-	remo.applyPrimaryTransportFlags(&props.Transport)
-
-	builder, err := remo.newClientBuilder(props, common, logger, nil)
-	if err != nil {
-		return nil, err
-	}
-	repo, err := builder.NewRepository(props)
-	if err != nil {
-		return nil, err
-	}
-	registry := repo.Registry.Reference.Registry
-	repo.Registry.HandleWarning = remo.warningHandler(registry, logger)
-	repo.SkipReferrersGC = true
-	if remo.ReferrersAPI != ReferrersStateUnknown {
-		repo.SetReferrersCapability(remo.ReferrersAPI == ReferrersStateSupported)
-	}
-	return repo, nil
+	return remo.newConfiguredRepository(reference, common, logger)
 }
 
 // PlainHTTPFlag reports the --plain-http value and whether the flag was set.

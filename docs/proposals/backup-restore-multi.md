@@ -875,7 +875,7 @@ A removed flag is still accepted by the parser, but hidden, so that using it fai
 Both prerequisites for removing the flags are implemented:
 
 - **Per-registry plain HTTP.** A host marked `insecure = true` in `registries.conf` tries unverified HTTPS first and falls back to plain HTTP, as podman does. `--insecure` on other commands does the same: it tries unverified HTTPS first, falls back to plain HTTP with a warning, and refuses to send credentials or `--header` values over the downgraded connection unless `--plain-http` is given. Credentials are stored and looked up under the registry as written in the reference, with or without its port, so `registry.example` and `registry.example:5000` are separate entries.
-- **Containers configuration.** `oras backup` and `oras restore` read `registries.conf`, `certs.d` and the containers `auth.json` without `ORAS_EXPERIMENTAL_CONTAINERS_CONFIG`. Other commands still need the variable.
+- **Containers configuration.** `oras backup` and `oras restore` read `registries.conf`, `certs.d` and the containers `auth.json`, as other commands do.
 
 **Example:**
 ```bash
