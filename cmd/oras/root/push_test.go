@@ -22,10 +22,13 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -3132,5 +3135,83 @@ func Test_runPush_forceRestoresMissingBlob(t *testing.T) {
 				t.Errorf("the missing blob was not restored: %v", err)
 			}
 		})
+	}
+}
+
+// Test_pushCmd_chunkSize checks that --chunk-size lets a stream from stdin go
+// to a registry that requires 64 MiB chunks, and that it does not change how a
+// file larger than a chunk is uploaded.
+func Test_pushCmd_chunkSize(t *testing.T) {
+	const minLength = 64 << 20
+	var (
+		lock     sync.Mutex
+		sessions int
+		patches  = map[string]int{} // PATCH requests of each upload session
+		uploads  = map[string]int{} // PATCH requests of each uploaded blob
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const uploadPath = "/v2/test/blobs/uploads/"
+		lock.Lock()
+		defer lock.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == uploadPath:
+			sessions++
+			w.Header().Set("Location", uploadPath+strconv.Itoa(sessions))
+			w.Header().Set("OCI-Chunk-Min-Length", strconv.Itoa(minLength))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, uploadPath):
+			n, _ := io.Copy(io.Discard, r.Body)
+			start, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Content-Range"), "bytes "), "-")
+			offset, _ := strconv.ParseInt(start, 10, 64)
+			patches[r.URL.Path]++
+			w.Header().Set("Location", r.URL.Path)
+			w.Header().Set("Range", fmt.Sprintf("0-%d", offset+n-1))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, uploadPath):
+			_, _ = io.Copy(io.Discard, r.Body)
+			dgst := r.URL.Query().Get("digest")
+			uploads[dgst] = patches[r.URL.Path]
+			w.Header().Set("Docker-Content-Digest", dgst)
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v2/test/manifests/"):
+			body, _ := io.ReadAll(r.Body)
+			w.Header().Set("Docker-Content-Digest", digest.FromBytes(body).String())
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	// a file larger than a chunk
+	file := make([]byte, minLength+1)
+	filePath := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(filePath, file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// larger than the size the client uploads in one request by default
+	stdin := strings.Repeat("s", 9<<20)
+
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--plain-http", "--disable-path-validation", "--chunk-size", "64MiB",
+		"--stdin-name", "s.txt", strings.TrimPrefix(ts.URL, "http://") + "/test:v1", "-", filePath})
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v, want nil", err)
+	}
+
+	lock.Lock()
+	defer lock.Unlock()
+	if _, ok := uploads[digest.FromString(stdin).String()]; !ok {
+		t.Error("the content of stdin was not uploaded")
+	}
+	got, ok := uploads[digest.FromBytes(file).String()]
+	if !ok {
+		t.Fatal("the file was not uploaded")
+	}
+	if got != 0 {
+		t.Errorf("the file was uploaded in %d chunks, want a single request", got)
 	}
 }

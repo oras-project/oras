@@ -33,6 +33,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -366,7 +367,6 @@ func (opts *pushOptions) validateRecursive() error {
 
 func runPush(cmd *cobra.Command, opts *pushOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	opts.ChunkSize = int64(opts.chunkSize)
 
 	// prepare pack
 	packOpts := oras.PackManifestOptions{
@@ -525,6 +525,18 @@ func pushStdin(
 	return desc, true, nil
 }
 
+// setChunkSize sets the upload chunk size of target, if size is positive and
+// target is a remote repository, and returns a function that restores it.
+func setChunkSize(target oras.GraphTarget, size int64) (restore func()) {
+	repo, ok := target.(*remote.Repository)
+	if !ok || size <= 0 {
+		return func() {}
+	}
+	original := repo.MaxChunkSize
+	repo.MaxChunkSize = size
+	return func() { repo.MaxChunkSize = original }
+}
+
 func doPushCommand(
 	ctx context.Context,
 	opts *pushOptions,
@@ -578,7 +590,11 @@ func doPushCommand(
 	var stdinDesc ocispec.Descriptor
 	var stdinUploaded bool
 	if hasStdin {
+		// --chunk-size is only for the stream: a chunk is buffered in memory,
+		// so the files keep the default upload of the client.
+		restoreChunkSize := setChunkSize(scopeHintDst, int64(opts.chunkSize))
 		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts.stdin, descs[stdinIdx], dst, statusHandler)
+		restoreChunkSize()
 		if err != nil {
 			_ = stopTrack()
 			return err
