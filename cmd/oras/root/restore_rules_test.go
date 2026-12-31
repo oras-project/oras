@@ -551,6 +551,22 @@ func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("explicit include flag overrides rules that exclude referrers", func(t *testing.T) {
+		rules, err := loadRestoreRules(writeRulesFile(t, `{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x"}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: layout, rules: rules, referrersFlagSet: true, excludeReferrers: false}
+		logger, _ := logtest.NewLogger(slog.LevelInfo)
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatal(err)
+		}
+		assertReferrers(t, stores["localhost:6000/x"], manifest, sigA.Digest)
+		assertReferrers(t, stores["localhost:6000/y"], manifest, sigB.Digest)
+	})
 }
 
 func Test_doRestore_rulesTagMappingsKeepReferrerLists(t *testing.T) {

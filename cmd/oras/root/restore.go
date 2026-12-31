@@ -60,9 +60,10 @@ type restoreOptions struct {
 	rulesPath              string
 
 	// derived options
-	target          string // target registry, optionally with a namespace
-	includePatterns []includePattern
-	rules           *restoreRules
+	target           string // target registry, optionally with a namespace
+	includePatterns  []includePattern
+	rules            *restoreRules
+	referrersFlagSet bool // true when --include-referrers or --exclude-referrers was explicitly set
 }
 
 func restoreCmd() *cobra.Command {
@@ -155,7 +156,12 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "include-referrers", "exclude-referrers"); err != nil {
 				return err
 			}
-			opts.excludeReferrers = opts.excludeReferrers || !opts.includeReferrers
+			if cmd.Flags().Changed("include-referrers") {
+				opts.referrersFlagSet = true
+				opts.excludeReferrers = !opts.includeReferrers
+			} else if cmd.Flags().Changed("exclude-referrers") {
+				opts.referrersFlagSet = true
+			}
 
 			var err error
 			if opts.rulesPath != "" {
@@ -358,7 +364,11 @@ func doRestore(
 		if err != nil {
 			return err
 		}
-		referrerCount, copyReferrers, err := restoreReferrerPlan(ctx, logger, opts.excludeReferrers || excludeReferrers[i], srcOCI, lists, repository, srcRefs[i], roots[i])
+		exclude := excludeReferrers[i]
+		if opts.referrersFlagSet || opts.excludeReferrers {
+			exclude = opts.excludeReferrers
+		}
+		referrerCount, copyReferrers, err := restoreReferrerPlan(ctx, logger, exclude, srcOCI, lists, repository, srcRefs[i], roots[i])
 		if err != nil {
 			return err
 		}
