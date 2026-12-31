@@ -21,6 +21,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -164,6 +167,16 @@ func Test_loadRestoreRules(t *testing.T) {
 			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}], "mappings": [{"source": "docker.io/library/alpine", "target": "registry.example.com/alpine"}]}`,
 			wantErr: `duplicate key "mappings"`,
 		},
+		{
+			name:    "both include-referrers and exclude-referrers in settings",
+			content: `{"settings": {"include-referrers": true, "exclude-referrers": false}, "mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`,
+			wantErr: `settings: "include-referrers" and "exclude-referrers" cannot both be set`,
+		},
+		{
+			name:    "both include-referrers and exclude-referrers in mapping",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "include-referrers": false, "exclude-referrers": true}]}`,
+			wantErr: `mapping 1: "include-referrers" and "exclude-referrers" cannot both be set`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -177,7 +190,7 @@ func Test_loadRestoreRules(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadRestoreRules() error = %v", err)
 			}
-			if len(rules.Mappings) != 2 || rules.Mappings[0].TagMappings["1.25"] != "stable" || !rules.Settings.ExcludeReferrers {
+			if len(rules.Mappings) != 2 || rules.Mappings[0].TagMappings["1.25"] != "stable" || rules.Settings.ExcludeReferrers == nil || !*rules.Settings.ExcludeReferrers {
 				t.Errorf("loadRestoreRules() rules = %+v", rules)
 			}
 		})
@@ -265,6 +278,34 @@ func Test_restoreRules_apply(t *testing.T) {
 				selected:         []int{0, 2},
 				dstRepos:         []string{"registry.example.com/web/nginx", "registry.example.com/base/alpine"},
 				dstTags:          []string{"stable", "3.19"},
+				excludeReferrers: []bool{included, excluded},
+				skipped:          []string{"mirror.gcr.io/library/nginx"},
+			},
+		},
+		{
+			name: "include-referrers in settings and mapping override",
+			rules: `{"settings": {"include-referrers": false}, "mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "include-referrers": true},
+				{"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
+			]}`,
+			want: restorePlan{
+				selected:         []int{0, 2},
+				dstRepos:         []string{"registry.example.com/web/nginx", "registry.example.com/base/alpine"},
+				dstTags:          []string{"1.25", "3.19"},
+				excludeReferrers: []bool{included, excluded},
+				skipped:          []string{"mirror.gcr.io/library/nginx"},
+			},
+		},
+		{
+			name: "include-referrers mapping overrides deprecated exclude-referrers setting",
+			rules: `{"settings": {"exclude-referrers": true}, "mappings": [
+				{"source": "docker.io/library/nginx", "target": "registry.example.com/web/nginx", "tags": ["1.25"], "include-referrers": true},
+				{"source": "docker.io/library/alpine", "target": "registry.example.com/base/alpine"}
+			]}`,
+			want: restorePlan{
+				selected:         []int{0, 2},
+				dstRepos:         []string{"registry.example.com/web/nginx", "registry.example.com/base/alpine"},
+				dstTags:          []string{"1.25", "3.19"},
 				excludeReferrers: []bool{included, excluded},
 				skipped:          []string{"mirror.gcr.io/library/nginx"},
 			},
@@ -477,6 +518,11 @@ func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
 			wantA: true,
 		},
 		{
+			name:  "include-referrers mapping overrides setting",
+			rules: `{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "include-referrers": true}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`,
+			wantA: true,
+		},
+		{
 			name:  "flag excludes every referrer",
 			flag:  true,
 			rules: `{"mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x", "exclude-referrers": false}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`,
@@ -508,6 +554,22 @@ func Test_doRestore_rulesExcludeReferrers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("explicit include flag overrides rules that exclude referrers", func(t *testing.T) {
+		rules, err := loadRestoreRules(writeRulesFile(t, `{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": "localhost:6000/x"}, {"source": "localhost:5000/b", "target": "localhost:6000/y"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := &restoreOptions{input: layout, rules: rules, referrersFlagSet: true, excludeReferrers: false}
+		logger, _ := logtest.NewLogger(slog.LevelInfo)
+		recorder := &displaytest.CallRecorder{}
+		newTarget, stores := newRestoreTestTargets()
+		if err := doRestore(context.Background(), opts, logger, newTarget, time.Now(), &displaytest.RecordingRestoreStatusHandler{Recorder: recorder}, &displaytest.RecordingRestoreMetadataHandler{Recorder: recorder}); err != nil {
+			t.Fatal(err)
+		}
+		assertReferrers(t, stores["localhost:6000/x"], manifest, sigA.Digest)
+		assertReferrers(t, stores["localhost:6000/y"], manifest, sigB.Digest)
+	})
 }
 
 func Test_doRestore_rulesTagMappingsKeepReferrerLists(t *testing.T) {
@@ -646,6 +708,156 @@ func Test_restoreCmd_rulesRestores(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil || errors.Is(err, errRepositoryCollision) || !strings.Contains(err.Error(), "failed to prepare OCI store") {
 		t.Fatalf("Execute() error = %v, want the restore to run", err)
+	}
+}
+
+func Test_restoreCmd_referrersFlags(t *testing.T) {
+	t.Run("default includes referrers", func(t *testing.T) {
+		cmd := restoreCmd()
+		got, err := cmd.Flags().GetBool("include-referrers")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got {
+			t.Fatalf("--include-referrers default = %v, want true", got)
+		}
+	})
+
+	t.Run("mutually exclusive flags", func(t *testing.T) {
+		cmd := restoreCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"--input", t.TempDir(), "--include-referrers=false", "--exclude-referrers", "localhost:5000"})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "--include-referrers, --exclude-referrers cannot be used at the same time") {
+			t.Fatalf("Execute() error = %v, want mutually exclusive flags error", err)
+		}
+	})
+
+	t.Run("deprecated flag warns and runs", func(t *testing.T) {
+		var outBuf, errBuf strings.Builder
+		cmd := restoreCmd()
+		cmd.SetOut(&outBuf)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{"--input", t.TempDir(), "--exclude-referrers", "localhost:5000"})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "failed to prepare OCI store") {
+			t.Fatalf("Execute() error = %v, want the restore to run", err)
+		}
+		if combined := outBuf.String() + errBuf.String(); !strings.Contains(combined, "has been deprecated") || !strings.Contains(combined, "--include-referrers=false") {
+			t.Errorf("deprecation output = %q, want warning pointing to --include-referrers=false", combined)
+		}
+	})
+
+	t.Run("deprecated rules key warns", func(t *testing.T) {
+		var errBuf strings.Builder
+		cmd := restoreCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(&errBuf)
+		rulesPath := writeRulesFile(t, `{"settings": {"exclude-referrers": false}, "mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`)
+		cmd.SetArgs([]string{"--input", t.TempDir(), "--rules", rulesPath})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "failed to prepare OCI store") {
+			t.Fatalf("Execute() error = %v, want the restore to run", err)
+		}
+		if got := errBuf.String(); !strings.Contains(got, `"exclude-referrers" in the rules file is deprecated`) {
+			t.Errorf("stderr = %q, want deprecation warning for rules key", got)
+		}
+	})
+}
+
+func Test_restoreCmd_referrersFlagOverridesRules(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repo := memory.New()
+	copyTestDescriptor(t, base, repo, manifest, "v1")
+	packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+
+	tests := []struct {
+		name      string
+		rules     string
+		extraArgs []string
+		wantText  string
+	}{
+		{
+			name:      "explicit --include-referrers overrides rule excluding referrers",
+			rules:     fmt.Sprintf(`{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": %q}]}`, u.Host+"/x"),
+			extraArgs: []string{"--include-referrers"},
+			wantText:  "1 referrer(s)",
+		},
+		{
+			name:      "explicit --include-referrers=false overrides rule including referrers",
+			rules:     fmt.Sprintf(`{"settings": {"include-referrers": true}, "mappings": [{"source": "localhost:5000/a", "target": %q}]}`, u.Host+"/x"),
+			extraArgs: []string{"--include-referrers=false"},
+			wantText:  "0 referrer(s)",
+		},
+		{
+			name:      "explicit --exclude-referrers=false overrides rule excluding referrers",
+			rules:     fmt.Sprintf(`{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": %q}]}`, u.Host+"/x"),
+			extraArgs: []string{"--exclude-referrers=false"},
+			wantText:  "1 referrer(s)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var outBuf strings.Builder
+			cmd := restoreCmd()
+			cmd.SetOut(&outBuf)
+			cmd.SetErr(io.Discard)
+			args := append([]string{"--dry-run", "--input", layout, "--rules", writeRulesFile(t, tt.rules)}, tt.extraArgs...)
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if got := outBuf.String(); !strings.Contains(got, tt.wantText) {
+				t.Errorf("stdout = %q, want %q", got, tt.wantText)
+			}
+		})
+	}
+}
+
+func Test_restoreRules_usesExcludeReferrers(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{
+			name:    "include-referrers only",
+			content: `{"settings": {"include-referrers": false}, "mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "include-referrers": true}]}`,
+			want:    false,
+		},
+		{
+			name:    "exclude-referrers false in settings",
+			content: `{"settings": {"exclude-referrers": false}, "mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx"}]}`,
+			want:    true,
+		},
+		{
+			name:    "exclude-referrers in mapping",
+			content: `{"mappings": [{"source": "docker.io/library/nginx", "target": "registry.example.com/nginx", "exclude-referrers": false}]}`,
+			want:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rules, err := loadRestoreRules(writeRulesFile(t, tt.content))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rules.usesExcludeReferrers(); got != tt.want {
+				t.Errorf("usesExcludeReferrers() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

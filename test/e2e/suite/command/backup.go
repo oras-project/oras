@@ -531,7 +531,7 @@ var _ = Describe("ORAS users:", func() {
 			ORAS("backup", "--output", backupDir, "--platform", "linux/amd64", RegistryRef(ZOTHost, ArtifactRepo, ma.Tag)).Exec()
 
 			testRepo := backupTestRepo("restore-platform")
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, fmt.Sprintf("%s/%s", ZOTHost, testRepo)).Exec()
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", fmt.Sprintf("%s/%s", ZOTHost, testRepo)).Exec()
 
 			// the backup records the source repository, which is restored under the target
 			restored := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo+"/"+ArtifactRepo, ma.Tag)).Exec().Out.Contents()
@@ -547,7 +547,7 @@ var _ = Describe("ORAS users:", func() {
 			verifyBackupDirectoryStructure(backupDir)
 
 			testRepo := backupTestRepo("restore-platforms")
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, fmt.Sprintf("%s/%s", ZOTHost, testRepo)).Exec()
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", fmt.Sprintf("%s/%s", ZOTHost, testRepo)).Exec()
 
 			restored := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo+"/"+ArtifactRepo, ma.Tag)).Exec().Out.Contents()
 			var index ocispec.Index
@@ -566,7 +566,7 @@ var _ = Describe("ORAS users:", func() {
 			restoredRef := RegistryRef(ZOTHost, testRepo+"/"+ArtifactRepo, ma.Tag)
 			prepare(srcRef, restoredRef)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, fmt.Sprintf("%s/%s", ZOTHost, testRepo)).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", fmt.Sprintf("%s/%s", ZOTHost, testRepo)).
 				MatchErrKeyWords("currently points to multi-platform index", ma.Digest, "restoring replaces it with a single-platform manifest").
 				Exec()
 

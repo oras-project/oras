@@ -115,7 +115,7 @@ var _ = Describe("ORAS users:", func() {
 
 			// Restore from backup directory
 			foobarStates := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(oras.MediaTypeUnknownConfig))
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", dstRef).
 				MatchStatus(foobarStates, true, len(foobarStates)).
 				MatchKeyWords("0 referrer(s)").
 				MatchKeyWords("Successfully restored 1 tag(s)").
@@ -135,7 +135,7 @@ var _ = Describe("ORAS users:", func() {
 
 			testRepo := restoreTestRepo("restore-tag-only")
 			dstRef := RegistryRef(ZOTHost, testRepo, foobar.Tag)
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, fmt.Sprintf("%s/%s", ZOTHost, testRepo)).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", fmt.Sprintf("%s/%s", ZOTHost, testRepo)).
 				MatchKeyWords("Successfully restored 1 tag(s)").
 				Exec()
 
@@ -192,7 +192,7 @@ var _ = Describe("ORAS users:", func() {
 			// Restore from backup directory
 			stateKeys := ma.IndexStateKeys
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", dstRef).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("0 referrer(s)").
 				MatchKeyWords("Successfully restored 1 tag(s)").
@@ -316,7 +316,7 @@ var _ = Describe("ORAS users:", func() {
 			// Restore from backup tar
 			foobarStates := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey, foobar.ImageConfigStateKey(oras.MediaTypeUnknownConfig))
 
-			ORAS("restore", "--input", backupTar, Flags.ExcludeReferrers, dstRef).
+			ORAS("restore", "--input", backupTar, Flags.IncludeReferrers+"=false", dstRef).
 				MatchStatus(foobarStates, true, len(foobarStates)).
 				MatchKeyWords("0 referrer(s)").
 				MatchKeyWords("Successfully restored 1 tag(s)").
@@ -376,7 +376,7 @@ var _ = Describe("ORAS users:", func() {
 			// Restore from backup tar
 			stateKeys := ma.IndexStateKeys
 
-			ORAS("restore", "--input", backupTar, Flags.ExcludeReferrers, dstRef).
+			ORAS("restore", "--input", backupTar, Flags.IncludeReferrers+"=false", dstRef).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("0 referrer(s)").
 				MatchKeyWords("Successfully restored 1 tag(s)").
@@ -414,7 +414,7 @@ var _ = Describe("ORAS users:", func() {
 			stateKeys := append(foobar.ImageLayerStateKeys, foobar.ManifestStateKey)
 			stateKeys = append(stateKeys, ma.IndexStateKeys...)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, dstRepoRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", dstRepoRef).
 				MatchStatus(stateKeys, true, len(stateKeys)).
 				MatchKeyWords("0 referrer(s)").
 				MatchKeyWords("Successfully restored 2 tag(s)").
@@ -496,7 +496,7 @@ var _ = Describe("ORAS users:", func() {
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 			restoredRef := RegistryRef(ZOTHost, testRepo+"/"+ImageRepo, foobar.Tag)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--dry-run", dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--dry-run", dstRef).
 				MatchKeyWords("would push tag", srcRef, restoredRef, "0 referrer(s)").
 				MatchKeyWords("Dry run complete", "1 tag(s) would be restored").
 				Exec()
@@ -636,7 +636,7 @@ var _ = Describe("ORAS users:", func() {
 				"src.example.com/"+srcRepos[0]+":"+foobar.Tag,
 				"src.example.com/"+srcRepos[1]+":"+foobar.Tag)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, ZOTHost).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", ZOTHost).
 				MatchKeyWords("Successfully restored 2 tag(s)").
 				Exec()
 
@@ -655,7 +655,7 @@ var _ = Describe("ORAS users:", func() {
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 
 			for _, dryRun := range [][]string{nil, {"--dry-run"}} {
-				args := append([]string{"restore", "--input", backupDir, Flags.ExcludeReferrers, dstRef}, dryRun...)
+				args := append([]string{"restore", "--input", backupDir, Flags.IncludeReferrers+"=false", dstRef}, dryRun...)
 				ORAS(args...).ExpectFailure().
 					MatchErrKeyWords("Error:", `"a.example.com/app" and "b.example.com/app" both restore to`, "--preserve-source-registry", "--rules").
 					Exec()
@@ -675,7 +675,7 @@ var _ = Describe("ORAS users:", func() {
 				"b.example.com/app:"+foobar.Tag)
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--preserve-source-registry", dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--preserve-source-registry", dstRef).
 				MatchKeyWords("Successfully restored 2 tag(s)").
 				Exec()
 
@@ -696,11 +696,11 @@ var _ = Describe("ORAS users:", func() {
 			encodedHost := strings.ReplaceAll(strings.ToLower(ZOTHost), ":", "_")
 			restoredRef := RegistryRef(ZOTHost, testRepo+"/"+encodedHost+"/"+ImageRepo, foobar.Tag)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--preserve-source-registry", "--dry-run", dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--preserve-source-registry", "--dry-run", dstRef).
 				MatchKeyWords("would push tag", srcRef, restoredRef).
 				Exec()
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--preserve-source-registry", dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--preserve-source-registry", dstRef).
 				MatchKeyWords("Successfully restored 1 tag(s)").
 				Exec()
 
@@ -715,7 +715,7 @@ var _ = Describe("ORAS users:", func() {
 			testRepo := restoreTestRepo("multi-repo-include-target")
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--include", ns+"/a", dstRef).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--include", ns+"/a", dstRef).
 				MatchKeyWords("Selected 1 of 2 tag(s)", "Skipped 1 repository(ies)", "src.example.com/"+ns+"/b", "Successfully restored 1 tag(s)").
 				Exec()
 
@@ -734,7 +734,7 @@ var _ = Describe("ORAS users:", func() {
 			testRepo := restoreTestRepo("multi-repo-include-unmatched-target")
 			dstRef := fmt.Sprintf("%s/%s", ZOTHost, testRepo)
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--include", "other/a", dstRef).ExpectFailure().
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--include", "other/a", dstRef).ExpectFailure().
 				MatchErrKeyWords("Error:", "match nothing in the backup", `did you mean "`+ns+`/a"?`).
 				Exec()
 
@@ -765,7 +765,7 @@ var _ = Describe("ORAS users:", func() {
 				{"source": "src.example.com/%[1]s/b", "target": %[2]q}
 			]}`, ns, target, foobar.Tag))
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--rules", rules).
 				MatchKeyWords("Skipped 1 repository(ies) not selected by the rules file", "src.example.com/"+ns+"/c", "Successfully restored 2 tag(s)").
 				Exec()
 
@@ -789,7 +789,7 @@ var _ = Describe("ORAS users:", func() {
 				{"source": "src.example.com/%[1]s/b", "target": %[3]q}
 			]}`, ns, targetA, targetB))
 
-			ORAS("restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules).
+			ORAS("restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--rules", rules).
 				MatchKeyWords("Successfully restored 2 tag(s)", fmt.Sprintf("%q, %q", ZOTHost, FallbackHost)).
 				Exec()
 
@@ -810,7 +810,7 @@ var _ = Describe("ORAS users:", func() {
 			]}`, ns, target))
 
 			for _, dryRun := range [][]string{nil, {"--dry-run"}} {
-				args := append([]string{"restore", "--input", backupDir, Flags.ExcludeReferrers, "--rules", rules}, dryRun...)
+				args := append([]string{"restore", "--input", backupDir, Flags.IncludeReferrers+"=false", "--rules", rules}, dryRun...)
 				ORAS(args...).ExpectFailure().
 					MatchErrKeyWords("Error:", "tag conflicts in the target", fmt.Sprintf("both restore to %q", target+":"+foobar.Tag)).
 					Exec()
