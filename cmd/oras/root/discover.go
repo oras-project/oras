@@ -193,9 +193,7 @@ func findAbsentSubject(ctx context.Context, repo oras.ReadOnlyGraphTarget, refer
 	}
 	// Sort the referrers so that the same ones are always reported: an OCI image
 	// layout lists them in random order.
-	referrers := slices.SortedFunc(slices.Values(predecessors), func(a, b ocispec.Descriptor) int {
-		return cmp.Compare(a.Digest, b.Digest)
-	})
+	referrers := slices.SortedFunc(slices.Values(predecessors), compareDigest)
 
 	if concurrency <= 0 {
 		concurrency = option.DefaultConcurrency
@@ -287,6 +285,11 @@ func doDiscover(ctx context.Context, repo oras.ReadOnlyGraphTarget, desc ocispec
 	return handler.Render()
 }
 
+// compareDigest orders descriptors by digest.
+func compareDigest(a, b ocispec.Descriptor) int {
+	return cmp.Compare(a.Digest, b.Digest)
+}
+
 // fetchAllReferrers recursively discovers the referrers of desc. visited tracks
 // the descriptors already traversed so that a cyclic referrer graph (e.g.
 // A -> B -> A), which a malicious registry can craft, does not cause unbounded
@@ -300,6 +303,11 @@ func fetchAllReferrers(ctx context.Context, repo oras.ReadOnlyGraphTarget, desc 
 	results, err := registry.Referrers(ctx, repo, desc, artifactType)
 	if err != nil {
 		return err
+	}
+	if _, ok := repo.(registry.ReferrerLister); !ok {
+		// An OCI image layout lists the referrers in random order. The order of
+		// a registry or of a backup's referrer list is kept.
+		slices.SortFunc(results, compareDigest)
 	}
 
 	var nextDepth int
