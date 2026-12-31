@@ -21,6 +21,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -761,6 +764,66 @@ func Test_restoreCmd_referrersFlags(t *testing.T) {
 			t.Errorf("stderr = %q, want deprecation warning for rules key", got)
 		}
 	})
+}
+
+func Test_restoreCmd_referrersFlagOverridesRules(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repo := memory.New()
+	copyTestDescriptor(t, base, repo, manifest, "v1")
+	packTestManifest(t, repo, "application/vnd.example.sig", &manifest)
+	layout := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{"localhost:5000/a": repo})
+
+	tests := []struct {
+		name      string
+		rules     string
+		extraArgs []string
+		wantText  string
+	}{
+		{
+			name:      "explicit --include-referrers overrides rule excluding referrers",
+			rules:     fmt.Sprintf(`{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": %q}]}`, u.Host+"/x"),
+			extraArgs: []string{"--include-referrers"},
+			wantText:  "1 referrer(s)",
+		},
+		{
+			name:      "explicit --include-referrers=false overrides rule including referrers",
+			rules:     fmt.Sprintf(`{"settings": {"include-referrers": true}, "mappings": [{"source": "localhost:5000/a", "target": %q}]}`, u.Host+"/x"),
+			extraArgs: []string{"--include-referrers=false"},
+			wantText:  "0 referrer(s)",
+		},
+		{
+			name:      "explicit --exclude-referrers=false overrides rule excluding referrers",
+			rules:     fmt.Sprintf(`{"settings": {"include-referrers": false}, "mappings": [{"source": "localhost:5000/a", "target": %q}]}`, u.Host+"/x"),
+			extraArgs: []string{"--exclude-referrers=false"},
+			wantText:  "1 referrer(s)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var outBuf strings.Builder
+			cmd := restoreCmd()
+			cmd.SetOut(&outBuf)
+			cmd.SetErr(io.Discard)
+			args := append([]string{"--dry-run", "--input", layout, "--rules", writeRulesFile(t, tt.rules)}, tt.extraArgs...)
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if got := outBuf.String(); !strings.Contains(got, tt.wantText) {
+				t.Errorf("stdout = %q, want %q", got, tt.wantText)
+			}
+		})
+	}
 }
 
 func Test_restoreRules_usesExcludeReferrers(t *testing.T) {

@@ -102,7 +102,7 @@ different registries. For example:
 Each mapping restores its "source" repository to its "target" repository, both given as <registry>/<repository>.
 The optional "tags" restores only the listed tags, "tag-mappings" renames tags in the target, and "include-referrers"
 overrides the setting of the same name. The optional "settings" apply to every mapping; "fail-fast" only supports
-true, the default.
+true, the default. An explicit --include-referrers or --exclude-referrers flag overrides the rules file.
 
 Entries stored with the OCI referrers tag schema are referrer lists, not tags. They are not restored as tags, and each repository receives only the referrers named by its own lists.
 
@@ -204,7 +204,7 @@ Credentials come from "oras login" or --registry-config. --registry-config uses 
 	cmd.Flags().StringVar(&opts.input, "input", "", "path to the OCI layout, either a tar archive (*.tar) or a directory")
 	_ = cmd.MarkFlagRequired("input")
 	// optional flags
-	cmd.Flags().BoolVar(&opts.includeReferrers, "include-referrers", true, "restore artifacts including their referrers")
+	cmd.Flags().BoolVar(&opts.includeReferrers, "include-referrers", true, "restore artifacts including their referrers (overrides the rules file when explicitly set)")
 	cmd.Flags().BoolVar(&opts.excludeReferrers, "exclude-referrers", false, "restore artifacts excluding their referrers")
 	_ = cmd.Flags().MarkDeprecated("exclude-referrers", "use --include-referrers=false instead")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "simulate the restore process without actually uploading any artifacts")
