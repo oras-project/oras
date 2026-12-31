@@ -560,9 +560,6 @@ func doPushCommand(
 	// Keep the unwrapped destination for scope hinting; WithScopeHint relies
 	// on a concrete *remote.Repository type assertion.
 	scopeHintDst := originalDst
-	if opts.force {
-		originalDst = contentutil.NewTraversingTarget(originalDst)
-	}
 	dst, stopTrack, err := statusHandler.TrackTarget(originalDst)
 	if err != nil {
 		return err
@@ -597,6 +594,7 @@ func doPushCommand(
 
 	copyOptions := oras.DefaultCopyOptions
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
+	copyOptions.TraverseExisting = opts.force
 	isStdinLayer := func(desc ocispec.Descriptor) bool {
 		return hasStdin && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle]
 	}
@@ -788,12 +786,8 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 		return err
 	}
 	// Keep the unwrapped destination for scope hinting; WithScopeHint relies
-	// on a concrete *remote.Repository type assertion and would silently
-	// skip the hint if passed the TraversingTarget wrapper.
+	// on a concrete *remote.Repository type assertion.
 	scopeHintDst := originalDst
-	if opts.force {
-		originalDst = &contentutil.TraversingTarget{GraphTarget: originalDst}
-	}
 	dst, stopTrack, err := statusHandler.TrackTarget(originalDst)
 	if err != nil {
 		return err
@@ -802,6 +796,7 @@ func runPushRecursive(cmd *cobra.Command, opts *pushOptions) error {
 	// Copy options
 	copyOptions := oras.DefaultCopyOptions
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
+	copyOptions.TraverseExisting = opts.force
 	status.ApplyTo(statusHandler, &copyOptions.CopyGraphOptions)
 
 	// Add scope hints

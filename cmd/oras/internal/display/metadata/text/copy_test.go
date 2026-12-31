@@ -438,6 +438,17 @@ func TestCopyHandler_OnCopySummarized(t *testing.T) {
 				"  Duration:    1ms\n" + targets,
 		},
 		{
+			name: "existing manifests were traversed",
+			summary: model.CopySummary{
+				Existing:          model.CopyCount{Manifests: 1, Blobs: 1},
+				ExistingTraversed: true,
+				Duration:          time.Millisecond,
+			},
+			want: "Summary:\n" +
+				"  Exists:      1 manifest, 1 blob\n" +
+				"  Duration:    1ms\n" + targets,
+		},
+		{
 			name:    "only referrers requested and none copied",
 			summary: model.CopySummary{ReferrersRequested: true, Duration: time.Millisecond},
 			want: "Summary:\n" +

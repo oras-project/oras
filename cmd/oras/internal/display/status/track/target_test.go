@@ -40,7 +40,6 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
-	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/progress"
 	"oras.land/oras/internal/testutils"
 )
@@ -179,8 +178,6 @@ func TestNewTarget_mountCapabilityMatchesUnderlyingTarget(t *testing.T) {
 			testReferenceMounterGraphTarget: refMountBase,
 			UnsafePusher:                    memUnsafe,
 		}, wantMount: true, wantReference: true, wantUnsafePusher: true},
-		{name: "traversing target over plain", underlying: contentutil.NewTraversingTarget(plainBase)},
-		{name: "traversing target over memory", underlying: contentutil.NewTraversingTarget(memUnsafe), wantUnsafePusher: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, device, err := testutils.NewPipe()

@@ -481,8 +481,8 @@ var _ = Describe("1.1 registry users:", func() {
 			// which lets us delete two child manifests on disk and mint
 			// the exact "index known, children missing" state that
 			// pull-through caches expose. The --force code path under
-			// test (wrapping the destination in a
-			// contentutil.TraversingTarget) is identical for layout and
+			// test (traversing existing
+			// manifests) is identical for layout and
 			// registry targets.
 			src := RegistryRef(ZOTHost, ImageRepo, ma.Tag)
 			dstDir := GinkgoT().TempDir()

@@ -116,6 +116,7 @@ func (c *copyCounter) summarize(root ocispec.Descriptor, opts *copyOptions) mode
 	summary := model.CopySummary{
 		ArtifactRequested:  !opts.referrersOnly,
 		ReferrersRequested: opts.recursive || opts.referrersOnly,
+		ExistingTraversed:  opts.force,
 		Duration:           time.Since(c.start),
 	}
 	// oras-go does not report an existing root that only has to be tagged in a

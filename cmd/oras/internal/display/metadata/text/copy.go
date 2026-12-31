@@ -74,7 +74,7 @@ func (h *CopyHandler) OnCopySummarized(target *option.BinaryTarget, summary mode
 	if summary.Mounted.Blobs > 0 {
 		line("Mounted", fmt.Sprintf("%s (%s)", pluralize(summary.Mounted.Blobs, "blob"), formatSize(summary.Mounted.Bytes)))
 	}
-	if existing := formatExisting(summary.Existing); existing != "" {
+	if existing := formatExisting(summary.Existing, summary.ExistingTraversed); existing != "" {
 		// the word that the status output uses
 		line("Exists", existing)
 	}
@@ -90,10 +90,12 @@ func formatCopyCount(count model.CopyCount) string {
 
 // formatExisting describes the content found at the destination, or returns an
 // empty string if there is none. No size is shown, since what an existing
-// manifest references is not counted.
-func formatExisting(count model.CopyCount) string {
+// manifest references is not counted unless traversed is true.
+func formatExisting(count model.CopyCount, traversed bool) string {
 	var parts []string
 	switch {
+	case traversed && count.Manifests > 0:
+		parts = append(parts, pluralize(count.Manifests, "manifest"))
 	case count.Manifests == 1:
 		parts = append(parts, "1 manifest (its content is not counted)")
 	case count.Manifests > 1:
