@@ -51,6 +51,7 @@ import (
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/logutil/logtest"
+	"oras.land/oras/internal/testutils"
 )
 
 var ts *httptest.Server
@@ -129,8 +130,16 @@ func TestMain(m *testing.M) {
 	}))
 	ts.TLS = loadTestingTLSConfig()
 	ts.StartTLS()
-	defer ts.Close()
-	os.Exit(m.Run())
+	// Keep the tests away from the containers configuration of the machine.
+	restore, err := testutils.IsolateContainersConfig()
+	if err != nil {
+		fmt.Println("Setup failed:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	restore()
+	ts.Close()
+	os.Exit(code)
 }
 
 func TestRemote_FlagsInit(_ *testing.T) {

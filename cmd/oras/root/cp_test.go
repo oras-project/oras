@@ -137,6 +137,13 @@ func TestMain(m *testing.M) {
 	defer ts.Close()
 	uri, _ := url.Parse(ts.URL)
 	host = "localhost:" + uri.Port()
+	// Keep the tests away from the containers configuration of the machine.
+	restore, err := testutils.IsolateContainersConfig()
+	if err != nil {
+		fmt.Println("Setup failed:", err)
+		os.Exit(1)
+	}
+	defer restore()
 	m.Run()
 }
 
