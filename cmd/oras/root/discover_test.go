@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"reflect"
 	"slices"
@@ -39,6 +40,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 	"oras.land/oras/cmd/oras/internal/display/displaytest"
 )
 
@@ -124,6 +126,53 @@ func TestDiscoverCmd_OutputDeprecationMessage(t *testing.T) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
 			}
 		})
+	}
+}
+
+func TestDiscoverCmd_RedirectedOutput(t *testing.T) {
+	terminal, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("cannot open a terminal: %v", err)
+	}
+	defer terminal.Close()
+	if !term.IsTerminal(int(terminal.Fd())) {
+		t.Skip("terminal unavailable")
+	}
+	stderr := os.Stderr
+	os.Stderr = terminal
+	defer func() { os.Stderr = stderr }()
+	t.Setenv("NO_COLOR", "")
+
+	ctx := context.Background()
+	layout := t.TempDir()
+	store, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example", oras.PackManifestOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Tag(ctx, subject, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, "application/example.referrer", oras.PackManifestOptions{Subject: &subject}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	cmd := discoverCmd()
+	cmd.SetOut(&stdout)
+	cmd.SetErr(terminal)
+	cmd.SetArgs([]string{"--oci-layout", layout + ":v1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout.String(), "\x1b[") {
+		t.Errorf("redirected stdout contains ANSI escape codes: %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "application/example.referrer") {
+		t.Errorf("redirected stdout is missing the referrer: %q", stdout.String())
 	}
 }
 

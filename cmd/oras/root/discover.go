@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -28,6 +29,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/term"
 
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -46,11 +48,11 @@ type discoverOptions struct {
 	option.Platform
 	option.Target
 	option.Format
-	option.Terminal
 	option.DeprecatedVerbose
 
 	artifactType string
 	depth        int
+	noTTY        bool
 }
 
 func discoverCmd() *cobra.Command {
@@ -111,7 +113,6 @@ func discoverCmd() *cobra.Command {
 					return errors.New("output type can only be tree, table or json")
 				}
 			}
-			opts.DisableTTY(opts.Debug, false)
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -133,7 +134,7 @@ func discoverCmd() *cobra.Command {
 	)
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
-	cmd.Flags().Lookup(option.NoTTYFlag).Usage = "disable colors"
+	cmd.Flags().BoolVar(&opts.noTTY, option.NoTTYFlag, false, "disable colors")
 	option.MarkPreview(cmd.Flags(), option.NoTTYFlag)
 	return oerrors.Command(cmd, &opts.Target)
 }
@@ -162,7 +163,9 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 		}
 	}
 
-	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.Verbose, opts.TTY != nil)
+	out, isFile := cmd.OutOrStdout().(*os.File)
+	isTTY := isFile && term.IsTerminal(int(out.Fd())) && !opts.noTTY && !opts.Debug && os.Getenv("NO_COLOR") == ""
+	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.Verbose, isTTY)
 	if err != nil {
 		return err
 	}
