@@ -756,19 +756,41 @@ func fullBackupRefRepository(name string) (string, bool) {
 	return repository, true
 }
 
+// backupScopeRepository returns the repository to scope backup referrers to
+// for targetOpt. A full tagged reference (<registry>/<repository>:<tag>) always
+// names a repository; with --oci-layout-path, a repository-qualified digest
+// reference (<registry>/<repository>[:<tag>]@<digest>) does as well. Bare
+// digests name no repository and stay unscoped.
+func backupScopeRepository(targetOpt option.Target) (string, bool) {
+	if repo, ok := fullBackupRefRepository(targetOpt.Reference); ok {
+		return repo, true
+	}
+	if targetOpt.IsOCILayout {
+		return "", false
+	}
+	if _, _, ok := option.SplitNameDigest(targetOpt.Reference); !ok {
+		return "", false
+	}
+	ref, err := properties.NewReference(targetOpt.Reference)
+	if err != nil || ref.Registry == "" || ref.Repository == "" || ref.Digest == "" {
+		return "", false
+	}
+	return ref.Registry + "/" + ref.Repository, true
+}
+
 // scopeBackupReferrers wraps target so that registry.Referrers uses the
-// per-repository referrer lists when targetOpt is a full reference into an OCI
+// per-repository referrer lists when targetOpt names a repository in an OCI
 // layout that holds at least one referrer list (as written by
 // `oras backup --include-referrers`). Tag-only names in the layout are ignored
 // when looking for lists. Plain OCI layouts (including those with full
 // references), layouts with no referrer lists, tag-only backups from earlier
-// versions, digest lookups, and remote targets are returned unchanged. When the wrapped layout holds referrers of the
+// versions, bare digest lookups, and remote targets are returned unchanged. When the wrapped layout holds referrers of the
 // target subject that no list names, a warning is logged.
 func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform) (oras.ReadOnlyGraphTarget, error) {
 	if targetOpt.Type != option.TargetTypeOCILayout {
 		return target, nil
 	}
-	repository, ok := fullBackupRefRepository(targetOpt.Reference)
+	repository, ok := backupScopeRepository(targetOpt)
 	if !ok {
 		return target, nil
 	}

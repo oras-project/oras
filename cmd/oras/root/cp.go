@@ -210,9 +210,9 @@ func copyAndFinalize(ctx context.Context, logger *slog.Logger, statusHandler sta
 		return err
 	}
 
-	if from, err := digest.Parse(opts.From.Reference); rootInSource && err == nil && from != desc.Digest {
+	if rootInSource {
 		// correct source digest
-		opts.From.RawReference = fmt.Sprintf("%s@%s", opts.From.Path, desc.Digest.String())
+		updateSourceDigestDisplay(&opts.From, desc.Digest)
 	}
 	if opts.referrersOnly {
 		if opts.To.Reference != "" || len(opts.extraRefs) != 0 {
@@ -246,6 +246,27 @@ func copyAndFinalize(ctx context.Context, logger *slog.Logger, statusHandler sta
 	}
 
 	return metadataHandler.Render()
+}
+
+// updateSourceDigestDisplay updates from.RawReference when a digest source
+// resolved to a different digest (for example, selecting a single platform from
+// a multi-platform index).
+func updateSourceDigestDisplay(from *option.Target, resolved digest.Digest) {
+	if from.Type == option.TargetTypeOCILayout && !from.IsOCILayout {
+		if dgst, err := digest.Parse(from.Reference); err == nil {
+			if dgst != resolved {
+				from.RawReference = resolved.String()
+			}
+			return
+		}
+		if name, dgst, ok := option.SplitNameDigest(from.Reference); ok && dgst != resolved.String() {
+			from.RawReference = fmt.Sprintf("%s@%s", name, resolved.String())
+		}
+		return
+	}
+	if dgst, err := digest.Parse(from.Reference); err == nil && dgst != resolved {
+		from.RawReference = fmt.Sprintf("%s@%s", from.Path, resolved.String())
+	}
 }
 
 // warnIfCopyReplacesIndex warns for each destination tag, extra tags included,
@@ -431,7 +452,7 @@ func doCopy(ctx context.Context, logger *slog.Logger, copyHandler status.CopyHan
 				// The referrers are read to find the subject, and then copied.
 				src = &manifestCachingTarget{ReadOnlyGraphTarget: src}
 				var err error
-				if root, subjectWarning, err = findAbsentSubject(ctx, src, opts.From.Reference, rOpts, resolveErr, opts.Concurrency.Concurrency); err != nil {
+				if root, subjectWarning, err = findAbsentSubject(ctx, src, absentSubjectReference(opts.From), rOpts, resolveErr, opts.Concurrency.Concurrency); err != nil {
 					return ocispec.Descriptor{}, fmt.Errorf("failed to resolve %s: %w", opts.From.Reference, err)
 				}
 				subjectAbsent = true
