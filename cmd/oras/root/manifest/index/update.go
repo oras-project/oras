@@ -80,7 +80,7 @@ When using --merge, only the manifests of the merged index are added. Its annota
   oras manifest index update localhost:5000/hello@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-amd64 --tag "v2.1.0" --tag "v2"
 
   # Update an index and push to an OCI image layout folder 'layout-dir' and tag with 'v2'
-  oras manifest index update layout-dir@99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-arm64 --tag "v2" --oci-layout
+  oras manifest index update layout-dir@sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9 --add linux-arm64 --tag "v2" --oci-layout
 
   # Update an index and save it locally to index.json, auto push will be disabled
   oras manifest index update localhost:5000/hello:v2 --add v2-linux-amd64 --output index.json
@@ -156,7 +156,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexUpdateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	index, indexBytes, err := fetchIndex(ctx, displayStatus, target, opts.Reference)
+	index, indexBytes, err := fetchIndex(ctx, displayStatus, contentutil.TagSource(target), opts.Reference)
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err != nil {
 		return err
 	}
-	sources := opts.SourceTagTarget(target)
+	sources := opts.SourceTagTarget(contentutil.TagSource(target))
 	manifests, err = addManifests(ctx, displayStatus, manifests, sources, opts.addArguments, opts.SourcePlatforms)
 	if err != nil {
 		return err

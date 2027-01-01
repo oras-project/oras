@@ -31,6 +31,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/root/manifest/common"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/manifestutil"
 )
@@ -117,7 +118,7 @@ func updateManifest(cmd *cobra.Command, opts *updateOptions) error {
 		return err
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexUpdateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	desc, original, err := fetchImageManifest(ctx, displayStatus, target, opts.Reference)
+	desc, original, err := fetchImageManifest(ctx, displayStatus, contentutil.TagSource(target), opts.Reference)
 	if err != nil {
 		return err
 	}
