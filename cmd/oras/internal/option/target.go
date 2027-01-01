@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -359,10 +360,21 @@ func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logg
 		func() (ReadOnlyGraphTagFinderTarget, error) {
 			store, fi, err := OpenReadonlyLayout(ctx, target.Path)
 			if err != nil {
-				if fi == nil && errors.Is(err, fs.ErrNotExist) {
+				switch {
+				case fi == nil && errors.Is(err, fs.ErrNotExist):
 					return nil, fmt.Errorf("invalid argument %q: failed to find path %q: %w", target.RawReference, target.Path, err)
+				case errors.Is(err, ErrNotTarArchive):
+					store, err = oci.NewFromTar(ctx, target.Path)
+					if err != nil {
+						if errors.Is(err, io.ErrUnexpectedEOF) {
+							return nil, fmt.Errorf("%q does not look like a tar archive: %w", target.Path, err)
+						}
+						return nil, err
+					}
+					return target.readOnlyLayout(store), nil
+				default:
+					return nil, err
 				}
-				return nil, err
 			}
 			return target.readOnlyLayout(store), nil
 		},

@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1057,7 +1058,7 @@ func TestOpenReadonlyLayout(t *testing.T) {
 	}
 
 	tarPath := filepath.Join(t.TempDir(), "layout.tar")
-	if err := writeTestLayoutTar(tarPath, layoutDir); err != nil {
+	if err := writeTestLayoutTar(tarPath, layoutDir, false); err != nil {
 		t.Fatalf("writeTestLayoutTar() error = %v", err)
 	}
 
@@ -1136,6 +1137,36 @@ func TestOpenReadonlyLayout(t *testing.T) {
 	}
 }
 
+func TestTarget_NewReadonlyTarget_v7TarWithoutExtension(t *testing.T) {
+	layoutDir := t.TempDir()
+	if _, err := oci.New(layoutDir); err != nil {
+		t.Fatalf("oci.New() error = %v", err)
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "v7.img")
+	if err := writeTestLayoutTar(tarPath, layoutDir, true); err != nil {
+		t.Fatalf("writeTestLayoutTar() error = %v", err)
+	}
+
+	if _, _, err := OpenReadonlyLayout(t.Context(), tarPath); !errors.Is(err, ErrNotTarArchive) {
+		t.Fatalf("OpenReadonlyLayout(%q) error = %v, want %v", tarPath, err, ErrNotTarArchive)
+	}
+
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: tarPath + ":v1",
+		Path:         tarPath,
+		IsOCILayout:  true,
+	}
+	got, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewReadonlyTarget(%q) error = %v", tarPath, err)
+	}
+	if got == nil {
+		t.Fatalf("NewReadonlyTarget(%q) = nil, want non-nil", tarPath)
+	}
+}
+
 func TestTarget_NewReadonlyTarget_missingPath(t *testing.T) {
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	opts := Target{
@@ -1153,13 +1184,9 @@ func TestTarget_NewReadonlyTarget_missingPath(t *testing.T) {
 	}
 }
 
-func writeTestLayoutTar(tarPath, dir string) error {
-	f, err := os.Create(tarPath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	tw := tar.NewWriter(f)
+func writeTestLayoutTar(tarPath, dir string, v7 bool) error {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
 	fsys := os.DirFS(dir)
 	if err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || path == "." {
@@ -1190,5 +1217,41 @@ func writeTestLayoutTar(tarPath, dir string) error {
 		_ = tw.Close()
 		return err
 	}
-	return tw.Close()
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	raw := buf.Bytes()
+	if v7 {
+		if err := convertTarToV7(raw); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(tarPath, raw, 0600)
+}
+
+// convertTarToV7 clears the ustar magic/version fields and recomputes header
+// checksums so IsTarFile cannot detect the archive by magic bytes.
+func convertTarToV7(data []byte) error {
+	const blockSize = 512
+	var zeroBlock [blockSize]byte
+	for off := 0; off+blockSize <= len(data); {
+		hdr := data[off : off+blockSize]
+		if bytes.Equal(hdr, zeroBlock[:]) {
+			break
+		}
+		sizeStr := strings.Trim(string(hdr[124:136]), " \x00")
+		size, err := strconv.ParseInt(sizeStr, 8, 64)
+		if err != nil {
+			return err
+		}
+		clear(hdr[257:265])
+		copy(hdr[148:156], "        ")
+		var sum int64
+		for _, b := range hdr {
+			sum += int64(b)
+		}
+		copy(hdr[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		off += blockSize + int((size+blockSize-1)/blockSize*blockSize)
+	}
+	return nil
 }
