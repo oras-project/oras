@@ -38,7 +38,7 @@ func TestIsolateContainersConfig(t *testing.T) {
 	if home == "/original/home" || home == "" {
 		t.Fatalf("HOME = %q, want a temporary directory", home)
 	}
-	if _, err := os.Stat(home); err != nil {
+	if _, err := os.Stat(home); err != nil { //nolint:gosec // G703: home is the temporary directory under test
 		t.Errorf("temporary directory not created: %v", err)
 	}
 	if got, want := os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"); got != want {
@@ -64,7 +64,7 @@ func TestIsolateContainersConfig(t *testing.T) {
 	if value, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
 		t.Errorf("XDG_CONFIG_HOME after restore = %q, want it unset again", value)
 	}
-	if _, err := os.Stat(home); !os.IsNotExist(err) {
+	if _, err := os.Stat(home); !os.IsNotExist(err) { //nolint:gosec // G703: as above
 		t.Errorf("temporary directory still exists after restore: %v", err)
 	}
 }
