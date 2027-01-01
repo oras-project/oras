@@ -39,6 +39,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/repository"
@@ -458,7 +459,7 @@ func restoreStopped(metadataHandler metadata.RestoreHandler, dstRepos []string, 
 // existing multi-platform tag. action names the command's operation in the
 // warning, such as "restoring". Resolving the destination is advisory only.
 func warnIfReplacingIndex(ctx context.Context, dst oras.ReadOnlyTarget, tag string, root ocispec.Descriptor, action string, logger *slog.Logger) {
-	existing, err := dst.Resolve(ctx, tag)
+	existing, err := contentutil.TagSource(dst).Resolve(ctx, tag)
 	if errors.Is(err, errdef.ErrNotFound) {
 		return
 	}

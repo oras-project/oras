@@ -143,7 +143,7 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexCreateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	manifests, err := fetchSourceManifests(ctx, displayStatus, opts.SourceTagTarget(target), opts.sources, opts.SourcePlatforms)
+	manifests, err := fetchSourceManifests(ctx, displayStatus, opts.SourceTagTarget(contentutil.TagSource(target)), opts.sources, opts.SourcePlatforms)
 	if err != nil {
 		return err
 	}
