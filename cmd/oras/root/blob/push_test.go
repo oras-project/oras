@@ -40,6 +40,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	"github.com/oras-project/oras-go/v3/registry/remote/policy"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
@@ -297,27 +298,15 @@ func Test_isStreamed(t *testing.T) {
 	}
 }
 
-// fakeRepository is a remote-like target whose stores only resolve.
+// fakeRepository is a remote-like target whose blob store only resolves.
 type fakeRepository struct {
 	*memory.Store
-	blobs     fakeBlobStore
-	manifests fakeBlobStore
+	blobs fakeBlobStore
 }
 
 func (r fakeRepository) Blobs() registry.BlobStore { return r.blobs }
 
-func (r fakeRepository) Manifests() registry.ManifestStore {
-	return fakeManifestStore{resolver: r.manifests}
-}
-
-type fakeManifestStore struct {
-	registry.ManifestStore
-	resolver fakeBlobStore
-}
-
-func (s fakeManifestStore) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
-	return s.resolver.Resolve(ctx, reference)
-}
+func (r fakeRepository) Manifests() registry.ManifestStore { return nil }
 
 type fakeBlobStore struct {
 	registry.BlobStore
@@ -371,29 +360,63 @@ func Test_pushStreamed(t *testing.T) {
 	}
 }
 
-// A manifest is stored apart from the blobs, so the same bytes stored as a blob
-// do not make it exist.
+// Test_pushStreamed_manifest checks that a manifest is looked up where it is
+// stored, apart from the blobs, and that a policy requiring signatures does not
+// refuse a new one, which cannot be signed before it is pushed.
 func Test_pushStreamed_manifest(t *testing.T) {
 	content := []byte("{}")
-	existing := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromBytes(content), Size: int64(len(content))}
-	expected := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: existing.Digest, Size: -1}
+	dgst := digest.FromBytes(content)
+	evaluator, err := policy.NewEvaluator(&policy.Policy{
+		Default: policy.PolicyRequirements{&policy.PRSignedBy{KeyType: "GPGKeys", KeyPath: "key.gpg"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tt := range []struct {
 		name       string
-		repo       fakeRepository
+		kind       string
 		wantExists bool
 	}{
-		{"only a blob", fakeRepository{Store: memory.New(), blobs: fakeBlobStore{existing: existing}}, false},
-		{"only a manifest", fakeRepository{Store: memory.New(), manifests: fakeBlobStore{existing: existing}}, true},
+		{"only a blob", "blobs", false},
+		{"only a manifest", "manifests", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, exists, err := pushStreamed(t.Context(), tt.repo, expected, bytes.NewReader(content))
-			if err != nil || exists != tt.wantExists || got.Size != existing.Size {
-				t.Fatalf("pushStreamed() = %v, %v, %v, want exists = %v", got, exists, err, tt.wantExists)
+			var pushed atomic.Bool
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Docker-Content-Digest", dgst.String())
+				switch {
+				case r.Method == http.MethodHead && r.URL.Path == "/v2/test/"+tt.kind+"/"+dgst.String():
+					w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+					w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+				case r.Method == http.MethodPut && r.URL.Path == "/v2/test/manifests/"+dgst.String():
+					pushed.Store(true)
+					w.WriteHeader(http.StatusCreated)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer ts.Close()
+			builder := remote.NewClientBuilder()
+			builder.PolicyEvaluator = evaluator
+			repo, err := builder.NewRepository(&properties.Registry{
+				Reference: properties.Reference{Registry: strings.TrimPrefix(ts.URL, "http://"), Repository: "test"},
+				Transport: properties.Transport{PlainHTTP: true},
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			pushed, err := tt.repo.Exists(t.Context(), existing)
-			if err != nil || pushed == tt.wantExists {
-				t.Errorf("pushed = %v, %v, want %v", pushed, err, !tt.wantExists)
+
+			expected := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: dgst, Size: -1}
+			got, exists, err := pushStreamed(t.Context(), repo, expected, bytes.NewReader(content))
+			if err != nil {
+				t.Fatalf("pushStreamed() error = %v", err)
+			}
+			if exists != tt.wantExists || got.Digest != dgst || got.Size != int64(len(content)) {
+				t.Errorf("pushStreamed() = %v, %v, want exists = %v", got, exists, tt.wantExists)
+			}
+			if pushed.Load() == tt.wantExists {
+				t.Errorf("pushed = %v, want %v", pushed.Load(), !tt.wantExists)
 			}
 		})
 	}
