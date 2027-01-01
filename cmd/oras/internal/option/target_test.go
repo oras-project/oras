@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -1181,6 +1182,26 @@ func TestTarget_NewReadonlyTarget_missingPath(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "failed to find path") {
 		t.Errorf("NewReadonlyTarget() error = %q, want substring %q", err.Error(), "failed to find path")
+	}
+}
+
+func TestTarget_NewReadonlyTarget_truncatedTar(t *testing.T) {
+	tarPath := filepath.Join(t.TempDir(), "broken.tar")
+	if err := os.WriteFile(tarPath, []byte("not a valid tar"), 0600); err != nil {
+		t.Fatalf("os.WriteFile(%q) error = %v", tarPath, err)
+	}
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: tarPath + ":v1",
+		Path:         tarPath,
+		IsOCILayout:  true,
+	}
+	_, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("NewReadonlyTarget() error = %v, want wrapping io.ErrUnexpectedEOF", err)
+	}
+	if !strings.Contains(err.Error(), "does not look like a tar archive") {
+		t.Errorf("NewReadonlyTarget() error = %q, want substring %q", err.Error(), "does not look like a tar archive")
 	}
 }
 

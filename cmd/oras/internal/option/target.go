@@ -363,7 +363,9 @@ func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logg
 				switch {
 				case fi == nil && errors.Is(err, fs.ErrNotExist):
 					return nil, fmt.Errorf("invalid argument %q: failed to find path %q: %w", target.RawReference, target.Path, err)
-				case errors.Is(err, ErrNotTarArchive):
+				case errors.Is(err, io.ErrUnexpectedEOF):
+					return nil, fmt.Errorf("%q does not look like a tar archive: %w", target.Path, io.ErrUnexpectedEOF)
+				case errors.Is(err, ErrNotTarArchive), fi != nil && !fi.IsDir() && !fi.Mode().IsRegular():
 					store, err = oci.NewFromTar(ctx, target.Path)
 					if err != nil {
 						if errors.Is(err, io.ErrUnexpectedEOF) {
