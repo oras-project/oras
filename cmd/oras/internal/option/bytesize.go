@@ -21,6 +21,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/oras-project/oras-go/v3/registry/remote"
 )
 
 // ParseByteSize parses a non-negative integer with an optional unit suffix.
@@ -104,4 +106,15 @@ func (s ByteSize) String() string {
 // Type returns the name of the value type shown in the flag usage.
 func (s *ByteSize) Type() string {
 	return "size"
+}
+
+// ChunkSizeRecommendation returns how to raise the chunk size if err reports
+// that the registry requires larger chunks than the client allows.
+func ChunkSizeRecommendation(err error) (string, bool) {
+	var minLengthErr *remote.ChunkMinLengthError
+	if !errors.As(err, &minLengthErr) {
+		return "", false
+	}
+	size := ByteSize(minLengthErr.MinLength).String()
+	return fmt.Sprintf("the registry requires chunks of at least %s; raise the chunk size with --chunk-size %s", size, size), true
 }

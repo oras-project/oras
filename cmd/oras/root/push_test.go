@@ -3189,8 +3189,8 @@ func Test_pushCmd_chunkSize(t *testing.T) {
 	if err := os.WriteFile(filePath, file, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// larger than the size the client uploads in one request by default
-	stdin := strings.Repeat("s", 9<<20)
+	// more than one chunk
+	stdin := strings.Repeat("s", minLength+1<<20)
 
 	cmd := pushCmd()
 	cmd.SetArgs([]string{"--plain-http", "--disable-path-validation", "--chunk-size", "64MiB",
@@ -3204,8 +3204,8 @@ func Test_pushCmd_chunkSize(t *testing.T) {
 
 	lock.Lock()
 	defer lock.Unlock()
-	if _, ok := uploads[digest.FromString(stdin).String()]; !ok {
-		t.Error("the content of stdin was not uploaded")
+	if got, ok := uploads[digest.FromString(stdin).String()]; !ok || got == 0 {
+		t.Errorf("stdin was uploaded = %v in %d chunks, want it uploaded in chunks", ok, got)
 	}
 	got, ok := uploads[digest.FromBytes(file).String()]
 	if !ok {
@@ -3213,5 +3213,17 @@ func Test_pushCmd_chunkSize(t *testing.T) {
 	}
 	if got != 0 {
 		t.Errorf("the file was uploaded in %d chunks, want a single request", got)
+	}
+}
+
+func Test_pushCmd_chunkSizeWithOCILayout(t *testing.T) {
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--chunk-size", "64MiB", "--oci-layout", t.TempDir() + ":v1", "-", "--stdin-name", "s.txt"})
+	cmd.SetIn(strings.NewReader("hi"))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--chunk-size cannot be used with an OCI image layout") {
+		t.Fatalf("Execute() error = %v, want --chunk-size to be rejected", err)
 	}
 }

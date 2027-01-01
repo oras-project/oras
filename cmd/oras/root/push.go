@@ -191,6 +191,9 @@ func pushCmd() *cobra.Command {
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			if opts.chunkSize != 0 && opts.Target.Type == option.TargetTypeOCILayout {
+				return errors.New("--chunk-size cannot be used with an OCI image layout")
+			}
 			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
@@ -241,7 +244,7 @@ func pushCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().StringVar(&opts.stdinName, "stdin-name", "", `name (org.opencontainers.image.title) for content read from stdin ("-")`)
-	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which needs about twice this much memory`)
+	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which can use up to about four times this much memory; applies only to a registry`)
 	cmd.Flags().StringVar(&opts.stdinMediaType, "stdin-media-type", "", `media type for content read from stdin ("-") (default "application/vnd.oci.image.layer.v1.tar")`)
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
@@ -513,9 +516,13 @@ func pushStdin(
 				Recommendation: "streamed uploads from stdin are limited to 4 GiB; write the input to a file and push that file instead",
 			}
 		}
+		recommendation, ok := option.ChunkSizeRecommendation(err)
+		if !ok {
+			recommendation = "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead"
+		}
 		return ocispec.Descriptor{}, false, &oerrors.Error{
 			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
-			Recommendation: "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead; if it requires chunks larger than 32 MiB, raise the chunk size with --chunk-size",
+			Recommendation: recommendation,
 		}
 	}
 

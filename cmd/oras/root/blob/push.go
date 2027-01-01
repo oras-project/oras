@@ -113,6 +113,9 @@ func pushCmd() *cobra.Command {
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			if opts.chunkSize != 0 && opts.Type == option.TargetTypeOCILayout {
+				return errors.New("--chunk-size cannot be used with an OCI image layout")
+			}
 			opts.ParseLayoutPathBlobReference()
 			opts.DisableTTY(opts.Debug, false)
 			return nil
@@ -124,7 +127,7 @@ func pushCmd() *cobra.Command {
 	}
 
 	cmd.Flags().Int64VarP(&opts.size, "size", "", -1, "provide the blob size; optional for stdin, where it is computed while uploading")
-	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which needs about twice this much memory`)
+	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which can use up to about four times this much memory; applies only to a registry`)
 	cmd.Flags().StringVarP(&opts.mediaType, "media-type", "", ocispec.MediaTypeImageLayer, "specify the returned media type in the descriptor if --descriptor is used")
 	option.ApplyFlags(&opts, cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)
@@ -274,9 +277,13 @@ func doUnsafePush(ctx context.Context, t oras.GraphTarget, expected ocispec.Desc
 		}
 		return ocispec.Descriptor{}, false, fmt.Errorf("content read from stdin does not match the size %d: %w", expected.Size, sentinel)
 	default:
+		recommendation, ok := option.ChunkSizeRecommendation(err)
+		if !ok {
+			recommendation = "if the destination registry does not support chunked uploads, provide the blob size with `--size` and its digest in the reference, or push from a file"
+		}
 		return ocispec.Descriptor{}, false, &oerrors.Error{
 			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
-			Recommendation: "if the destination registry does not support chunked uploads, provide the blob size with `--size` and its digest in the reference, or push from a file; if it requires chunks larger than 32 MiB, raise the chunk size with `--chunk-size`",
+			Recommendation: recommendation,
 		}
 	}
 }
