@@ -34,7 +34,7 @@ import (
 )
 
 // manifestRegistry serves the manifests of the repository "app". It answers
-// that it already has any blob.
+// that it already has any blob, and serves the empty JSON as its content.
 type manifestRegistry struct {
 	manifests map[string][]byte // by tag and digest
 	host      string
@@ -78,8 +78,11 @@ func (r *manifestRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet {
 			_, _ = w.Write(manifest)
 		}
-	case strings.HasPrefix(req.URL.Path, "/v2/app/blobs/") && req.Method == http.MethodHead:
+	case strings.HasPrefix(req.URL.Path, "/v2/app/blobs/") && (req.Method == http.MethodHead || req.Method == http.MethodGet):
 		w.Header().Set("Content-Length", "2")
+		if req.Method == http.MethodGet {
+			_, _ = w.Write(ocispec.DescriptorEmptyJSON.Data)
+		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -90,7 +93,7 @@ func (r *manifestRegistry) put(reference string, manifest []byte) {
 }
 
 // Test_staleMirror checks that a command that writes to a registry reads the
-// tags it starts from there, and not from a mirror that is behind.
+// tags it starts from or replaces there, and not from a mirror that is behind.
 func Test_staleMirror(t *testing.T) {
 	marshal := func(t *testing.T, v any) []byte {
 		t.Helper()
@@ -135,15 +138,17 @@ func Test_staleMirror(t *testing.T) {
 		option.UseContainersConfig(t, fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = true\n[[registry.mirror]]\nlocation = %q\ninsecure = true\n", primary.host, mirror.host))
 		return primary, mirror
 	}
-	run := func(t *testing.T, args ...string) {
+	run := func(t *testing.T, args ...string) (stderr string) {
 		t.Helper()
+		var errOut strings.Builder
 		cmd := root.New()
 		cmd.SetArgs(args)
 		cmd.SetOut(io.Discard)
-		cmd.SetErr(io.Discard)
+		cmd.SetErr(&errOut)
 		if err := cmd.ExecuteContext(t.Context()); err != nil {
 			t.Fatalf("oras %s: %v", strings.Join(args, " "), err)
 		}
+		return errOut.String()
 	}
 	// written returns the manifest that the command pushed to the registry.
 	written := func(t *testing.T, primary, mirror *manifestRegistry) []byte {
@@ -252,4 +257,33 @@ func Test_staleMirror(t *testing.T) {
 			t.Errorf("manifests of the created index = %v, want %v", got, want)
 		}
 	})
+
+	for _, command := range []string{"cp", "restore"} {
+		// replace writes a single manifest to a tag that holds inRegistry in the
+		// registry and inMirror in the mirror.
+		replace := func(t *testing.T, inRegistry, inMirror []byte) (stderr string) {
+			t.Helper()
+			primary, mirror := setup(t)
+			backup := t.TempDir()
+			run(t, "backup", "--output", backup, primary.host+"/app:added")
+			primary.put("added", inRegistry)
+			mirror.put("added", inMirror)
+			if command == "restore" {
+				return run(t, "restore", "--input", backup, primary.host)
+			}
+			return run(t, "cp", "--from-oci-layout-path", backup, primary.host+"/app:added", primary.host+"/app:added")
+		}
+		const warning = "currently points to multi-platform index"
+		t.Run(command+" warns about replacing an index in the registry", func(t *testing.T) {
+			want := index(t, older, newer)
+			if got := replace(t, want, older); !strings.Contains(got, warning+" "+digest.FromBytes(want).String()) {
+				t.Errorf("stderr = %q, want the warning about the index in the registry", got)
+			}
+		})
+		t.Run(command+" does not warn about an index only in the mirror", func(t *testing.T) {
+			if got := replace(t, newer, index(t, older)); strings.Contains(got, warning) {
+				t.Errorf("stderr = %q, want no warning about an index", got)
+			}
+		})
+	}
 }
