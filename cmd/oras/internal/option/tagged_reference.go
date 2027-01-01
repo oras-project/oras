@@ -67,16 +67,8 @@ func hasOCILayoutRef(raw string, comma int) bool {
 			return true
 		}
 	}
-	path, ref, err := fileref.Parse(cand, "")
-	if err != nil || len(path) == len(cand) {
-		return false
-	}
-	// ":" in a parent directory (e.g. "dir:1/my,layout:v1") leaves a path
-	// separator in ref while the real ":" appears later in rest.
-	if strings.ContainsAny(ref, `/\`) && strings.Contains(rest, ":") {
-		return false
-	}
-	return true
+	path, _, err := fileref.Parse(cand, "")
+	return err == nil && len(path) < len(cand)
 }
 
 // ParseExtraTags returns the extra tags to add to the target, without repeats

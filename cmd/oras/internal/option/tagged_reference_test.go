@@ -156,11 +156,11 @@ func TestTarget_SplitTaggedReference(t *testing.T) {
 			wantExtraTags: []string{"v2"},
 		},
 		{
-			name:          "oci-layout : in parent dir and comma in path with tags",
+			name:          "oci-layout tag with slash and colon in extra tag",
 			target:        Target{IsOCILayout: true},
-			raw:           "dir:1/my,layout:v1,v2",
-			wantReference: "dir:1/my,layout:v1",
-			wantExtraTags: []string{"v2"},
+			raw:           "l:foo/bar,x:y",
+			wantReference: "l:foo/bar",
+			wantExtraTags: []string{"x:y"},
 		},
 		{
 			name:          "oci-layout tag with slash and extra tag",

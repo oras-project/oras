@@ -394,4 +394,17 @@ func TestOCILayoutCommaPath(t *testing.T) {
 	assertMissing(filepath.Join(dir, "push"))
 	run("manifest", "index", "create", "--oci-layout", pushLayout+":idx1,idx2", "v1")
 	checkAliases(pushLayout, "idx1", "idx2")
+
+	// invalid extra tag with colon after a slash tag must fail without creating a stray layout
+	badDir := t.TempDir()
+	cmd := New()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"push", "--oci-layout", filepath.Join(badDir, "l") + ":foo/bar,x:y", "--disable-path-validation", input})
+	if err := cmd.ExecuteContext(ctx); err == nil || !strings.Contains(err.Error(), `invalid tag "x:y"`) {
+		t.Fatalf("push with invalid extra tag err = %v, want invalid tag \"x:y\"", err)
+	}
+	if entries, err := os.ReadDir(badDir); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected entries in %q: %v (err = %v)", badDir, entries, err)
+	}
 }
