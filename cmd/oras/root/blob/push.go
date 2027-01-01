@@ -191,18 +191,28 @@ func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.Gr
 	return statusHandler.OnBlobUploaded()
 }
 
-// destinationHas reports whether desc is where a push to t would store it. The
-// Exists method of a remote repository also looks in its mirrors, which a push
-// does not write to.
+// destinationHas reports whether desc is where a push to t would store it.
 func destinationHas(ctx context.Context, t oras.GraphTarget, desc ocispec.Descriptor) (bool, error) {
-	repo, ok := t.(registry.Repository)
-	if !ok {
-		return t.Exists(ctx, desc)
+	if repo, ok := t.(remoteStores); ok {
+		return destinationStore(repo, desc.MediaType).Exists(ctx, desc)
 	}
-	if contentutil.IsManifestMediaType(desc.MediaType) {
-		return repo.Manifests().Exists(ctx, desc)
+	return t.Exists(ctx, desc)
+}
+
+// remoteStores is implemented by remote repositories.
+type remoteStores interface {
+	Blobs() registry.BlobStore
+	Manifests() registry.ManifestStore
+}
+
+// destinationStore returns the store of repo that a push of mediaType writes to.
+// Unlike repo itself, it does not read from the mirrors, which a push does not
+// write to.
+func destinationStore(repo remoteStores, mediaType string) registry.BlobStore {
+	if contentutil.IsManifestMediaType(mediaType) {
+		return repo.Manifests()
 	}
-	return repo.Blobs().Exists(ctx, desc)
+	return repo.Blobs()
 }
 
 // isStreamed reports whether the blob is pushed without a known size or digest,
@@ -221,17 +231,12 @@ func reportStreamed(printer *output.Printer, outputDescriptor, pretty bool, desc
 	return metadataHandler, statusHandler.OnBlobUploaded()
 }
 
-// blobResolver is implemented by remote repositories.
-type blobResolver interface {
-	Blobs() registry.BlobStore
-}
-
 // pushStreamed pushes a blob of unknown size or digest from r. When the digest
 // is known and a remote repository already has the blob, nothing is read and
 // the existing blob is reported, as for a push with a known size.
 func pushStreamed(ctx context.Context, t oras.GraphTarget, expected ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, bool, error) {
-	if repo, ok := t.(blobResolver); ok && expected.Digest != "" {
-		existing, err := repo.Blobs().Resolve(ctx, expected.Digest.String())
+	if repo, ok := t.(remoteStores); ok && expected.Digest != "" {
+		existing, err := destinationStore(repo, expected.MediaType).Resolve(ctx, expected.Digest.String())
 		switch {
 		case err == nil:
 			expected.Size = existing.Size

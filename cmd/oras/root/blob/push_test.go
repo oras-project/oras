@@ -297,13 +297,27 @@ func Test_isStreamed(t *testing.T) {
 	}
 }
 
-// fakeRepository is a remote-like target whose blob store only resolves.
+// fakeRepository is a remote-like target whose stores only resolve.
 type fakeRepository struct {
 	*memory.Store
-	blobs fakeBlobStore
+	blobs     fakeBlobStore
+	manifests fakeBlobStore
 }
 
 func (r fakeRepository) Blobs() registry.BlobStore { return r.blobs }
+
+func (r fakeRepository) Manifests() registry.ManifestStore {
+	return fakeManifestStore{resolver: r.manifests}
+}
+
+type fakeManifestStore struct {
+	registry.ManifestStore
+	resolver fakeBlobStore
+}
+
+func (s fakeManifestStore) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
+	return s.resolver.Resolve(ctx, reference)
+}
 
 type fakeBlobStore struct {
 	registry.BlobStore
@@ -354,6 +368,34 @@ func Test_pushStreamed(t *testing.T) {
 	repo.blobs = fakeBlobStore{err: errors.New("must not be called")}
 	if _, _, err = pushStreamed(ctx, repo, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}, bytes.NewReader(content)); err != nil {
 		t.Fatalf("pushStreamed() without a digest: error = %v", err)
+	}
+}
+
+// A manifest is stored apart from the blobs, so the same bytes stored as a blob
+// do not make it exist.
+func Test_pushStreamed_manifest(t *testing.T) {
+	content := []byte("{}")
+	existing := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromBytes(content), Size: int64(len(content))}
+	expected := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: existing.Digest, Size: -1}
+
+	for _, tt := range []struct {
+		name       string
+		repo       fakeRepository
+		wantExists bool
+	}{
+		{"only a blob", fakeRepository{Store: memory.New(), blobs: fakeBlobStore{existing: existing}}, false},
+		{"only a manifest", fakeRepository{Store: memory.New(), manifests: fakeBlobStore{existing: existing}}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, exists, err := pushStreamed(t.Context(), tt.repo, expected, bytes.NewReader(content))
+			if err != nil || exists != tt.wantExists || got.Size != existing.Size {
+				t.Fatalf("pushStreamed() = %v, %v, %v, want exists = %v", got, exists, err, tt.wantExists)
+			}
+			pushed, err := tt.repo.Exists(t.Context(), existing)
+			if err != nil || pushed == tt.wantExists {
+				t.Errorf("pushed = %v, %v, want %v", pushed, err, !tt.wantExists)
+			}
+		})
 	}
 }
 
