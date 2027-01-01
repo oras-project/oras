@@ -295,3 +295,103 @@ func TestOCILayoutPathExtraTagsOutput(t *testing.T) {
 	checkTagged(run("manifest", "push", "--oci-layout-path", layout, app+":manifest,manifest-latest", manifest), "manifest-latest")
 	checkTagged(run("manifest", "index", "create", "--oci-layout-path", layout, app+":index,index-latest", app+":v1"), "index-latest")
 }
+
+func TestOCILayoutCommaPath(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	input := filepath.Join(dir, "app.txt")
+	if err := os.WriteFile(input, []byte("artifact"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := New()
+		cmd.SetOut(&out)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		if err := cmd.ExecuteContext(ctx); err != nil {
+			t.Fatalf("oras %v: %v", args, err)
+		}
+		return out.String()
+	}
+	assertMissing := func(path string) {
+		t.Helper()
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected path %q created (stat err = %v)", path, err)
+		}
+	}
+	checkAliases := func(path, primary string, aliases ...string) string {
+		t.Helper()
+		store, err := oci.New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := store.Resolve(ctx, primary)
+		if err != nil {
+			t.Fatalf("resolve %q in %q: %v", primary, path, err)
+		}
+		for _, alias := range aliases {
+			got, err := store.Resolve(ctx, alias)
+			if err != nil {
+				t.Errorf("resolve %q in %q: %v", alias, path, err)
+			} else if got.Digest != want.Digest {
+				t.Errorf("%q resolves to %s, want %s", alias, got.Digest, want.Digest)
+			}
+		}
+		return want.Digest.String()
+	}
+
+	// push --oci-layout: untagged and tagged with extra tags
+	pushLayout := filepath.Join(dir, "push,layout")
+	run("push", "--oci-layout", pushLayout, "--disable-path-validation", input)
+	assertMissing(filepath.Join(dir, "push"))
+	store, err := oci.New(pushLayout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resolve(ctx, "layout"); !errors.Is(err, errdef.ErrNotFound) {
+		t.Errorf("unexpected tag %q in %q: %v", "layout", pushLayout, err)
+	}
+
+	run("push", "--oci-layout", pushLayout+":v1,v2", "--disable-path-validation", input)
+	pushDigest := checkAliases(pushLayout, "v1", "v2")
+
+	// cp --to-oci-layout: untagged and tagged with extra tags
+	cpLayout := filepath.Join(dir, "cp,layout")
+	run("cp", "--from-oci-layout", pushLayout+":v1", "--to-oci-layout", cpLayout)
+	assertMissing(filepath.Join(dir, "cp"))
+	cpStore, err := oci.New(cpLayout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cpStore.Resolve(ctx, pushDigest); err != nil {
+		t.Fatalf("copied digest %s not found in %q: %v", pushDigest, cpLayout, err)
+	}
+	if _, err := cpStore.Resolve(ctx, "layout"); !errors.Is(err, errdef.ErrNotFound) {
+		t.Errorf("unexpected tag %q in %q: %v", "layout", cpLayout, err)
+	}
+
+	run("cp", "--from-oci-layout", pushLayout+":v1", "--to-oci-layout", cpLayout+":c1,c2")
+	if got := checkAliases(cpLayout, "c1", "c2"); got != pushDigest {
+		t.Errorf("copied digest = %s, want %s", got, pushDigest)
+	}
+
+	// manifest push --oci-layout: untagged and tagged with extra tags
+	manifestFile := filepath.Join(dir, "manifest.json")
+	run("manifest", "fetch", "--oci-layout", pushLayout+":v1", "--output", manifestFile)
+	manifestLayout := filepath.Join(dir, "manifest,layout")
+	run("manifest", "push", "--oci-layout", manifestLayout, manifestFile)
+	assertMissing(filepath.Join(dir, "manifest"))
+	run("manifest", "push", "--oci-layout", manifestLayout+":m1,m2", manifestFile)
+	if got := checkAliases(manifestLayout, "m1", "m2"); got != pushDigest {
+		t.Errorf("pushed manifest digest = %s, want %s", got, pushDigest)
+	}
+
+	// manifest index create --oci-layout: untagged and tagged with extra tags
+	run("manifest", "index", "create", "--oci-layout", pushLayout, "v1")
+	assertMissing(filepath.Join(dir, "push"))
+	run("manifest", "index", "create", "--oci-layout", pushLayout+":idx1,idx2", "v1")
+	checkAliases(pushLayout, "idx1", "idx2")
+}

@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 
+	"oras.land/oras/cmd/oras/internal/fileref"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/repository"
 )
 
@@ -29,6 +31,52 @@ import (
 func SplitTaggedReference(raw string) (reference string, extraTags []string) {
 	refs := strings.Split(raw, ",")
 	return refs[0], refs[1:]
+}
+
+// SplitTaggedReference splits raw into the primary reference and any extra
+// tags separated by commas. For an --oci-layout target, commas in the
+// filesystem path before the tag or digest separator are preserved.
+func (target *Target) SplitTaggedReference(raw string) (reference string, extraTags []string) {
+	if !target.IsOCILayout {
+		return SplitTaggedReference(raw)
+	}
+	return splitOCILayoutTaggedReference(raw)
+}
+
+func splitOCILayoutTaggedReference(raw string) (string, []string) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != ',' {
+			continue
+		}
+		if hasOCILayoutRef(raw, i) {
+			return raw[:i], strings.Split(raw[i+1:], ",")
+		}
+	}
+	return raw, []string{}
+}
+
+// hasOCILayoutRef reports whether raw[:comma] already includes the tag or
+// digest separator of an --oci-layout reference, meaning raw[comma] begins
+// the comma-separated extra tags rather than being part of the path.
+func hasOCILayoutRef(raw string, comma int) bool {
+	cand, rest := raw[:comma], raw[comma+1:]
+	if idx := ociLayoutDigestIndex(cand); idx != -1 {
+		// "@" in a parent directory (e.g. "dir@1,2/layout") is followed by a
+		// path separator in rest unless cand already holds a complete digest.
+		if !strings.ContainsAny(rest, `/\`) || contentutil.IsDigest(cand[idx+1:]) {
+			return true
+		}
+	}
+	path, ref, err := fileref.Parse(cand, "")
+	if err != nil || len(path) == len(cand) {
+		return false
+	}
+	// ":" in a parent directory (e.g. "dir:1/my,layout:v1") leaves a path
+	// separator in ref while the real ":" appears later in rest.
+	if strings.ContainsAny(ref, `/\`) && strings.Contains(rest, ":") {
+		return false
+	}
+	return true
 }
 
 // ParseExtraTags returns the extra tags to add to the target, without repeats

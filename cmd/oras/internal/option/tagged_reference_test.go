@@ -48,6 +48,169 @@ func TestSplitTaggedReference(t *testing.T) {
 	}
 }
 
+func TestTarget_SplitTaggedReference(t *testing.T) {
+	dgst := "sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		name          string
+		target        Target
+		raw           string
+		wantReference string
+		wantExtraTags []string
+	}{
+		{
+			name:          "remote with extra tags",
+			target:        Target{},
+			raw:           "localhost:5000/repo:v1,v2",
+			wantReference: "localhost:5000/repo:v1",
+			wantExtraTags: []string{"v2"},
+		},
+		{
+			name:          "oci-layout-path keeps comma splitting on bare ref",
+			target:        Target{Path: "my,layout"},
+			raw:           "bare,bare-alias",
+			wantReference: "bare",
+			wantExtraTags: []string{"bare-alias"},
+		},
+		{
+			name:          "oci-layout comma in path without tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout",
+			wantReference: "my,layout",
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout comma in nested path without tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "a,b/my,layout",
+			wantReference: "a,b/my,layout",
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout comma in path with single tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout:v1",
+			wantReference: "my,layout:v1",
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout comma in path with extra tags",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout:v1,v2,v3",
+			wantReference: "my,layout:v1",
+			wantExtraTags: []string{"v2", "v3"},
+		},
+		{
+			name:          "oci-layout comma in path with trailing colon",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout:",
+			wantReference: "my,layout:",
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout comma in path with empty first tag and extra tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout:,v1",
+			wantReference: "my,layout:",
+			wantExtraTags: []string{"v1"},
+		},
+		{
+			name:          "oci-layout comma in path with empty extra tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout:v1,,v2",
+			wantReference: "my,layout:v1",
+			wantExtraTags: []string{"", "v2"},
+		},
+		{
+			name:          "oci-layout comma in path with digest",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout@" + dgst,
+			wantReference: "my,layout@" + dgst,
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout comma in path with digest and extra tags",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout@" + dgst + ",v1,v2",
+			wantReference: "my,layout@" + dgst,
+			wantExtraTags: []string{"v1", "v2"},
+		},
+		{
+			name:          "oci-layout comma in path with digest and slash in extra tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout@" + dgst + ",bad/tag",
+			wantReference: "my,layout@" + dgst,
+			wantExtraTags: []string{"bad/tag"},
+		},
+		{
+			name:          "oci-layout @ and comma in parent dir without tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "dir@1,2/my,layout",
+			wantReference: "dir@1,2/my,layout",
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout @ and comma in parent dir with tags",
+			target:        Target{IsOCILayout: true},
+			raw:           "dir@1,2/my,layout:v1,v2",
+			wantReference: "dir@1,2/my,layout:v1",
+			wantExtraTags: []string{"v2"},
+		},
+		{
+			name:          "oci-layout : in parent dir and comma in path with tags",
+			target:        Target{IsOCILayout: true},
+			raw:           "dir:1/my,layout:v1,v2",
+			wantReference: "dir:1/my,layout:v1",
+			wantExtraTags: []string{"v2"},
+		},
+		{
+			name:          "oci-layout tag with slash and extra tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "layout:foo/bar,v2",
+			wantReference: "layout:foo/bar",
+			wantExtraTags: []string{"v2"},
+		},
+		{
+			name:          "oci-layout extra tag containing @ after empty tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "/tmp/test-oci-extra:v1,,invalid@@tag",
+			wantReference: "/tmp/test-oci-extra:v1",
+			wantExtraTags: []string{"", "invalid@@tag"},
+		},
+		{
+			name:          "oci-layout comma in path with colon in extra tag",
+			target:        Target{IsOCILayout: true},
+			raw:           "my,layout:v1,bad:tag",
+			wantReference: "my,layout:v1",
+			wantExtraTags: []string{"bad:tag"},
+		},
+		{
+			name:          "oci-layout empty path before colon",
+			target:        Target{IsOCILayout: true},
+			raw:           ":v1,v2",
+			wantReference: ":v1,v2",
+			wantExtraTags: []string{},
+		},
+		{
+			name:          "oci-layout empty raw reference",
+			target:        Target{IsOCILayout: true},
+			raw:           "",
+			wantReference: "",
+			wantExtraTags: []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reference, extraTags := tt.target.SplitTaggedReference(tt.raw)
+			if reference != tt.wantReference {
+				t.Errorf("Target.SplitTaggedReference(%q) reference = %q, want %q", tt.raw, reference, tt.wantReference)
+			}
+			if !reflect.DeepEqual(extraTags, tt.wantExtraTags) {
+				t.Errorf("Target.SplitTaggedReference(%q) extraTags = %q, want %q", tt.raw, extraTags, tt.wantExtraTags)
+			}
+		})
+	}
+}
+
 func TestTarget_ParseExtraTags(t *testing.T) {
 	target := Target{Type: TargetTypeRemote, Reference: "v1"}
 	tests := []struct {

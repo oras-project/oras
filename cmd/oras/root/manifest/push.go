@@ -98,7 +98,7 @@ func pushCmd() *cobra.Command {
 					return err
 				}
 			}
-			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
+			opts.RawReference, opts.extraRefs = opts.SplitTaggedReference(args[0])
 
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err

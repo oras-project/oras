@@ -114,7 +114,7 @@ func copyCmd() *cobra.Command {
 		Args: oerrors.CheckArgs(argument.Exactly(2), "the source and destination for copying"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.From.RawReference = args[0]
-			opts.To.RawReference, opts.extraRefs = option.SplitTaggedReference(args[1])
+			opts.To.RawReference, opts.extraRefs = opts.To.SplitTaggedReference(args[1])
 			err := option.Parse(cmd, &opts)
 			if err != nil {
 				return err
