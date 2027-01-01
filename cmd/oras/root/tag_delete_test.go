@@ -47,7 +47,7 @@ func runTagDelete(t *testing.T, stdin string, args ...string) (string, error) {
 	return out.String(), err
 }
 
-// tagDeleteServer serves one manifest for every tag except "missing", and
+// tagDeleteServer serves one manifest for every reference except "missing", and
 // answers a DELETE with status and body. It returns the host and the paths of
 // the DELETE requests.
 func tagDeleteServer(t *testing.T, status int, body string) (string, *[]string) {
@@ -89,6 +89,61 @@ func Test_deleteTag_remote(t *testing.T) {
 	}
 }
 
+func Test_deleteTag_checksManifest(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"kept", http.StatusOK, ""},
+		{"also deleted", http.StatusNotFound, "the registry also deleted the manifest " + ocispec.DescriptorEmptyJSON.Digest.String()},
+		{"unknown", http.StatusForbidden, "unable to check that the manifest"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					w.WriteHeader(http.StatusAccepted)
+					return
+				}
+				w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+				w.Header().Set("Docker-Content-Digest", ocispec.DescriptorEmptyJSON.Digest.String())
+				w.Header().Set("Content-Length", "2")
+				if strings.Contains(r.URL.Path, "sha256:") {
+					w.WriteHeader(tt.status)
+				}
+			}))
+			defer ts.Close()
+			out, err := runTagDelete(t, "", "--plain-http", "--delete", "--force", strings.TrimPrefix(ts.URL, "http://")+"/test:bad")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.Contains(out, "Deleted tag") {
+				t.Errorf("output = %q, want it to report the deleted tag", out)
+			}
+			if tt.want == "" && strings.Contains(out, "manifest") {
+				t.Errorf("output = %q, want no warning", out)
+			}
+			if !strings.Contains(out, tt.want) {
+				t.Errorf("output = %q, want it to contain %q", out, tt.want)
+			}
+		})
+	}
+}
+
+func Test_deleteTag_missingLayout(t *testing.T) {
+	ref := filepath.Join(t.TempDir(), "none") + ":bad"
+	if _, err := runTagDelete(t, "", "--delete", "--oci-layout", ref); err == nil {
+		t.Error("expected an error without --force")
+	}
+	out, err := runTagDelete(t, "", "--delete", "--force", "--oci-layout", ref)
+	if err != nil {
+		t.Fatalf("unexpected error with --force: %v", err)
+	}
+	if !strings.Contains(out, "Missing "+ref) {
+		t.Errorf("output = %q, want it to report the missing tag", out)
+	}
+}
+
 func Test_deleteTag_confirmation(t *testing.T) {
 	for _, tt := range []struct {
 		stdin string
@@ -107,7 +162,7 @@ func Test_deleteTag_confirmation(t *testing.T) {
 func Test_deleteTag_missing(t *testing.T) {
 	host, deleted := tagDeleteServer(t, http.StatusAccepted, "")
 	ref := host + "/test:missing"
-	if _, err := runTagDelete(t, "", "--plain-http", "--delete", ref); err == nil || !strings.Contains(err.Error(), "the specified tag does not exist") {
+	if _, err := runTagDelete(t, "", "--plain-http", "--delete", ref); err == nil || !strings.HasSuffix(err.Error(), ref+": the specified tag does not exist") {
 		t.Errorf("error = %v, want a missing tag error", err)
 	}
 	out, err := runTagDelete(t, "", "--plain-http", "--delete", "--force", ref)
@@ -192,8 +247,10 @@ func Test_deleteTag_invalidArguments(t *testing.T) {
 		want string
 	}{
 		{"digest", []string{"--delete", "--force", "localhost:5000/test@" + digest}, "a digest is not a tag"},
-		{"no tag", []string{"--delete", "--force", "localhost:5000/test"}, "no tag or digest"},
-		{"two arguments", []string{"--delete", "localhost:5000/test:a", "b"}, "exactly 1 argument"},
+		{"digest with --oci-layout-path", []string{"--delete", "--force", "--oci-layout-path", "layout", "example.com/foo@" + digest}, "a digest is not a tag"},
+		{"no tag", []string{"--delete", "--force", "localhost:5000/test"}, "no tag specified\nUsage: oras tag --delete [flags] <name>:<tag>\nPlease specify a reference in the form of \"<name>:<tag>\"."},
+		{"two arguments", []string{"--delete", "localhost:5000/test:a", "b"}, "exactly 1 argument but got 2\nUsage: oras tag --delete [flags] <name>:<tag>\n"},
+		{"tagging usage", []string{"localhost:5000/test:a"}, "Usage: oras tag [flags] <name>{:<tag>|@<digest>} <new_tag> [...]\n"},
 		{"with concurrency", []string{"--delete", "--concurrency", "2", "localhost:5000/test:a"}, "cannot be used at the same time"},
 		{"force without delete", []string{"--force", "localhost:5000/test:a", "b"}, "--force can only be used with --delete"},
 	} {

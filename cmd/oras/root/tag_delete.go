@@ -18,39 +18,38 @@ package root
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 
 	"github.com/oras-project/oras-go/v3/content"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/command"
 	"oras.land/oras/cmd/oras/internal/display"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
-	"oras.land/oras/internal/contentutil"
+	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/registryutil"
 )
 
 // deleteTag deletes the tag in opts.Reference without deleting the manifest.
 func deleteTag(cmd *cobra.Command, opts *tagOptions) error {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
-	if err := opts.EnsureReferenceNotEmpty(cmd, true); err != nil {
-		return err
+	if opts.Reference == "" {
+		return &oerrors.Error{
+			OperationType:  oerrors.OperationTypeParseArtifactReference,
+			Err:            fmt.Errorf("%q: no tag specified", opts.RawReference),
+			Usage:          fmt.Sprintf("%s %s", cmd.Parent().CommandPath(), cmd.Use),
+			Recommendation: fmt.Sprintf(`Please specify a reference in the form of "<name>:<tag>". Run "%s -h" for more options and examples`, cmd.CommandPath()),
+		}
 	}
-	if contentutil.IsDigest(opts.Reference) {
+	if opts.HasDigestReference() {
 		return &oerrors.Error{
 			Err:            fmt.Errorf("%s: a digest is not a tag: %w", opts.RawReference, errdef.ErrInvalidReference),
 			Recommendation: "Use `oras manifest delete` to delete a manifest and all tags associated with it",
 		}
-	}
-	target, err := opts.NewExistingTarget(opts.Common, logger)
-	if err != nil {
-		return err
-	}
-	untagger, ok := target.(content.Untagger)
-	if !ok {
-		return fmt.Errorf("%s: deleting a tag is not supported", opts.RawReference)
 	}
 	handler := display.NewTagDeleteHandler(opts.Printer, &opts.Target)
 
@@ -58,10 +57,28 @@ func deleteTag(cmd *cobra.Command, opts *tagOptions) error {
 		if opts.Force {
 			return handler.OnTagMissing()
 		}
-		return fmt.Errorf("%s: the specified tag does not exist: %w", opts.RawReference, errdef.ErrNotFound)
+		return fmt.Errorf("%s: the specified tag does not exist", opts.RawReference)
+	}
+	target, err := opts.NewExistingTarget(opts.Common, logger)
+	if err != nil {
+		if opts.Type == option.TargetTypeOCILayout && opts.Force && errors.Is(err, fs.ErrNotExist) {
+			return handler.OnTagMissing()
+		}
+		return err
+	}
+	untagger, ok := target.(content.Untagger)
+	if !ok {
+		return fmt.Errorf("%s: deleting a tag is not supported", opts.RawReference)
+	}
+	// A mirror can be behind the registry, so neither the tag nor the digest
+	// below may be resolved from one. Manifests never uses a mirror.
+	var resolver content.Resolver = target
+	repo, isRemote := target.(registry.Repository)
+	if isRemote {
+		resolver = repo.Manifests()
 	}
 	ctx = registryutil.WithScopeHint(ctx, target, auth.ActionPull, auth.ActionDelete)
-	desc, err := target.Resolve(ctx, opts.Reference)
+	desc, err := resolver.Resolve(ctx, opts.Reference)
 	if err != nil {
 		if errors.Is(err, errdef.ErrNotFound) {
 			return onMissing()
@@ -92,7 +109,18 @@ func deleteTag(cmd *cobra.Command, opts *tagOptions) error {
 		}
 		return err
 	}
-	return handler.OnTagDeleted(desc)
+	if err := handler.OnTagDeleted(desc); err != nil {
+		return err
+	}
+	if isRemote {
+		// The tag is already deleted, so a problem here is not a failure.
+		if _, err := resolver.Resolve(ctx, desc.Digest.String()); errors.Is(err, errdef.ErrNotFound) {
+			logger.Warn(fmt.Sprintf("the registry also deleted the manifest %s, and any other tags it had", desc.Digest))
+		} else if err != nil {
+			logger.Warn(fmt.Sprintf("unable to check that the manifest %s still exists: %v", desc.Digest, err))
+		}
+	}
+	return nil
 }
 
 // isTagDeletionUnsupported reports whether err is a response that registries
