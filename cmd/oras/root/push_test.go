@@ -2105,6 +2105,45 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 	}
 }
 
+func Test_pushCmd_stdin_invalidManifestMetadata(t *testing.T) {
+	annoFile := filepath.Join(t.TempDir(), "annotations.json")
+	if err := os.WriteFile(annoFile, []byte(`{"$manifest":{"org.opencontainers.image.created":"yesterday"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"artifact type", []string{"--artifact-type", "not a type"}, "invalid artifactType format"},
+		{"creation time", []string{"--annotation", ocispec.AnnotationCreated + "=yesterday"}, "invalid date and time format"},
+		{"empty creation time", []string{"--annotation", ocispec.AnnotationCreated + "="}, "invalid date and time format"},
+		{"creation time from file", []string{"--annotation-file", annoFile}, "invalid date and time format"},
+	}
+	for _, imageSpec := range []string{"v1.0", "v1.1"} {
+		t.Run(imageSpec, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					layoutDir := filepath.Join(t.TempDir(), "layout")
+					payload := "data"
+					stdin := strings.NewReader(payload)
+					args := append([]string{"--oci-layout", "--image-spec", imageSpec, "--stdin-name", "data.txt", layoutDir + ":v1", "-"}, tt.args...)
+					err := runPushCmdWithStdin(t, stdin, args...)
+					if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+						t.Fatalf("got error %v, want %q", err, tt.wantErr)
+					}
+					if stdin.Len() != len(payload) {
+						t.Errorf("stdin has %d bytes remaining, want %d", stdin.Len(), len(payload))
+					}
+					if _, err := os.Stat(layoutDir); !stderrors.Is(err, os.ErrNotExist) {
+						t.Errorf("os.Stat(%q) error = %v, want the layout not to be created", layoutDir, err)
+					}
+				})
+			}
+		})
+	}
+}
+
 func Test_pushCmd_stdin_aliasedAnnotationTitle(t *testing.T) {
 	annoFile := filepath.Join(t.TempDir(), "annotations.json")
 	if err := os.WriteFile(annoFile, []byte(`{"other.txt":{"org.opencontainers.image.title":"./dup.txt"}}`), 0600); err != nil {

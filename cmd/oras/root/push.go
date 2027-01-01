@@ -551,6 +551,12 @@ func doPushCommand(
 	if err := validateTitlePaths(slices.Values(descs), packOpts.ConfigDescriptor, packOpts.ConfigAnnotations); err != nil {
 		return err
 	}
+	if hasStdin {
+		// Validate manifest metadata before consuming stdin or opening the destination.
+		if _, err := oras.PackManifest(ctx, memory.New(), opts.PackVersion, opts.artifactType, packOpts); err != nil {
+			return err
+		}
+	}
 
 	// prepare push
 	originalDst, err := newTarget()
