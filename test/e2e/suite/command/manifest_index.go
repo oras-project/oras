@@ -16,6 +16,7 @@ limitations under the License.
 package command
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -543,6 +544,18 @@ var _ = Describe("1.1 registry users:", func() {
 			ORAS("resolve", RegistryRef(ZOTHost, testRepo, "tag-only")).MatchContent(string(indexDigest)).Exec()
 		})
 
+		It("should not push if the index is unchanged", func() {
+			testRepo := indexTestRepo("update", "unchanged")
+			CopyZOTRepo(ImageRepo, testRepo)
+			// an index that is repacked would get another digest
+			indented := ORAS("manifest", "fetch", RegistryRef(ZOTHost, testRepo, "multi"), "--pretty").Exec().Out.Contents()
+			ORAS("manifest", "push", RegistryRef(ZOTHost, testRepo, "indented"), "-").WithInput(bytes.NewReader(indented)).Exec()
+			indexDigest := string(ORAS("resolve", RegistryRef(ZOTHost, testRepo, "indented")).Exec().Out.Contents())
+			ORAS("manifest", "index", "update", RegistryRef(ZOTHost, testRepo, "indented"), "--add", string(multi_arch.LinuxAMD64.Digest)).
+				MatchKeyWords("nothing to update", strings.TrimSpace(indexDigest)).Exec()
+			ORAS("resolve", RegistryRef(ZOTHost, testRepo, "indented")).MatchContent(indexDigest).Exec()
+		})
+
 		It("should tell user nothing to update if no update flags are used", func() {
 			testRepo := indexTestRepo("update", "no-flags")
 			CopyZOTRepo(ImageRepo, testRepo)
@@ -957,6 +970,17 @@ var _ = Describe("OCI image layout users:", func() {
 			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "multi"), "--tag", "tag-only").
 				MatchKeyWords("Tagged tag-only").Exec()
 			ORAS("resolve", Flags.Layout, LayoutRef(root, "tag-only")).MatchContent(string(indexDigest)).Exec()
+		})
+
+		It("should not push if the index is unchanged", func() {
+			root := PrepareTempOCI(ImageRepo)
+			// an index that is repacked would get another digest
+			indented := ORAS("manifest", "fetch", Flags.Layout, LayoutRef(root, "multi"), "--pretty").Exec().Out.Contents()
+			ORAS("manifest", "push", Flags.Layout, LayoutRef(root, "indented"), "-").WithInput(bytes.NewReader(indented)).Exec()
+			indexDigest := string(ORAS("resolve", Flags.Layout, LayoutRef(root, "indented")).Exec().Out.Contents())
+			ORAS("manifest", "index", "update", Flags.Layout, LayoutRef(root, "indented"), "--add", string(multi_arch.LinuxAMD64.Digest)).
+				MatchKeyWords("nothing to update", strings.TrimSpace(indexDigest)).Exec()
+			ORAS("resolve", Flags.Layout, LayoutRef(root, "indented")).MatchContent(indexDigest).Exec()
 		})
 
 		It("should tell user nothing to update if no update flags are used", func() {
