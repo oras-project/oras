@@ -179,7 +179,7 @@ func runCopy(cmd *cobra.Command, opts *copyOptions) error {
 		if len(opts.Platforms.Platforms) == 1 {
 			targetPlatform = opts.Platforms.Platforms[0]
 		}
-		src, err = scopeBackupReferrers(ctx, logger, src, opts.From, targetPlatform)
+		src, err = scopeBackupReferrers(ctx, logger, src, opts.From, targetPlatform, opts.referrersOnly)
 		if err != nil {
 			return err
 		}

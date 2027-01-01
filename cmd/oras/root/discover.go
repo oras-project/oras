@@ -166,7 +166,7 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	if err != nil {
 		return err
 	}
-	discoverTarget, err := scopeBackupReferrers(ctx, logger, repo, opts.Target, opts.Platform.Platform)
+	discoverTarget, err := scopeBackupReferrers(ctx, logger, repo, opts.Target, opts.Platform.Platform, true)
 	if err != nil {
 		return err
 	}

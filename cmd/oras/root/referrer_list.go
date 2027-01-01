@@ -86,7 +86,13 @@ func (s referrerListSet) namesReferrer(dgst digest.Digest) bool {
 // no list names. Referrers named by another repository's list are that
 // repository's, so a shared manifest does not warn.
 func (s referrerListSet) hasUnnamedReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) (bool, error) {
-	referrers, err := tagReferrers(ctx, src, root)
+	return s.hasUnnamedReferrersOf(ctx, src, root, false)
+}
+
+// hasUnnamedReferrersOf reports whether the layout holds referrers of root
+// that no list names. rootAbsent allows root itself to be missing from src.
+func (s referrerListSet) hasUnnamedReferrersOf(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, rootAbsent bool) (bool, error) {
+	referrers, err := tagReferrers(ctx, src, root, rootAbsent)
 	if err != nil {
 		return false, err
 	}
@@ -702,8 +708,8 @@ func withoutDigests(refs, drop []ocispec.Descriptor) []ocispec.Descriptor {
 // tagReferrers returns the referrers of root in src, including referrers of
 // the manifests listed by an index, independent of which repository's list
 // names them.
-func tagReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor) ([]ocispec.Descriptor, error) {
-	found, err := findReferrers(ctx, src, root, false, oras.DefaultExtendedCopyGraphOptions)
+func tagReferrers(ctx context.Context, src oras.ReadOnlyGraphTarget, root ocispec.Descriptor, rootAbsent bool) ([]ocispec.Descriptor, error) {
+	found, err := findReferrers(ctx, src, root, rootAbsent, oras.DefaultExtendedCopyGraphOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find referrers of %s: %w", root.Digest, oerrors.UnwrapCopyError(err))
 	}
@@ -779,14 +785,15 @@ func backupScopeRepository(targetOpt option.Target) (string, bool) {
 }
 
 // scopeBackupReferrers wraps target so that registry.Referrers uses the
-// per-repository referrer lists when targetOpt names a repository in an OCI
-// layout that holds at least one referrer list (as written by
+// per-repository referrer lists when targetOpt names a repository present in an
+// OCI layout that holds at least one referrer list (as written by
 // `oras backup --include-referrers`). Tag-only names in the layout are ignored
 // when looking for lists. Plain OCI layouts (including those with full
-// references), layouts with no referrer lists, tag-only backups from earlier
-// versions, bare digest lookups, and remote targets are returned unchanged. When the wrapped layout holds referrers of the
-// target subject that no list names, a warning is logged.
-func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform) (oras.ReadOnlyGraphTarget, error) {
+// references), layouts with no referrer lists, repositories not named in the
+// layout, tag-only backups from earlier versions, bare digest lookups, and
+// remote targets are returned unchanged. When the wrapped layout holds
+// referrers of the target subject that no list names, a warning is logged.
+func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform, allowAbsentSubject bool) (oras.ReadOnlyGraphTarget, error) {
 	if targetOpt.Type != option.TargetTypeOCILayout {
 		return target, nil
 	}
@@ -809,11 +816,18 @@ func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.
 	// backup, must not turn off the scoping for every repository.
 	fullRefs := make([]string, 0, len(refs))
 	fullRoots := make([]ocispec.Descriptor, 0, len(roots))
+	hasRepository := false
 	for i, ref := range refs {
-		if _, ok := fullBackupRefRepository(ref); ok {
+		if repo, ok := fullBackupRefRepository(ref); ok {
+			if repo == repository {
+				hasRepository = true
+			}
 			fullRefs = append(fullRefs, ref)
 			fullRoots = append(fullRoots, roots[i])
 		}
+	}
+	if !hasRepository {
+		return target, nil
 	}
 	_, _, _, lists, err := partitionReferrerLists(ctx, target, fullRefs, fullRoots)
 	if err != nil {
@@ -822,7 +836,7 @@ func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.
 	if len(lists.lists) == 0 {
 		return target, nil
 	}
-	if err := warnUnnamedBackupReferrers(ctx, logger, target, lists, targetOpt.Reference, targetPlatform); err != nil {
+	if err := warnUnnamedBackupReferrers(ctx, logger, target, lists, targetOpt, targetPlatform, allowAbsentSubject); err != nil {
 		return nil, err
 	}
 	return &backupReferrerTarget{
@@ -832,24 +846,38 @@ func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.
 	}, nil
 }
 
-// warnUnnamedBackupReferrers warns when target holds referrers of reference
-// that no referrer list names, such as referrers attached after backup.
-func warnUnnamedBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, lists referrerListSet, reference string, targetPlatform *ocispec.Platform) error {
+// warnUnnamedBackupReferrers warns when target holds referrers of targetOpt
+// that no referrer list names, such as referrers attached after backup. When
+// allowAbsentSubject is true, an absent subject referenced by digest is checked
+// as well.
+func warnUnnamedBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, lists referrerListSet, targetOpt option.Target, targetPlatform *ocispec.Platform, allowAbsentSubject bool) error {
 	resolveOpts := oras.DefaultResolveOptions
 	resolveOpts.TargetPlatform = targetPlatform
-	root, err := oras.Resolve(ctx, target, reference, resolveOpts)
+	root, err := oras.Resolve(ctx, target, targetOpt.Reference, resolveOpts)
+	rootAbsent := false
 	if err != nil {
-		if errors.Is(err, errdef.ErrNotFound) {
+		if !errors.Is(err, errdef.ErrNotFound) {
+			return err
+		}
+		if !allowAbsentSubject {
 			return nil
 		}
-		return err
+		var absentErr error
+		root, _, absentErr = findAbsentSubject(ctx, target, absentSubjectReference(targetOpt), resolveOpts, err, 0)
+		if absentErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return nil
+		}
+		rootAbsent = true
 	}
-	unnamed, err := lists.hasUnnamedReferrers(ctx, target, root)
+	unnamed, err := lists.hasUnnamedReferrersOf(ctx, target, root, rootAbsent)
 	if err != nil {
 		return err
 	}
 	if unnamed {
-		logger.Warn(fmt.Sprintf("skipping referrers of %s: %s", reference, unnamedReferrersWarning))
+		logger.Warn(fmt.Sprintf("skipping referrers of %s: %s", targetOpt.Reference, unnamedReferrersWarning))
 	}
 	return nil
 }

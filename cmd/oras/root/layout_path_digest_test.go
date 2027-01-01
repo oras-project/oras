@@ -181,6 +181,100 @@ func Test_backup_discoverAndCopyScopeReferrersByDigestReference(t *testing.T) {
 			dstRefA := runCopyFromOCILayoutPath(t, tc.path, refADigest, "", "--referrers-only", "--artifact-type", sbomType)
 			assertExists(t, dstRefA, true, map[string]ocispec.Descriptor{"sbom": sbom})
 			assertExists(t, dstRefA, false, map[string]ocispec.Descriptor{"manifest": manifest, "sig": sig, "sbomSig": sbomSig})
+
+			// A repository not named anywhere in the backup stays unscoped so
+			// typos do not silently drop referrers.
+			refTypo := "localhost:5000/source/typo@" + manifest.Digest.String()
+			nodeTypo, stderrTypo := runDiscoverJSONWithStderr(t, tc.path, refTypo)
+			assertDiscoverDigests(t, nodeTypo, sbom.Digest, sig.Digest, sbomSig.Digest)
+			if strings.Contains(stderrTypo, unnamedReferrersWarning) {
+				t.Fatalf("discover %s stderr = %q, want no unnamed-referrers warning", refTypo, stderrTypo)
+			}
+			dstTypo, cpStderrTypo := runCopyFromOCILayoutPathWithStderr(t, tc.path, refTypo, ":v1", "--include-referrers")
+			if strings.Contains(cpStderrTypo, unnamedReferrersWarning) {
+				t.Fatalf("cp %s stderr = %q, want no unnamed-referrers warning", refTypo, cpStderrTypo)
+			}
+			assertExists(t, dstTypo, true, map[string]ocispec.Descriptor{"manifest": manifest, "sbom": sbom, "sig": sig, "sbomSig": sbomSig})
+		})
+	}
+}
+
+func Test_backup_absentSubjectWarnsOnUnnamedReferrers(t *testing.T) {
+	base := memory.New()
+	manifest := packTestManifest(t, base, "application/example", nil)
+	repoA := memory.New()
+	copyTestDescriptor(t, base, repoA, manifest, "v1")
+	packTestManifest(t, repoA, "application/spdx+json", &manifest)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+	})
+
+	store, err := oci.New(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		mediaType string
+	}{
+		{name: "absent manifest", mediaType: ocispec.MediaTypeImageManifest},
+		{name: "absent index", mediaType: ocispec.MediaTypeImageIndex},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			absentSubject := ocispec.Descriptor{
+				MediaType: tc.mediaType,
+				Digest:    digest.FromString("absent backup subject " + tc.name),
+				Size:      123,
+			}
+			postRef := pushReferrer(t, store, absentSubject, "application/vnd.example.post")
+			scopedRef := "localhost:5000/source/a@" + absentSubject.Digest.String()
+
+			// discover warns that unlisted referrers of the absent subject are skipped.
+			node, discoverStderr := runDiscoverJSONWithStderr(t, backupDir, scopedRef)
+			if node.Digest != absentSubject.Digest {
+				t.Fatalf("discover root digest = %s, want %s", node.Digest, absentSubject.Digest)
+			}
+			assertDiscoverDigests(t, node)
+			if !strings.Contains(discoverStderr, unnamedReferrersWarning) {
+				t.Fatalf("discover %s stderr = %q, want warning %q", scopedRef, discoverStderr, unnamedReferrersWarning)
+			}
+
+			// cp --referrers-only warns that unlisted referrers of the absent subject are skipped.
+			dstScoped, cpStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, scopedRef, "", "--referrers-only")
+			assertExists(t, dstScoped, false, map[string]ocispec.Descriptor{"absentSubject": absentSubject, "postRef": postRef})
+			if !strings.Contains(cpStderr, unnamedReferrersWarning) {
+				t.Fatalf("cp --referrers-only %s stderr = %q, want warning %q", scopedRef, cpStderr, unnamedReferrersWarning)
+			}
+
+			// A bare digest stays unscoped and copies the referrer without warning.
+			dstBare, bareStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, absentSubject.Digest.String(), "", "--referrers-only")
+			assertExists(t, dstBare, true, map[string]ocispec.Descriptor{"postRef": postRef})
+			if strings.Contains(bareStderr, unnamedReferrersWarning) {
+				t.Fatalf("cp --referrers-only bare digest stderr = %q, want no warning", bareStderr)
+			}
+
+			// cp --include-referrers still fails with not found without warning.
+			cmd := copyCmd()
+			cmd.SetContext(context.Background())
+			cmd.SetOut(io.Discard)
+			var includeStderr bytes.Buffer
+			cmd.SetErr(&includeStderr)
+			cmd.SetArgs([]string{
+				"--from-oci-layout-path", backupDir,
+				"--to-oci-layout",
+				"--include-referrers",
+				scopedRef, filepath.Join(t.TempDir(), "dst") + ":v1",
+			})
+			if err := cmd.Execute(); err == nil {
+				t.Fatal("cp --include-referrers of absent subject succeeded, want error")
+			}
+			if strings.Contains(includeStderr.String(), unnamedReferrersWarning) {
+				t.Fatalf("cp --include-referrers stderr = %q, want no warning", includeStderr.String())
+			}
 		})
 	}
 }
