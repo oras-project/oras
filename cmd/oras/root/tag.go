@@ -37,10 +37,12 @@ import (
 
 type tagOptions struct {
 	option.Common
+	option.Confirmation
 	option.Target
 	option.Concurrency
 
 	targetRefs []string
+	delete     bool
 }
 
 func tagCmd() *cobra.Command {
@@ -62,7 +64,13 @@ func tagCmd() *cobra.Command {
   oras tag --concurrency 1 localhost:5000/hello:v1.0.1 v1.0.2 latest
 
   # Tag the manifest 'v1.0.1' to 'v1.0.2' in an OCI image layout folder 'layout-dir'
-  oras tag --oci-layout layout-dir:v1.0.1 v1.0.2`,
+  oras tag --oci-layout layout-dir:v1.0.1 v1.0.2
+
+  # [Experimental] Delete the tag 'v1.0.1' from 'localhost:5000/hello' and keep the manifest and its other tags
+  oras tag --delete localhost:5000/hello:v1.0.1
+
+  # [Experimental] Delete the tag 'v1.0.1' without prompting for confirmation
+  oras tag --delete --force localhost:5000/hello:v1.0.1`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 && (args[0] == "list" || args[0] == "ls") {
 				container := "a repository"
@@ -75,10 +83,22 @@ func tagCmd() *cobra.Command {
 					Recommendation: fmt.Sprintf(`If you want to list available tags in %s, use "oras repo tags"`, container),
 				}
 			}
+			if opts.delete {
+				return oerrors.CheckArgs(argument.Exactly(1), "the tag to delete")(cmd, args)
+			}
 			return oerrors.CheckArgs(argument.AtLeast(2), "the artifact to be retagged and the tags to be added")(cmd, args)
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
+			if opts.delete {
+				if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "delete", "concurrency"); err != nil {
+					return err
+				}
+				return option.Parse(cmd, &opts)
+			}
+			if opts.Force {
+				return errors.New("--force can only be used with --delete")
+			}
 			opts.targetRefs = option.UniqueTags(args[1:])
 			if err := option.Parse(cmd, &opts); err != nil {
 				var inner *oerrors.Error
@@ -92,10 +112,15 @@ func tagCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.delete {
+				return deleteTag(cmd, &opts)
+			}
 			return tagManifest(cmd, &opts)
 		},
 	}
 
+	cmd.Flags().BoolVar(&opts.delete, "delete", false, "delete the given tag and keep the manifest and its other tags")
+	option.MarkExperimental(cmd.Flags(), "delete")
 	option.ApplyFlags(&opts, cmd.Flags())
 	option.AddDeprecatedVerboseFlag(cmd.Flags())
 	return oerrors.Command(cmd, &opts.Target)

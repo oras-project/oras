@@ -172,3 +172,63 @@ var _ = Describe("OCI image layout users:", func() {
 		})
 	})
 })
+
+var _ = Describe("Tag deletion:", func() {
+	const deletedTag, keptTag = "deleted", "kept"
+	// prepare copies an image to a new repository and gives it both tags.
+	prepare := func(host, name string) string {
+		repo := fmt.Sprintf("command/tag/%d/delete/%s", GinkgoRandomSeed(), name)
+		ORAS("cp", RegistryRef(ZOTHost, ImageRepo, foobar.Tag), RegistryRef(host, repo, deletedTag)+","+keptTag).Exec()
+		return repo
+	}
+	expectOnlyKept := func(host, repo string) {
+		ORAS("repo", "tags", RegistryRef(host, repo, "")).MatchContent(keptTag + "\n").Exec()
+	}
+
+	When("running `tag --delete`", func() {
+		It("should delete only the given tag", func() {
+			for _, host := range []string{ZOTHost, Host} {
+				repo := prepare(host, "only")
+				ref := RegistryRef(host, repo, deletedTag)
+				ORAS("tag", "--delete", ref, "--force").MatchKeyWords("Deleted tag [registry] "+ref, "Digest: "+foobar.Digest).Exec()
+				expectOnlyKept(host, repo)
+				ORAS("resolve", RegistryRef(host, repo, keptTag)).MatchKeyWords(foobar.Digest).Exec()
+			}
+		})
+
+		It("should ask for confirmation", func() {
+			repo := prepare(ZOTHost, "confirm")
+			ref := RegistryRef(ZOTHost, repo, deletedTag)
+			ORAS("tag", "--delete", ref).WithInput(strings.NewReader("n")).MatchKeyWords("Operation cancelled.").Exec()
+			ORAS("repo", "tags", RegistryRef(ZOTHost, repo, "")).MatchKeyWords(deletedTag, keptTag).Exec()
+			ORAS("tag", "--delete", ref).WithInput(strings.NewReader("y")).MatchKeyWords("Deleted tag").Exec()
+			expectOnlyKept(ZOTHost, repo)
+		})
+
+		It("should report a missing tag", func() {
+			ref := RegistryRef(ZOTHost, ImageRepo, InvalidTag)
+			ORAS("tag", "--delete", ref).ExpectFailure().MatchErrKeyWords("the specified tag does not exist").Exec()
+			ORAS("tag", "--delete", ref, "--force").MatchKeyWords("Missing " + ref).Exec()
+		})
+
+		It("should explain when the registry does not support deleting tags", func() {
+			repo := prepare(FallbackHost, "unsupported")
+			ORAS("tag", "--delete", RegistryRef(FallbackHost, repo, deletedTag), "--force").ExpectFailure().
+				MatchErrKeyWords(RegistryErrorPrefix, "may not support deleting tags").Exec()
+			ORAS("repo", "tags", RegistryRef(FallbackHost, repo, "")).MatchKeyWords(deletedTag, keptTag).Exec()
+		})
+
+		It("should fail for a digest", func() {
+			ORAS("tag", "--delete", RegistryRef(ZOTHost, ImageRepo, foobar.Digest), "--force").ExpectFailure().
+				MatchErrKeyWords("a digest is not a tag", "oras manifest delete").Exec()
+		})
+
+		It("should delete a tag from an OCI image layout", func() {
+			root := PrepareTempOCI(ImageRepo)
+			ORAS("tag", Flags.Layout, LayoutRef(root, foobar.Tag), deletedTag).Exec()
+			ORAS("tag", "--delete", "--force", Flags.Layout, LayoutRef(root, deletedTag)).MatchKeyWords("Deleted tag [oci-layout]").Exec()
+			ORAS("resolve", Flags.Layout, LayoutRef(root, deletedTag)).ExpectFailure().Exec()
+			ORAS("resolve", Flags.Layout, LayoutRef(root, foobar.Tag)).MatchKeyWords(foobar.Digest).Exec()
+		})
+	})
+})

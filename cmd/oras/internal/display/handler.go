@@ -157,6 +157,11 @@ func NewTagHandler(printer *output.Printer, target option.Target) metadata.TagHa
 	return text.NewTagHandler(printer, target)
 }
 
+// NewTagDeleteHandler returns a tag delete handler.
+func NewTagDeleteHandler(printer *output.Printer, target *option.Target) metadata.TagDeleteHandler {
+	return text.NewTagDeleteHandler(printer, target)
+}
+
 // NewManifestPushHandler returns a manifest push handler.
 func NewManifestPushHandler(printer *output.Printer, outputDescriptor, pretty bool, desc ocispec.Descriptor, target *option.Target) (status.ManifestPushHandler, metadata.ManifestPushHandler) {
 	if outputDescriptor {
