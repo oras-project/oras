@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/opencontainers/go-digest"
@@ -38,6 +39,8 @@ import (
 // manifestRegistry serves the manifests of the repository "app". It answers
 // that it already has any blob, and serves the empty JSON as its content.
 type manifestRegistry struct {
+	// lock serializes the requests, which push sends concurrently.
+	lock      sync.Mutex
 	manifests map[string][]byte // by tag and digest
 	host      string
 	reads     []string
@@ -57,6 +60,8 @@ func newManifestRegistry(t *testing.T) *manifestRegistry {
 }
 
 func (r *manifestRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
 	reference, isManifest := strings.CutPrefix(req.URL.Path, "/v2/app/manifests/")
 	switch {
 	case isManifest && req.Method == http.MethodPut:
