@@ -21,6 +21,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +42,9 @@ type manifestRegistry struct {
 	host      string
 	reads     []string
 	writes    []string
+	// missingBlobs makes the registry have no blob until one is uploaded.
+	missingBlobs bool
+	uploaded     []string
 }
 
 func newManifestRegistry(t *testing.T) *manifestRegistry {
@@ -78,6 +83,16 @@ func (r *manifestRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet {
 			_, _ = w.Write(manifest)
 		}
+	case r.missingBlobs && req.Method == http.MethodPost && req.URL.Path == "/v2/app/blobs/uploads/":
+		w.Header().Set("Location", "/v2/app/blobs/uploads/session")
+		w.WriteHeader(http.StatusAccepted)
+	case r.missingBlobs && req.Method == http.MethodPut && req.URL.Path == "/v2/app/blobs/uploads/session":
+		dgst := req.URL.Query().Get("digest")
+		r.uploaded = append(r.uploaded, dgst)
+		w.Header().Set("Docker-Content-Digest", dgst)
+		w.WriteHeader(http.StatusCreated)
+	case r.missingBlobs:
+		w.WriteHeader(http.StatusNotFound)
 	case strings.HasPrefix(req.URL.Path, "/v2/app/blobs/") && (req.Method == http.MethodHead || req.Method == http.MethodGet):
 		w.Header().Set("Content-Length", "2")
 		if req.Method == http.MethodGet {
@@ -173,6 +188,45 @@ func Test_staleMirror(t *testing.T) {
 		}
 		return digests
 	}
+
+	t.Run("tag", func(t *testing.T) {
+		primary, mirror := setup(t)
+		run(t, "tag", primary.host+"/app:v1", "extra")
+		if got := written(t, primary, mirror); !slices.Equal(got, newer) {
+			t.Errorf("tagged manifest = %s, want the one in the registry %s", got, newer)
+		}
+	})
+
+	t.Run("cp extra tags", func(t *testing.T) {
+		primary, mirror := setup(t)
+		backup := t.TempDir()
+		run(t, "backup", "--output", backup, primary.host+"/app:added")
+		run(t, "cp", "--from-oci-layout-path", backup, primary.host+"/app:added", primary.host+"/app:v1,extra")
+		for _, tag := range []string{"v1", "extra"} {
+			if got := primary.manifests[tag]; !slices.Equal(got, added) {
+				t.Errorf("manifest of %s = %s, want the copied one %s", tag, got, added)
+			}
+		}
+		if len(mirror.writes) != 0 {
+			t.Errorf("written to the mirror: %v", mirror.writes)
+		}
+	})
+
+	t.Run("push uploads the blobs only the mirror has", func(t *testing.T) {
+		primary, mirror := setup(t)
+		primary.missingBlobs = true
+		file := filepath.Join(t.TempDir(), "hello.txt")
+		if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, "push", "--disable-path-validation", primary.host+"/app:pushed", file)
+		if want := digest.FromString("hello").String(); !slices.Contains(primary.uploaded, want) {
+			t.Errorf("uploaded to the registry: %v, want %s", primary.uploaded, want)
+		}
+		if len(mirror.writes) != 0 {
+			t.Errorf("written to the mirror: %v", mirror.writes)
+		}
+	})
 
 	t.Run("manifest index update", func(t *testing.T) {
 		primary, mirror := setup(t)
