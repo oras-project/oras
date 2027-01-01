@@ -304,17 +304,15 @@ func TestOCILayoutCommaPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run := func(args ...string) string {
+	run := func(args ...string) {
 		t.Helper()
-		var out bytes.Buffer
 		cmd := New()
-		cmd.SetOut(&out)
+		cmd.SetOut(&bytes.Buffer{})
 		cmd.SetErr(&bytes.Buffer{})
 		cmd.SetArgs(args)
 		if err := cmd.ExecuteContext(ctx); err != nil {
 			t.Fatalf("oras %v: %v", args, err)
 		}
-		return out.String()
 	}
 	assertMissing := func(path string) {
 		t.Helper()
