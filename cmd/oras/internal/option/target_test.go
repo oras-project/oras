@@ -1205,6 +1205,29 @@ func TestTarget_NewReadonlyTarget_truncatedTar(t *testing.T) {
 	}
 }
 
+func TestTarget_NewReadonlyTarget_truncatedIndexJSONDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0600); err != nil {
+		t.Fatalf("os.WriteFile(oci-layout) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), []byte(`{"schemaVersion":2`), 0600); err != nil {
+		t.Fatalf("os.WriteFile(index.json) error = %v", err)
+	}
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: dir + ":v1",
+		Path:         dir,
+		IsOCILayout:  true,
+	}
+	_, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if err == nil {
+		t.Fatal("NewReadonlyTarget() error = nil, want non-nil")
+	}
+	if strings.Contains(err.Error(), "does not look like a tar archive") {
+		t.Errorf("NewReadonlyTarget() error = %q, should not report directory as non-tar", err.Error())
+	}
+}
+
 func writeTestLayoutTar(tarPath, dir string, v7 bool) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
