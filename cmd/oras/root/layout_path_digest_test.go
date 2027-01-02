@@ -199,7 +199,60 @@ func Test_backup_discoverAndCopyScopeReferrersByDigestReference(t *testing.T) {
 	}
 }
 
-func Test_backup_absentSubjectWarnsOnUnnamedReferrers(t *testing.T) {
+func Test_backup_digestReachabilityScoping(t *testing.T) {
+	const sigType = "application/vnd.example.sig"
+	base := memory.New()
+	manifestA := packTestManifest(t, base, "application/example.a", nil)
+	manifestB := packTestManifest(t, base, "application/example.b", nil)
+	amd64 := packTestManifest(t, base, "application/example.amd64", nil)
+	arm64 := packTestManifest(t, base, "application/example.arm64", nil)
+	amd64.Platform = &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	arm64.Platform = &ocispec.Platform{OS: "linux", Architecture: "arm64"}
+	sharedIndex := pushTestIndex(t, base, amd64, arm64)
+
+	repoA, repoB := memory.New(), memory.New()
+	copyTestDescriptor(t, base, repoA, manifestA, "v1")
+	copyTestDescriptor(t, base, repoA, sharedIndex, "idx")
+	copyTestDescriptor(t, base, repoB, manifestB, "v1")
+	copyTestDescriptor(t, base, repoB, sharedIndex, "idx")
+	packTestManifest(t, repoA, sigType, &manifestA)
+	childSigA := packTestManifest(t, repoA, sigType, &amd64)
+	sigB := packTestManifest(t, repoB, sigType, &manifestB)
+
+	backupDir := backupTestRepositories(t, true, []backupSource{
+		{repository: "localhost:5000/source/a", tags: []string{"v1", "idx"}},
+		{repository: "localhost:5000/source/b", tags: []string{"v1", "idx"}},
+	}, map[string]oras.GraphTarget{
+		"localhost:5000/source/a": repoA,
+		"localhost:5000/source/b": repoB,
+	})
+
+	// repo-a's references do not reach manifestB (which is only in repo-b), so
+	// repo-a@<manifestB> stays unscoped and does not silently drop repo-b's referrers.
+	crossRef := "localhost:5000/source/a@" + manifestB.Digest.String()
+	nodeCross, discoverCrossStderr := runDiscoverJSONWithStderr(t, backupDir, crossRef)
+	assertDiscoverDigests(t, nodeCross, sigB.Digest)
+	if strings.Contains(discoverCrossStderr, unnamedReferrersWarning) {
+		t.Fatalf("discover %s stderr = %q, want no unnamed-referrers warning", crossRef, discoverCrossStderr)
+	}
+	dstCross, cpCrossStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, crossRef, ":v1", "--include-referrers")
+	if strings.Contains(cpCrossStderr, unnamedReferrersWarning) {
+		t.Fatalf("cp %s stderr = %q, want no unnamed-referrers warning", crossRef, cpCrossStderr)
+	}
+	assertExists(t, dstCross, true, map[string]ocispec.Descriptor{"manifestB": manifestB, "sigB": sigB})
+
+	// Both repo-a and repo-b reach amd64 through sharedIndex, so repo-b@<amd64>
+	// stays scoped to repo-b and does not leak repo-a's child referrer.
+	refBChild := "localhost:5000/source/b@" + amd64.Digest.String()
+	nodeBChild, _ := runDiscoverJSONWithStderr(t, backupDir, refBChild)
+	assertDiscoverDigests(t, nodeBChild)
+	refAChild := "localhost:5000/source/a@" + amd64.Digest.String()
+	nodeAChild, _ := runDiscoverJSONWithStderr(t, backupDir, refAChild)
+	assertDiscoverDigests(t, nodeAChild, childSigA.Digest)
+}
+
+func Test_backup_absentSubjectInLayoutWithReferrerLists(t *testing.T) {
+	ctx := context.Background()
 	base := memory.New()
 	manifest := packTestManifest(t, base, "application/example", nil)
 	repoA := memory.New()
@@ -217,41 +270,73 @@ func Test_backup_absentSubjectWarnsOnUnnamedReferrers(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An absent subject not reached by source/a's references stays unscoped,
+	// matching bare digest behavior instead of silently copying nothing.
+	t.Run("unreached absent subject stays unscoped", func(t *testing.T) {
+		absentSubject := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromString("unreached absent backup subject"),
+			Size:      123,
+		}
+		postRef := pushReferrer(t, store, absentSubject, "application/vnd.example.post")
+		ref := "localhost:5000/source/a@" + absentSubject.Digest.String()
+
+		node, discoverStderr := runDiscoverJSONWithStderr(t, backupDir, ref)
+		if node.Digest != absentSubject.Digest {
+			t.Fatalf("discover root digest = %s, want %s", node.Digest, absentSubject.Digest)
+		}
+		assertDiscoverDigests(t, node, postRef.Digest)
+		if strings.Contains(discoverStderr, unnamedReferrersWarning) {
+			t.Fatalf("discover %s stderr = %q, want no warning", ref, discoverStderr)
+		}
+
+		dst, cpStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, ref, "", "--referrers-only")
+		assertExists(t, dst, true, map[string]ocispec.Descriptor{"postRef": postRef})
+		assertExists(t, dst, false, map[string]ocispec.Descriptor{"absentSubject": absentSubject})
+		if strings.Contains(cpStderr, unnamedReferrersWarning) {
+			t.Fatalf("cp --referrers-only %s stderr = %q, want no warning", ref, cpStderr)
+		}
+	})
+
+	// An absent subject reached by a sparse index in source/a is scoped to
+	// source/a and warns that the unlisted post-backup referrer is skipped.
 	for _, tc := range []struct {
 		name      string
 		mediaType string
 	}{
-		{name: "absent manifest", mediaType: ocispec.MediaTypeImageManifest},
-		{name: "absent index", mediaType: ocispec.MediaTypeImageIndex},
+		{name: "reached absent manifest", mediaType: ocispec.MediaTypeImageManifest},
+		{name: "reached absent index", mediaType: ocispec.MediaTypeImageIndex},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			absentSubject := ocispec.Descriptor{
+			absentChild := ocispec.Descriptor{
 				MediaType: tc.mediaType,
-				Digest:    digest.FromString("absent backup subject " + tc.name),
+				Digest:    digest.FromString("reached absent backup subject " + tc.name),
 				Size:      123,
 			}
-			postRef := pushReferrer(t, store, absentSubject, "application/vnd.example.post")
-			scopedRef := "localhost:5000/source/a@" + absentSubject.Digest.String()
+			sparseIndex := pushTestIndex(t, store, manifest, absentChild)
+			if err := store.Tag(ctx, sparseIndex, "localhost:5000/source/a:sparse-"+strings.ReplaceAll(tc.name, " ", "-")); err != nil {
+				t.Fatal(err)
+			}
+			postRef := pushReferrer(t, store, absentChild, "application/vnd.example.post")
+			scopedRef := "localhost:5000/source/a@" + absentChild.Digest.String()
 
-			// discover warns that unlisted referrers of the absent subject are skipped.
 			node, discoverStderr := runDiscoverJSONWithStderr(t, backupDir, scopedRef)
-			if node.Digest != absentSubject.Digest {
-				t.Fatalf("discover root digest = %s, want %s", node.Digest, absentSubject.Digest)
+			if node.Digest != absentChild.Digest {
+				t.Fatalf("discover root digest = %s, want %s", node.Digest, absentChild.Digest)
 			}
 			assertDiscoverDigests(t, node)
 			if !strings.Contains(discoverStderr, unnamedReferrersWarning) {
 				t.Fatalf("discover %s stderr = %q, want warning %q", scopedRef, discoverStderr, unnamedReferrersWarning)
 			}
 
-			// cp --referrers-only warns that unlisted referrers of the absent subject are skipped.
 			dstScoped, cpStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, scopedRef, "", "--referrers-only")
-			assertExists(t, dstScoped, false, map[string]ocispec.Descriptor{"absentSubject": absentSubject, "postRef": postRef})
+			assertExists(t, dstScoped, false, map[string]ocispec.Descriptor{"absentChild": absentChild, "postRef": postRef})
 			if !strings.Contains(cpStderr, unnamedReferrersWarning) {
 				t.Fatalf("cp --referrers-only %s stderr = %q, want warning %q", scopedRef, cpStderr, unnamedReferrersWarning)
 			}
 
 			// A bare digest stays unscoped and copies the referrer without warning.
-			dstBare, bareStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, absentSubject.Digest.String(), "", "--referrers-only")
+			dstBare, bareStderr := runCopyFromOCILayoutPathWithStderr(t, backupDir, absentChild.Digest.String(), "", "--referrers-only")
 			assertExists(t, dstBare, true, map[string]ocispec.Descriptor{"postRef": postRef})
 			if strings.Contains(bareStderr, unnamedReferrersWarning) {
 				t.Fatalf("cp --referrers-only bare digest stderr = %q, want no warning", bareStderr)
@@ -259,7 +344,7 @@ func Test_backup_absentSubjectWarnsOnUnnamedReferrers(t *testing.T) {
 
 			// cp --include-referrers still fails with not found without warning.
 			cmd := copyCmd()
-			cmd.SetContext(context.Background())
+			cmd.SetContext(ctx)
 			cmd.SetOut(io.Discard)
 			var includeStderr bytes.Buffer
 			cmd.SetErr(&includeStderr)

@@ -765,39 +765,92 @@ func fullBackupRefRepository(name string) (string, bool) {
 // backupScopeRepository returns the repository to scope backup referrers to
 // for targetOpt. A full tagged reference (<registry>/<repository>:<tag>) always
 // names a repository; with --oci-layout-path, a repository-qualified digest
-// reference (<registry>/<repository>[:<tag>]@<digest>) does as well. Bare
-// digests name no repository and stay unscoped.
-func backupScopeRepository(targetOpt option.Target) (string, bool) {
+// reference (<registry>/<repository>[:<tag>]@<digest>) also returns the digest
+// so the caller can verify that the repository's references in the layout reach
+// it. Bare digests name no repository and stay unscoped.
+func backupScopeRepository(targetOpt option.Target) (string, digest.Digest, bool) {
 	if repo, ok := fullBackupRefRepository(targetOpt.Reference); ok {
-		return repo, true
+		return repo, "", true
 	}
 	if targetOpt.IsOCILayout {
-		return "", false
+		return "", "", false
 	}
 	if _, _, ok := option.SplitNameDigest(targetOpt.Reference); !ok {
-		return "", false
+		return "", "", false
 	}
 	ref, err := properties.NewReference(targetOpt.Reference)
 	if err != nil || ref.Registry == "" || ref.Repository == "" || ref.Digest == "" {
-		return "", false
+		return "", "", false
 	}
-	return ref.Registry + "/" + ref.Repository, true
+	dgst, err := digest.Parse(ref.Digest)
+	if err != nil {
+		return "", "", false
+	}
+	return ref.Registry + "/" + ref.Repository, dgst, true
+}
+
+// repositoryReachesDigest reports whether any reference stored for repository
+// in the backup reaches targetDigest through its root, index manifests, or
+// recorded referrer lists.
+func repositoryReachesDigest(ctx context.Context, fetcher content.Fetcher, repository string, targetDigest digest.Digest, keptRefs []string, keptRoots []ocispec.Descriptor, lists referrerListSet) (bool, error) {
+	var queue []ocispec.Descriptor
+	for i, ref := range keptRefs {
+		if repo, ok := fullBackupRefRepository(ref); ok && repo == repository {
+			queue = append(queue, keptRoots[i])
+		}
+	}
+	if bySubject, ok := lists.lists[repository]; ok {
+		if _, ok := bySubject[targetDigest]; ok {
+			return true, nil
+		}
+		for _, refs := range bySubject {
+			queue = append(queue, refs...)
+		}
+	}
+	seen := make(map[digest.Digest]struct{}, len(queue))
+	for len(queue) > 0 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.Digest == "" {
+			continue
+		}
+		if cur.Digest == targetDigest {
+			return true, nil
+		}
+		if _, ok := seen[cur.Digest]; ok {
+			continue
+		}
+		seen[cur.Digest] = struct{}{}
+		if refs, ok := lists.direct(repository, cur.Digest); ok {
+			queue = append(queue, refs...)
+		}
+		children, err := listedManifests(ctx, fetcher, cur, ocispec.Descriptor{})
+		if err != nil {
+			return false, err
+		}
+		queue = append(queue, children...)
+	}
+	return false, nil
 }
 
 // scopeBackupReferrers wraps target so that registry.Referrers uses the
-// per-repository referrer lists when targetOpt names a repository present in an
-// OCI layout that holds at least one referrer list (as written by
-// `oras backup --include-referrers`). Tag-only names in the layout are ignored
-// when looking for lists. Plain OCI layouts (including those with full
-// references), layouts with no referrer lists, repositories not named in the
-// layout, tag-only backups from earlier versions, bare digest lookups, and
+// per-repository referrer lists when targetOpt names a repository in an OCI
+// layout that holds at least one referrer list (as written by
+// `oras backup --include-referrers`). For digest references, scoping applies
+// only when that repository's references in the layout reach the digest.
+// Tag-only names in the layout are ignored when looking for lists. Plain OCI
+// layouts (including those with full references), layouts with no referrer
+// lists, tag-only backups from earlier versions, bare digest lookups, and
 // remote targets are returned unchanged. When the wrapped layout holds
 // referrers of the target subject that no list names, a warning is logged.
 func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.ReadOnlyGraphTarget, targetOpt option.Target, targetPlatform *ocispec.Platform, allowAbsentSubject bool) (oras.ReadOnlyGraphTarget, error) {
 	if targetOpt.Type != option.TargetTypeOCILayout {
 		return target, nil
 	}
-	repository, ok := backupScopeRepository(targetOpt)
+	repository, dgst, ok := backupScopeRepository(targetOpt)
 	if !ok {
 		return target, nil
 	}
@@ -816,25 +869,27 @@ func scopeBackupReferrers(ctx context.Context, logger *slog.Logger, target oras.
 	// backup, must not turn off the scoping for every repository.
 	fullRefs := make([]string, 0, len(refs))
 	fullRoots := make([]ocispec.Descriptor, 0, len(roots))
-	hasRepository := false
 	for i, ref := range refs {
-		if repo, ok := fullBackupRefRepository(ref); ok {
-			if repo == repository {
-				hasRepository = true
-			}
+		if _, ok := fullBackupRefRepository(ref); ok {
 			fullRefs = append(fullRefs, ref)
 			fullRoots = append(fullRoots, roots[i])
 		}
 	}
-	if !hasRepository {
-		return target, nil
-	}
-	_, _, _, lists, err := partitionReferrerLists(ctx, target, fullRefs, fullRoots)
+	keptRefs, _, keptRoots, lists, err := partitionReferrerLists(ctx, target, fullRefs, fullRoots)
 	if err != nil {
 		return nil, err
 	}
 	if len(lists.lists) == 0 {
 		return target, nil
+	}
+	if dgst != "" {
+		reached, err := repositoryReachesDigest(ctx, target, repository, dgst, keptRefs, keptRoots, lists)
+		if err != nil {
+			return nil, err
+		}
+		if !reached {
+			return target, nil
+		}
 	}
 	if err := warnUnnamedBackupReferrers(ctx, logger, target, lists, targetOpt, targetPlatform, allowAbsentSubject); err != nil {
 		return nil, err
