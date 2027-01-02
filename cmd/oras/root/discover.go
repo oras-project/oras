@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -28,6 +29,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/term"
 
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -46,11 +48,28 @@ type discoverOptions struct {
 	option.Platform
 	option.Target
 	option.Format
-	option.Terminal
 	option.DeprecatedVerbose
 
 	artifactType string
 	depth        int
+	noTTY        bool
+}
+
+// isTerminal is a variable so that tests can replace it.
+var isTerminal = term.IsTerminal
+
+// useColors reports whether the tree is colored: when the command output, where
+// the tree is printed, is a terminal, or when --no-tty=false is given, such as
+// for a pager.
+func (opts *discoverOptions) useColors(cmd *cobra.Command) bool {
+	if opts.noTTY || opts.Debug {
+		return false
+	}
+	if cmd.Flags().Changed(option.NoTTYFlag) {
+		return true
+	}
+	out, ok := cmd.OutOrStdout().(*os.File)
+	return ok && isTerminal(int(out.Fd()))
 }
 
 func discoverCmd() *cobra.Command {
@@ -111,7 +130,6 @@ func discoverCmd() *cobra.Command {
 					return errors.New("output type can only be tree, table or json")
 				}
 			}
-			opts.DisableTTY(opts.Debug, false)
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -133,7 +151,7 @@ func discoverCmd() *cobra.Command {
 	)
 	opts.EnableDistributionSpecFlag()
 	option.ApplyFlags(&opts, cmd.Flags())
-	cmd.Flags().Lookup(option.NoTTYFlag).Usage = "disable colors"
+	cmd.Flags().BoolVar(&opts.noTTY, option.NoTTYFlag, false, "disable colors")
 	option.MarkPreview(cmd.Flags(), option.NoTTYFlag)
 	return oerrors.Command(cmd, &opts.Target)
 }
@@ -162,7 +180,7 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 		}
 	}
 
-	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.Verbose, opts.TTY != nil)
+	handler, err := display.NewDiscoverHandler(opts.Printer, opts.Format, opts.Path, opts.RawReference, desc, opts.Verbose, opts.useColors(cmd))
 	if err != nil {
 		return err
 	}
