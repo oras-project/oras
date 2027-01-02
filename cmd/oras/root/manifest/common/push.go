@@ -31,9 +31,13 @@ import (
 )
 
 // PushManifest pushes the manifest content and tags it with the reference of
-// the target options, unless the reference is empty or a digest.
+// the target options, unless the reference is empty or a digest. A
+// <name>@<digest> reference of another digest is not tagged either: it only
+// gets here from an update, where it names the manifest before the update.
 func PushManifest(ctx context.Context, target oras.Target, desc ocispec.Descriptor, content []byte, opts *option.Target) error {
-	if ref := opts.Reference; ref != "" && !contentutil.IsDigest(ref) {
+	d := opts.ReferenceDigest()
+	stale := d != "" && d != desc.Digest.String()
+	if ref := opts.Reference; ref != "" && !contentutil.IsDigest(ref) && !stale {
 		_, err := oras.TagBytes(ctx, target, desc.MediaType, content, ref)
 		return err
 	}
@@ -58,7 +62,7 @@ func TagManifest(ctx context.Context, handler metadata.TaggedHandler, target ora
 // UpdatedPath returns the path to print after an updated manifest is pushed. A
 // digest is left out because it is the digest of the original manifest.
 func UpdatedPath(opts *option.Target) string {
-	if contentutil.IsDigest(opts.Reference) {
+	if opts.ReferenceDigest() != "" {
 		return fmt.Sprintf("[%s] %s", opts.Type, opts.Path)
 	}
 	return opts.GetDisplayReference()

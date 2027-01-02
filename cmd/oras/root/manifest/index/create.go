@@ -36,7 +36,6 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/root/manifest/common"
-	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
 	"oras.land/oras/internal/docker"
 )
@@ -170,9 +169,9 @@ func createIndex(cmd *cobra.Command, opts createOptions) error {
 	if opts.outputPath == "" {
 		// pushIndex ignores a digest reference, because for "index update" it is
 		// the digest of the index before the update
-		if contentutil.IsDigest(opts.Reference) && opts.Reference != desc.Digest.String() {
+		if d := opts.ReferenceDigest(); d != "" && d != desc.Digest.String() {
 			return &oerrors.Error{
-				Err:            fmt.Errorf("the target digest %s does not match the digest %s of the created index", opts.Reference, desc.Digest),
+				Err:            fmt.Errorf("the target digest %s does not match the digest %s of the created index", d, desc.Digest),
 				Recommendation: "Remove the digest from the target to push the index without tagging it, or specify a tag instead",
 			}
 		}
