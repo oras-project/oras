@@ -797,12 +797,7 @@ func checkBackupOutput(output string, format outputFormat) error {
 		case format == outputFormatTar && fi.IsDir():
 			return errTarOutputIsDirectory(output)
 		case format == outputFormatTar:
-			// a backup opens an existing tar archive output for writing
-			fp, err := os.OpenFile(output, os.O_WRONLY, 0)
-			if err != nil {
-				return fmt.Errorf("unable to create output file %s: %w", output, err)
-			}
-			return fp.Close()
+			return checkWritableFile(output)
 		case !fi.IsDir():
 			return fmt.Errorf("failed to prepare OCI store for backup: the output path %q already exists and is not a directory", output)
 		}
@@ -867,6 +862,15 @@ func checkLayoutIndex(dir string) error {
 		return fmt.Errorf("failed to prepare OCI store for backup: failed to decode index file: %w", err)
 	}
 	return nil
+}
+
+// checkWritableFile checks write access without truncating an existing file.
+func checkWritableFile(output string) error {
+	fp, err := os.OpenFile(output, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("unable to create output file %s: %w", output, err)
+	}
+	return fp.Close()
 }
 
 // checkWritable checks that a file can be created in dir by creating and

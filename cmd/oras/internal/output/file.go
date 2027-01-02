@@ -16,6 +16,7 @@ limitations under the License.
 package output
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -42,7 +43,7 @@ import (
 //     (e.g. the directory is not writable), the error is returned and the
 //     file is left untouched.
 func WriteFile(path string, write func(io.Writer) error) error {
-	return writeFile(path, write, false)
+	return writeFile(context.Background(), path, write, fileOptions{})
 }
 
 // WriteOrOverwriteFile is like WriteFile, but an existing file that can be
@@ -52,10 +53,22 @@ func WriteFile(path string, write func(io.Writer) error) error {
 // left untouched if it fails. If overwriting the existing file fails halfway,
 // the temporary file is kept and named in the error.
 func WriteOrOverwriteFile(path string, write func(io.Writer) error) error {
-	return writeFile(path, write, true)
+	return writeFile(context.Background(), path, write, fileOptions{canOverwrite: true})
 }
 
-func writeFile(path string, write func(io.Writer) error, canOverwrite bool) error {
+// WriteFileAtomic publishes a regular file only after write, sync and close
+// succeed. With keepOld, even a file created during write is left untouched.
+func WriteFileAtomic(ctx context.Context, path string, keepOld bool, write func(io.Writer) error) error {
+	return writeFile(ctx, path, write, fileOptions{atomic: true, keepOld: keepOld})
+}
+
+type fileOptions struct {
+	canOverwrite bool
+	atomic       bool
+	keepOld      bool
+}
+
+func writeFile(ctx context.Context, path string, write func(io.Writer) error, opts fileOptions) (retErr error) {
 	target := path
 	info, err := os.Lstat(path)
 	switch {
@@ -63,9 +76,14 @@ func writeFile(path string, write func(io.Writer) error, canOverwrite bool) erro
 		info = nil
 	case err != nil:
 		return err
+	case opts.keepOld:
+		return &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
 	case info.Mode()&fs.ModeSymlink != 0:
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
+			if opts.atomic {
+				return err
+			}
 			// dangling link or a link that cannot be resolved to a path,
 			// e.g. /dev/stdout -> /proc/self/fd/1 -> pipe:[N]
 			return writeInPlace(path, write)
@@ -78,11 +96,14 @@ func writeFile(path string, write func(io.Writer) error, canOverwrite bool) erro
 	}
 
 	if info != nil && !info.Mode().IsRegular() {
+		if opts.atomic {
+			return fmt.Errorf("%q is not a regular file", path)
+		}
 		return writeInPlace(target, write)
 	}
 
 	// only an existing file can be overwritten
-	canOverwrite = canOverwrite && info != nil
+	canOverwrite := opts.canOverwrite && info != nil
 
 	// the kernel applies the umask to the requested 0666 mode
 	file, err := createTempFile(filepath.Dir(target))
@@ -105,10 +126,17 @@ func writeFile(path string, write func(io.Writer) error, canOverwrite bool) erro
 		return err
 	}
 	committed := false
+	closed := false
 	defer func() {
-		_ = file.Close()
+		if !closed {
+			if err := file.Close(); opts.atomic && err != nil {
+				retErr = errors.Join(retErr, err)
+			}
+		}
 		if !committed {
-			_ = os.Remove(file.Name())
+			if err := os.Remove(file.Name()); opts.atomic && err != nil && !errors.Is(err, fs.ErrNotExist) {
+				retErr = errors.Join(retErr, err)
+			}
 		}
 	}()
 
@@ -129,8 +157,33 @@ func writeFile(path string, write func(io.Writer) error, canOverwrite bool) erro
 			return err
 		}
 	}
+	closed = true
 	if err := file.Close(); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if opts.keepOld {
+		// Reserve the destination only once the temporary file is ready.
+		// O_EXCL lets a concurrent creator win without requiring hard links.
+		placeholder, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if !committed {
+				if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					retErr = errors.Join(retErr, err)
+				}
+			}
+		}()
+		if err := placeholder.Close(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if replaceErr == nil {
 		err := rename(file.Name(), target)
