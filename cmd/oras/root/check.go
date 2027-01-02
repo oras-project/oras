@@ -1540,16 +1540,42 @@ func readTarFile(archive, name string) ([]byte, error) {
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
+
+	var (
+		contents []byte
+		found    bool
+		regular  bool
+	)
+
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%s: %w", name, errdef.ErrNotFound)
+			if !found {
+				return nil, fmt.Errorf("%s: %w", name, errdef.ErrNotFound)
+			}
+			if !regular {
+				return nil, fmt.Errorf("%s: %w", name, errdef.ErrUnsupported)
+			}
+			return contents, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		if header.Typeflag == tar.TypeReg && path.Clean(header.Name) == name {
-			return io.ReadAll(reader)
+		if path.Clean(header.Name) != name {
+			continue
+		}
+		// The last entry wins whatever its type, as it does in oras-go's tarfs,
+		// so this reads what oci.NewFromTar reads. If that last entry is not a
+		// regular file, oci.NewFromTar reports ErrUnsupported, and so does this.
+		found = true
+		regular = header.Typeflag == tar.TypeReg
+		if !regular {
+			contents = nil
+			continue
+		}
+		contents, err = io.ReadAll(reader)
+		if err != nil {
+			return nil, err
 		}
 	}
 }
