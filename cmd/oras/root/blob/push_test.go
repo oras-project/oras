@@ -38,7 +38,10 @@ import (
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/errcode"
+	"github.com/oras-project/oras-go/v3/registry/remote/policy"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/output"
@@ -109,6 +112,84 @@ func Test_doPush_stopTrackingError(t *testing.T) {
 			err := doPush(context.Background(), tt.handler, memory.New(), desc, bytes.NewReader(content))
 			if !errors.Is(err, tt.wantErr) {
 				t.Errorf("doPush() error = %v, want %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// wrappingStatusHandler wraps the target like the progress output of a terminal
+// does, which hides that it is a repository.
+type wrappingStatusHandler struct {
+	status.DiscardHandler
+}
+
+func (wrappingStatusHandler) TrackTarget(gt oras.GraphTarget) (oras.GraphTarget, status.StopTrackTargetFunc, error) {
+	return struct{ oras.GraphTarget }{gt}, func() error { return nil }, nil
+}
+
+// Test_doPush_mirror checks that content is pushed unless the registry itself
+// has it, since a push does not go to the mirrors.
+func Test_doPush_mirror(t *testing.T) {
+	content := []byte("{}")
+	dgst := digest.FromBytes(content)
+	// serve starts a registry, which has content as kind ("blobs" or "manifests")
+	// if hasContent is true, and returns its host and a function that reports
+	// whether content was uploaded to it.
+	serve := func(t *testing.T, kind string, hasContent bool) (string, func() bool) {
+		t.Helper()
+		var uploaded atomic.Bool
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Docker-Content-Digest", dgst.String())
+			switch {
+			case r.Method == http.MethodHead && hasContent && r.URL.Path == "/v2/test/"+kind+"/"+dgst.String():
+				w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+				w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+			case r.Method == http.MethodPost:
+				w.Header().Set("Location", "/v2/test/blobs/uploads/session")
+				w.WriteHeader(http.StatusAccepted)
+			case r.Method == http.MethodPut:
+				uploaded.Store(true)
+				w.WriteHeader(http.StatusCreated)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(ts.Close)
+		return strings.TrimPrefix(ts.URL, "http://"), uploaded.Load
+	}
+
+	for _, tt := range []struct {
+		name       string
+		mediaType  string
+		kind       string
+		inRegistry bool
+		wantUpload bool
+	}{
+		{"blob only in the mirror", ocispec.MediaTypeImageLayer, "blobs", false, true},
+		{"blob in both", ocispec.MediaTypeImageLayer, "blobs", true, false},
+		{"manifest only in the mirror", ocispec.MediaTypeImageManifest, "manifests", false, true},
+		{"manifest in both", ocispec.MediaTypeImageManifest, "manifests", true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			host, uploaded := serve(t, tt.kind, tt.inRegistry)
+			mirror, uploadedToMirror := serve(t, tt.kind, true)
+			repo, err := remote.NewClientBuilder().NewRepository(&properties.Registry{
+				Reference: properties.Reference{Registry: host, Repository: "test"},
+				Transport: properties.Transport{PlainHTTP: true},
+				Mirrors:   []properties.Mirror{{Location: mirror, Transport: properties.Transport{PlainHTTP: true}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			desc := ocispec.Descriptor{MediaType: tt.mediaType, Digest: dgst, Size: int64(len(content))}
+			if err := doPush(t.Context(), wrappingStatusHandler{}, repo, desc, bytes.NewReader(content)); err != nil {
+				t.Fatalf("doPush() error = %v", err)
+			}
+			if got := uploaded(); got != tt.wantUpload {
+				t.Errorf("uploaded to the registry = %v, want %v", got, tt.wantUpload)
+			}
+			if uploadedToMirror() {
+				t.Error("uploaded to the mirror")
 			}
 		})
 	}
@@ -225,6 +306,8 @@ type fakeRepository struct {
 
 func (r fakeRepository) Blobs() registry.BlobStore { return r.blobs }
 
+func (r fakeRepository) Manifests() registry.ManifestStore { return nil }
+
 type fakeBlobStore struct {
 	registry.BlobStore
 	existing ocispec.Descriptor
@@ -274,6 +357,68 @@ func Test_pushStreamed(t *testing.T) {
 	repo.blobs = fakeBlobStore{err: errors.New("must not be called")}
 	if _, _, err = pushStreamed(ctx, repo, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageLayer, Size: -1}, bytes.NewReader(content)); err != nil {
 		t.Fatalf("pushStreamed() without a digest: error = %v", err)
+	}
+}
+
+// Test_pushStreamed_manifest checks that a manifest is looked up where it is
+// stored, apart from the blobs, and that a policy requiring signatures does not
+// refuse a new one, which cannot be signed before it is pushed.
+func Test_pushStreamed_manifest(t *testing.T) {
+	content := []byte("{}")
+	dgst := digest.FromBytes(content)
+	evaluator, err := policy.NewEvaluator(&policy.Policy{
+		Default: policy.PolicyRequirements{&policy.PRSignedBy{KeyType: "GPGKeys", KeyPath: "key.gpg"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name       string
+		kind       string
+		wantExists bool
+	}{
+		{"only a blob", "blobs", false},
+		{"only a manifest", "manifests", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var pushed atomic.Bool
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Docker-Content-Digest", dgst.String())
+				switch {
+				case r.Method == http.MethodHead && r.URL.Path == "/v2/test/"+tt.kind+"/"+dgst.String():
+					w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+					w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+				case r.Method == http.MethodPut && r.URL.Path == "/v2/test/manifests/"+dgst.String():
+					pushed.Store(true)
+					w.WriteHeader(http.StatusCreated)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer ts.Close()
+			builder := remote.NewClientBuilder()
+			builder.PolicyEvaluator = evaluator
+			repo, err := builder.NewRepository(&properties.Registry{
+				Reference: properties.Reference{Registry: strings.TrimPrefix(ts.URL, "http://"), Repository: "test"},
+				Transport: properties.Transport{PlainHTTP: true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			expected := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: dgst, Size: -1}
+			got, exists, err := pushStreamed(t.Context(), repo, expected, bytes.NewReader(content))
+			if err != nil {
+				t.Fatalf("pushStreamed() error = %v", err)
+			}
+			if exists != tt.wantExists || got.Digest != dgst || got.Size != int64(len(content)) {
+				t.Errorf("pushStreamed() = %v, %v, want exists = %v", got, exists, tt.wantExists)
+			}
+			if pushed.Load() == tt.wantExists {
+				t.Errorf("pushed = %v, want %v", pushed.Load(), !tt.wantExists)
+			}
+		})
 	}
 }
 

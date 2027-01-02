@@ -37,6 +37,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/cmd/oras/internal/output"
+	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/file"
 	"oras.land/oras/internal/manifestutil"
 )
@@ -183,7 +184,8 @@ func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.Gr
 			err = stopErr
 		}
 	}()
-	exists, err := gt.Exists(ctx, desc)
+	// t, not gt: the tracking wrapper hides the repository's stores.
+	exists, err := destinationHas(ctx, t, desc)
 	if err != nil {
 		return err
 	}
@@ -197,6 +199,30 @@ func doPush(ctx context.Context, statusHandler status.BlobPushHandler, t oras.Gr
 		return err
 	}
 	return statusHandler.OnBlobUploaded()
+}
+
+// destinationHas reports whether desc is where a push to t would store it.
+func destinationHas(ctx context.Context, t oras.GraphTarget, desc ocispec.Descriptor) (bool, error) {
+	if repo, ok := t.(remoteStores); ok {
+		return destinationStore(repo, desc.MediaType).Exists(ctx, desc)
+	}
+	return t.Exists(ctx, desc)
+}
+
+// remoteStores is implemented by remote repositories.
+type remoteStores interface {
+	Blobs() registry.BlobStore
+	Manifests() registry.ManifestStore
+}
+
+// destinationStore returns the store of repo that a push of mediaType writes to.
+// Unlike repo itself, it does not read from the mirrors, which a push does not
+// write to. It must route media types the same way Repository.Push does.
+func destinationStore(repo remoteStores, mediaType string) registry.BlobStore {
+	if contentutil.IsManifestMediaType(mediaType) {
+		return repo.Manifests()
+	}
+	return repo.Blobs()
 }
 
 // isStreamed reports whether the blob is pushed without a known size or digest,
@@ -215,16 +241,13 @@ func reportStreamed(printer *output.Printer, outputDescriptor, pretty bool, desc
 	return metadataHandler, statusHandler.OnBlobUploaded()
 }
 
-// blobResolver is implemented by remote repositories.
-type blobResolver interface {
-	Blobs() registry.BlobStore
-}
-
 // pushStreamed pushes a blob of unknown size or digest from r. When the digest
 // is known and a remote repository already has the blob, nothing is read and
-// the existing blob is reported, as for a push with a known size.
+// the existing blob is reported, as for a push with a known size. A manifest is
+// left to the push, which checks for it under the policy for writes: resolving
+// it here would require a signature that a new manifest cannot have yet.
 func pushStreamed(ctx context.Context, t oras.GraphTarget, expected ocispec.Descriptor, r io.Reader) (ocispec.Descriptor, bool, error) {
-	if repo, ok := t.(blobResolver); ok && expected.Digest != "" {
+	if repo, ok := t.(remoteStores); ok && expected.Digest != "" && !contentutil.IsManifestMediaType(expected.MediaType) {
 		existing, err := repo.Blobs().Resolve(ctx, expected.Digest.String())
 		switch {
 		case err == nil:
