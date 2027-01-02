@@ -334,6 +334,9 @@ func (opts *pushOptions) validateStdin() error {
 		if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
 			return fmt.Errorf("invalid --stdin-media-type: %w", err)
 		}
+		if opts.chunkSize != 0 && contentutil.IsManifestMediaType(opts.stdinMediaType) {
+			return errors.New("--chunk-size cannot be used with a manifest media type")
+		}
 	}
 	return nil
 }
@@ -472,6 +475,43 @@ func (opts *pushOptions) stdinDescriptor() ocispec.Descriptor {
 	}
 }
 
+// maxStdinManifestSize is the largest manifest read from stdin into memory,
+// matching maxCheckManifestSize and the default metadata limit in oras-go.
+const maxStdinManifestSize int64 = 4 * 1024 * 1024
+
+func stageManifestStdin(
+	ctx context.Context,
+	stdin io.Reader,
+	expected ocispec.Descriptor,
+	memoryStore *memory.Store,
+	statusHandler status.PushHandler,
+) (ocispec.Descriptor, error) {
+	if stdin == nil {
+		return ocispec.Descriptor{}, errors.New("stdin reader is nil")
+	}
+	if err := statusHandler.OnFileLoading(expected.Annotations[ocispec.AnnotationTitle]); err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	// Limit in-memory buffering while staging the manifest so oras.Copy uploads
+	// referenced content before pushing it and rejects incomplete manifests.
+	originalLimit := memoryStore.MaxUnsafePushBytes
+	memoryStore.MaxUnsafePushBytes = maxStdinManifestSize
+	defer func() {
+		memoryStore.MaxUnsafePushBytes = originalLimit
+	}()
+	desc, err := memoryStore.UnsafePush(ctx, expected, stdin)
+	if err != nil {
+		if errors.Is(err, errdef.ErrSizeExceedsLimit) {
+			return ocispec.Descriptor{}, &oerrors.Error{
+				Err:            err,
+				Recommendation: fmt.Sprintf("manifests streamed from stdin are limited to %d MiB; write the input to a file and push that file instead", maxStdinManifestSize>>20),
+			}
+		}
+		return ocispec.Descriptor{}, fmt.Errorf("failed to read manifest from stdin: %w", err)
+	}
+	return desc, nil
+}
+
 func pushStdin(
 	ctx context.Context,
 	stdin io.Reader,
@@ -584,10 +624,23 @@ func doPushCommand(
 	if err := validateTitlePaths(slices.Values(descs), packOpts.ConfigDescriptor, packOpts.ConfigAnnotations); err != nil {
 		return err
 	}
+	var stdinDesc ocispec.Descriptor
+	var stdinUploaded bool
+	var stdinStreamed bool
 	if hasStdin {
 		// Validate manifest metadata before consuming stdin or opening the destination.
 		if _, err := oras.PackManifest(ctx, memory.New(), opts.PackVersion, opts.artifactType, packOpts); err != nil {
 			return err
+		}
+		if contentutil.IsManifestMediaType(descs[stdinIdx].MediaType) {
+			var err error
+			stdinDesc, err = stageManifestStdin(ctx, opts.stdin, descs[stdinIdx], memoryStore, statusHandler)
+			if err != nil {
+				return err
+			}
+			descs[stdinIdx] = stdinDesc
+		} else {
+			stdinStreamed = true
 		}
 	}
 
@@ -608,9 +661,7 @@ func doPushCommand(
 	// to save potential push-scope token requests during push/copy
 	ctx = registryutil.WithScopeHint(ctx, scopeHintDst, auth.ActionPull, auth.ActionPush)
 
-	var stdinDesc ocispec.Descriptor
-	var stdinUploaded bool
-	if hasStdin {
+	if stdinStreamed {
 		// --chunk-size is only for the stream: a chunk is buffered in memory,
 		// so the files keep the default upload of the client.
 		restoreChunkSize := setChunkSize(scopeHintDst, int64(opts.chunkSize))
@@ -639,7 +690,7 @@ func doPushCommand(
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
 	copyOptions.TraverseExisting = opts.force
 	isStdinLayer := func(desc ocispec.Descriptor) bool {
-		return hasStdin && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle]
+		return stdinStreamed && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle]
 	}
 	copyOptions.OnCopySkipped = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if stdinUploaded && isStdinLayer(desc) {
