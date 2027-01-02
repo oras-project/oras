@@ -498,6 +498,14 @@ func pushStdin(
 	desc, err := unsafePusher.UnsafePush(ctx, expected, stdin)
 	if err != nil {
 		if errors.Is(err, errdef.ErrAlreadyExists) {
+			// The text progress manager only reports ongoing uploads. Report
+			// existing stdin content now, even if the manifest is already present.
+			if handler, ok := statusHandler.(*status.TextPushHandler); ok {
+				if err := handler.OnCopySkipped(ctx, desc); err != nil {
+					return ocispec.Descriptor{}, false, err
+				}
+				return desc, true, nil
+			}
 			if _, tracked := dst.(track.GraphTarget); tracked {
 				// Tracked UnsafePush already rendered StateExists in place; call
 				// PostCopy to mark desc committed so the manifest's PostCopy

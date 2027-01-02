@@ -49,6 +49,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/display/status/console"
 	oraserrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/option"
+	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/docker"
 	"oras.land/oras/internal/testutils"
@@ -1999,18 +2000,36 @@ func Test_runPush_stdin_empty(t *testing.T) {
 }
 
 func Test_runPush_stdin_alreadyExists(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "1700000000")
 	layoutDir := filepath.Join(t.TempDir(), "layout")
 	payload := "duplicate blob content"
+	suffix := " " + digest.FromString(payload).Encoded()[:12] + " dup.txt\n"
 
-	for _, tag := range []string{"v1", "v2"} {
-		if err := runPushCmdWithStdin(t,
-			strings.NewReader(payload),
+	// Exercise both a new manifest and one that is already present.
+	for i, tag := range []string{"v1", "v2", "v2"} {
+		cmd := pushCmd()
+		var statusOut strings.Builder
+		cmd.SetArgs([]string{
 			"--oci-layout",
+			"--no-tty",
+			"--annotation", "test.tag=" + tag,
 			"--stdin-name", "dup.txt",
-			layoutDir+":"+tag,
+			layoutDir + ":" + tag,
 			"-",
-		); err != nil {
+		})
+		cmd.SetIn(strings.NewReader(payload))
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(&statusOut)
+		cmd.SetContext(context.Background())
+		if err := cmd.Execute(); err != nil {
 			t.Fatalf("push %s failed: %v", tag, err)
+		}
+		want, unexpected := status.PushPromptUploaded+suffix, status.PushPromptExists+suffix
+		if i > 0 {
+			want, unexpected = unexpected, want
+		}
+		if got := statusOut.String(); strings.Count(got, want) != 1 || strings.Contains(got, unexpected) {
+			t.Errorf("push %s status = %q, want exactly one %q and no %q", tag, got, want, unexpected)
 		}
 	}
 
@@ -2018,6 +2037,30 @@ func Test_runPush_stdin_alreadyExists(t *testing.T) {
 	m2 := fetchOCIManifest(t, layoutDir, "v2")
 	if m1.Layers[0].Digest != m2.Layers[0].Digest {
 		t.Errorf("layer digests differ: %s vs %s", m1.Layers[0].Digest, m2.Layers[0].Digest)
+	}
+}
+
+func Test_pushStdin_onCopySkippedError(t *testing.T) {
+	ctx := context.Background()
+	const payload = "duplicate blob content"
+	opts := pushOptions{stdinName: "dup.txt"}
+	expected := opts.stdinDescriptor()
+	dst := memory.New()
+	desc := content.NewDescriptorFromBytes(expected.MediaType, []byte(payload))
+	if err := dst.Push(ctx, desc, strings.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+
+	wantErr := stderrors.New("write status failed")
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	if err := reader.CloseWithError(wantErr); err != nil {
+		t.Fatal(err)
+	}
+	statusHandler := status.NewTextPushHandler(output.NewPrinter(writer, io.Discard), nil)
+	_, _, err := pushStdin(ctx, strings.NewReader(payload), expected, dst, statusHandler)
+	if !stderrors.Is(err, wantErr) {
+		t.Fatalf("pushStdin() error = %v, want %v", err, wantErr)
 	}
 }
 
