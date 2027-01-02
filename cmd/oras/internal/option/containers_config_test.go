@@ -48,12 +48,10 @@ import (
 	"oras.land/oras/internal/logutil/logtest"
 )
 
-// useContainersConfig enables the containers configuration for the test and
-// loads registries.conf from the given content, with every other config file
+// useContainersConfig loads registries.conf from the given content, with every other config file
 // pointed at a missing path.
 func useContainersConfig(t *testing.T, registriesConf string) {
 	t.Helper()
-	t.Setenv(ContainersConfigEnv, "true")
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "registries.conf")
 	if err := os.WriteFile(confPath, []byte(registriesConf), 0o600); err != nil {
@@ -79,29 +77,6 @@ func setContainersConfigLoader(t *testing.T, loader func() (*remoteconfig.Config
 	original := loadContainersConfigs
 	loadContainersConfigs = loader
 	t.Cleanup(func() { loadContainersConfigs = original })
-}
-
-func TestContainersConfigEnabled(t *testing.T) {
-	tests := []struct {
-		value string
-		want  bool
-	}{
-		{"", false},
-		{"0", false},
-		{"false", false},
-		{"not-a-bool", false},
-		{"1", true},
-		{"true", true},
-		{"TRUE", true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.value, func(t *testing.T) {
-			t.Setenv(ContainersConfigEnv, tt.value)
-			if got := containersConfigEnabled(); got != tt.want {
-				t.Errorf("containersConfigEnabled() = %v, want %v", got, tt.want)
-			}
-		})
-	}
 }
 
 const rewriteRegistriesConf = `
@@ -156,19 +131,6 @@ func TestRemote_containersConfigWarningDedup(t *testing.T) {
 	}
 }
 
-func TestRemote_NewRepository_containersConfigDisabled(t *testing.T) {
-	useContainersConfig(t, rewriteRegistriesConf)
-	t.Setenv(ContainersConfigEnv, "")
-	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewRepository() error = %v", err)
-	}
-	if got, want := repo.Reference().Registry, "alias.example"; got != want {
-		t.Errorf("registry = %q, want %q: registries.conf must be ignored without %s", got, want, ContainersConfigEnv)
-	}
-}
-
 func TestRemote_containersConfigBlocked(t *testing.T) {
 	useContainersConfig(t, `
 [[registry]]
@@ -217,7 +179,6 @@ token-flow = "bogus"
 }
 
 func TestRemote_containersConfigLoadError(t *testing.T) {
-	t.Setenv(ContainersConfigEnv, "1")
 	wantErr := errors.New("bad registries.conf")
 	setContainersConfigLoader(t, func() (*remoteconfig.Configs, error) { return nil, wantErr })
 	opts := Remote{plainHTTP: plainHTTPNotSpecified}
@@ -297,7 +258,6 @@ func TestRegistryHostProperties_noRegistriesConf(t *testing.T) {
 // certs.d for host.
 func useFullContainersConfig(t *testing.T, host, registriesConf string) {
 	t.Helper()
-	t.Setenv(ContainersConfigEnv, "true")
 	dir := t.TempDir()
 	write := func(name string, content []byte) string {
 		t.Helper()
@@ -660,19 +620,6 @@ func TestApplyPrimaryTransportFlags(t *testing.T) {
 	}
 	if got := transport.Header.Values("X-Empty"); len(got) != 0 {
 		t.Errorf("Header[X-Empty] = %q, want no values", got)
-	}
-}
-
-func TestRemote_containersRegistryConfigWithoutEnv(t *testing.T) {
-	useContainersConfig(t, rewriteRegistriesConf)
-	t.Setenv(ContainersConfigEnv, "")
-	opts := Remote{containersRegistryConfig: true, plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewRepository() error = %v", err)
-	}
-	if got, want := repo.Reference().Registry, "localhost:5000"; got != want {
-		t.Errorf("registry = %q, want %q: backup/restore must read registries.conf without %s", got, want, ContainersConfigEnv)
 	}
 }
 

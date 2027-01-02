@@ -27,7 +27,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,10 +44,9 @@ import (
 	"oras.land/oras/internal/version"
 )
 
-// ContainersConfigEnv is the environment variable that enables the
-// experimental containers configuration support. When it is set to a true
-// value ("1", "true", ...), registry access is configured from the container
-// ecosystem files in their default locations, as podman and buildah are:
+// loadContainersConfigs loads the containers configuration files once per
+// process. Registry access is configured from the container ecosystem files in
+// their default locations, as podman and buildah are:
 //
 //   - registries.conf: aliases, blocked registries, location rewrites,
 //     mirrors, insecure, token-flow, referrers-api and blocked-realm-prefixes
@@ -56,19 +54,8 @@ import (
 //   - auth.json: credentials, after the oras credential store
 //   - policy.json and registries.d: pull policy and signedBy verification
 //
-// Command line flags take precedence over the files.
-const ContainersConfigEnv = "ORAS_EXPERIMENTAL_CONTAINERS_CONFIG"
-
-// containersConfigEnabled reports whether ContainersConfigEnv is set to a true
-// value.
-func containersConfigEnabled() bool {
-	enabled, _ := strconv.ParseBool(os.Getenv(ContainersConfigEnv))
-	return enabled
-}
-
-// loadContainersConfigs loads the containers configuration files once per
-// process. Missing files are skipped; a file that cannot be parsed is an
-// error.
+// Command line flags take precedence over the files. Missing files are
+// skipped; a file that cannot be parsed is an error.
 var loadContainersConfigs = sync.OnceValues(func() (*remoteconfig.Configs, error) {
 	configs, err := remoteconfig.LoadConfigs()
 	if err != nil {
@@ -172,8 +159,8 @@ func (remo *Remote) newConfiguredRegistry(registry string, common Common, logger
 // their own transport and do not receive the primary credential or --plain-http.
 func (remo *Remote) configuredClientBuilder(props *properties.Registry, common Common, logger *slog.Logger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
-		// Keep the distribution-spec token flow that oras uses without the
-		// containers configuration, for mirrors too.
+		// ClientBuilder defaults to OAuth2. Registries that only implement the
+		// distribution-spec token flow need this set explicitly, mirrors too.
 		props.Attributes.TokenFlow = properties.TokenFlowDistribution
 	}
 	// Remember registries.conf insecure before CLI flags overwrite it. A host
@@ -580,8 +567,8 @@ func splitRegistryHostPort(registry string) (host, port string) {
 // source and destination of oras cp keep their own names.
 //
 // A non-empty CLI credential is written onto props and applies only to this
-// registry. fallbackStore is containers auth.json. Without the containers
-// configuration it is nil and that file is not read.
+// registry. fallbackStore holds Docker config.json and containers auth.json, and
+// is nil when there is none or --registry-config selects the credential files.
 func (remo *Remote) newClientBuilder(props *properties.Registry, common Common, logger *slog.Logger, fallbackStore credentials.Store) (*remote.ClientBuilder, error) {
 	cred := remo.Credential()
 	downgraded := remo.insecureDowngraded(props.Reference.Registry)

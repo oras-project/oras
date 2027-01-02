@@ -51,6 +51,7 @@ import (
 	"github.com/spf13/pflag"
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/internal/logutil/logtest"
+	"oras.land/oras/internal/testutils"
 )
 
 var ts *httptest.Server
@@ -129,8 +130,16 @@ func TestMain(m *testing.M) {
 	}))
 	ts.TLS = loadTestingTLSConfig()
 	ts.StartTLS()
-	defer ts.Close()
-	os.Exit(m.Run())
+	// Keep the tests away from the containers configuration of the machine.
+	restore, err := testutils.IsolateContainersConfig()
+	if err != nil {
+		fmt.Println("Setup failed:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	restore()
+	ts.Close()
+	os.Exit(code)
 }
 
 func TestRemote_FlagsInit(_ *testing.T) {
@@ -164,7 +173,7 @@ func writeTestAuthConfig(t *testing.T, auths map[string]credentials.Credential) 
 // it as an *auth.Client.
 func newTestAuthClient(t *testing.T, opts *Remote, registry string, plainHTTP bool) (*auth.Client, error) {
 	t.Helper()
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	opts.plainHTTP = func() (bool, bool) { return plainHTTP, true }
 	reg, err := opts.NewRegistry(registry, Common{}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -1211,7 +1220,7 @@ func TestRemoteNewRegistryScopesClientCertificateToEffectiveHost(t *testing.T) {
 	defer server.Close()
 	addr := server.Listener.Addr().(*net.TCPAddr)
 
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	opts := Remote{
 		CertFilePath: clientCertPath,
 		KeyFilePath:  clientKeyPath,
@@ -2335,7 +2344,7 @@ func TestRemote_registryClient_CredentialStoreError(t *testing.T) {
 func TestRemote_headerSetsUserAgent(t *testing.T) {
 	for _, flag := range []string{"User-Agent: custom/1.0", "user-agent: custom/1.0"} {
 		t.Run(flag, func(t *testing.T) {
-			useClientBuilder(t)
+			useEmptyContainersConfig(t)
 			received := make(chan []string, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				select {

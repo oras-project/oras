@@ -19,126 +19,31 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/opencontainers/go-digest"
-	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
-	remoteconfig "github.com/oras-project/oras-go/v3/registry/remote/config"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 )
 
-// useClientBuilder selects the default ClientBuilder path by leaving the
-// containers configuration disabled.
-func useClientBuilder(t *testing.T) {
+// useEmptyContainersConfig keeps the containers configuration files of the host
+// out of the test.
+func useEmptyContainersConfig(t *testing.T) {
 	t.Helper()
-	t.Setenv(ContainersConfigEnv, "")
-}
-
-func TestRemote_containersConfigWinsOverClientBuilder(t *testing.T) {
-	useContainersConfig(t, rewriteRegistriesConf)
-	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewRepository() error = %v", err)
-	}
-	if got, want := repo.Reference().Registry, "localhost:5000"; got != want {
-		t.Errorf("registry = %q, want %q: %s must win when both variables are set", got, want, ContainersConfigEnv)
-	}
-	if got, want := repo.Reference().Repository, "real/app"; got != want {
-		t.Errorf("repository = %q, want %q", got, want)
-	}
-}
-
-func TestRemote_clientBuilderIgnoresContainersFiles(t *testing.T) {
-	useClientBuilder(t)
-	setContainersConfigLoader(t, func() (*remoteconfig.Configs, error) {
-		return nil, errors.New("containers configuration must not be loaded")
-	})
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	dockerDir := filepath.Join(home, ".docker")
-	if err := os.MkdirAll(dockerDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DOCKER_CONFIG", dockerDir)
-
-	configDir := filepath.Join(home, ".config", "containers")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "registries.conf"), []byte(rewriteRegistriesConf), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	authValue := base64.StdEncoding.EncodeToString([]byte("authuser:authpass"))
-	authJSON := fmt.Sprintf("{\"auths\":{%q:{\"auth\":%q}}}\n", "containers-auth.example", authValue)
-	if err := os.WriteFile(filepath.Join(configDir, "auth.json"), []byte(authJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var log requestLog
-	server := newBlobServer(t, true, "", &log)
-	host := serverHost(t, server)
-	hostDir := filepath.Join(configDir, "certs.d", certsDirName(host))
-	if err := os.MkdirAll(hostDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, hostDir, "client.cert", localhostClientCert)
-	writeTestFile(t, hostDir, "client.key", testingKey(localhostClientKey))
-
-	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-	repo, err := opts.NewRepository("alias.example/team/app", Common{}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewRepository() error = %v", err)
-	}
-	if got, want := repo.Reference().Registry, "alias.example"; got != want {
-		t.Errorf("registry = %q, want %q: registries.conf must not rewrite the reference", got, want)
-	}
-	client, ok := repo.Registry.Client.(*auth.Client)
-	if !ok {
-		t.Fatalf("Client = %T, want *auth.Client", repo.Registry.Client)
-	}
-	got, err := client.CredentialFunc(context.Background(), properties.Resource{Registry: "containers-auth.example"})
-	if err != nil {
-		t.Fatalf("CredentialFunc() error = %v", err)
-	}
-	if got.Username == "authuser" || got.Password == "authpass" {
-		t.Errorf("CredentialFunc() = %+v, want containers auth.json to be ignored", got)
-	}
-
-	fetchOpts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified}
-	fetchCharacterizationBlob(t, &fetchOpts, host+"/repo")
-	requests := log.all()
-	if len(requests) == 0 {
-		t.Fatal("no request reached the registry")
-	}
-	for _, r := range requests {
-		if r.clientCertificate != nil {
-			t.Error("certs.d client certificate was sent")
-		}
-	}
+	useContainersConfig(t, "")
 }
 
 func TestRemote_clientBuilderPlainHTTP(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 
 	t.Run("localhost defaults to plain HTTP", func(t *testing.T) {
 		var log requestLog
@@ -203,7 +108,7 @@ func TestRemote_clientBuilderPlainHTTP(t *testing.T) {
 }
 
 func TestRemote_clientBuilderResolveDifferentPort(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	var log requestLog
 	server := newBlobServer(t, true, "", &log)
 	u, err := url.Parse(server.URL)
@@ -238,7 +143,7 @@ func TestRemote_clientBuilderResolveDifferentPort(t *testing.T) {
 }
 
 func TestRemote_clientBuilderRegistryConfig(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	const (
 		user = "store-user"
 		pass = "store-pass"
@@ -279,7 +184,7 @@ func TestRemote_clientBuilderRegistryConfig(t *testing.T) {
 }
 
 func TestRemote_clientBuilderIdentityToken(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	const (
 		idToken     = "cli-identity-token"
 		accessToken = "issued-access-token"
@@ -344,7 +249,7 @@ func TestRemote_clientBuilderIdentityToken(t *testing.T) {
 }
 
 func TestRemote_clientBuilderDistributionTokenFlow(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	const accessToken = "dist-access"
 	var (
 		methods []string
@@ -541,7 +446,7 @@ func getRedirectedBlob(t *testing.T, opts *Remote, registry *httptest.Server) {
 // registry origin. A redirect to another origin receives neither.
 func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
 	t.Run("NewRepository", func(t *testing.T) {
-		useClientBuilder(t)
+		useEmptyContainersConfig(t)
 		registry, registryLog, redirectLog := redirectServers(t, true)
 		opts := clientCertificateFlags(t)
 		setSecretHeader(t, &opts)
@@ -550,7 +455,7 @@ func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
 	})
 
 	t.Run("NewRegistry", func(t *testing.T) {
-		useClientBuilder(t)
+		useEmptyContainersConfig(t)
 		registry, registryLog, redirectLog := redirectServers(t, true)
 		opts := clientCertificateFlags(t)
 		setSecretHeader(t, &opts)
@@ -559,7 +464,7 @@ func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
 	})
 
 	t.Run("plain HTTP header", func(t *testing.T) {
-		useClientBuilder(t)
+		useEmptyContainersConfig(t)
 		opts := Remote{plainHTTP: plainHTTPEnabled}
 		setSecretHeader(t, &opts)
 
@@ -601,24 +506,6 @@ func TestRemote_clientBuilderCrossOriginRedirect(t *testing.T) {
 			assertCrossOriginRedirect(t, registryLog, redirectLog, true)
 		})
 	})
-}
-
-func TestRemote_clientBuilderDigestReference(t *testing.T) {
-	reference := "localhost:5000/repo@" + digest.FromString("client-builder").String()
-	opts := Remote{plainHTTP: plainHTTPNotSpecified}
-
-	useClientBuilder(t)
-	_, gotErr := opts.NewRepository(reference, Common{}, slog.New(slog.DiscardHandler))
-	if gotErr == nil {
-		t.Fatal("NewRepository() error = nil, want an invalid reference")
-	}
-	if !errors.Is(gotErr, errdef.ErrInvalidReference) {
-		t.Errorf("NewRepository() error = %v, want %v", gotErr, errdef.ErrInvalidReference)
-	}
-	// The reference is quoted in front of the parse error.
-	if prefix := fmt.Sprintf("%q: ", reference); !strings.HasPrefix(gotErr.Error(), prefix) {
-		t.Errorf("NewRepository() error = %q, want prefix %q", gotErr, prefix)
-	}
 }
 
 // The default client uploads blob content over HTTP/1.1, even to a registry
@@ -665,7 +552,7 @@ func TestRemote_blobUploadUsesHTTP11(t *testing.T) {
 			server.StartTLS()
 			defer server.Close()
 
-			useClientBuilder(t)
+			useEmptyContainersConfig(t)
 			opts := Remote{Insecure: true, plainHTTP: plainHTTPNotSpecified}
 			repo, err := opts.NewRepository(serverHost(t, server)+"/repo", Common{}, slog.New(slog.DiscardHandler))
 			if err != nil {
@@ -700,7 +587,7 @@ func TestRemote_blobUploadUsesHTTP11(t *testing.T) {
 }
 
 func TestRemote_clientBuilderInsecureFallsBackToPlainHTTP(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 
 	tests := []struct {
 		name       string
@@ -788,7 +675,7 @@ func TestRemote_clientBuilderInsecureFallsBackToPlainHTTP(t *testing.T) {
 }
 
 func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	const user, pass = "fallback-user", "fallback-pass"
 	newAuthServer := func(t *testing.T, gotAuth *string) string {
 		t.Helper()
@@ -866,7 +753,7 @@ func TestRemote_insecureFallbackRefusesCredentials(t *testing.T) {
 // is given: Authorization, other headers that carry secrets such as Cookie and
 // Proxy-Authorization, and custom headers that cannot be recognized.
 func TestRemote_insecureFallbackRefusesHeaders(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	for _, header := range []struct{ name, value string }{
 		{"Authorization", "Bearer manual-token"},
 		{"Cookie", "session=secret"},
@@ -919,7 +806,7 @@ func TestRemote_insecureFallbackRefusesHeaders(t *testing.T) {
 // Localhost already defaults to plain HTTP, so --insecure there is not a
 // downgrade: no warning, and credentials are still sent.
 func TestRemote_insecureLocalhostSendsCredentials(t *testing.T) {
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	const user, pass = "local-user", "local-pass"
 	var gotAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

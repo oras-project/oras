@@ -37,7 +37,7 @@ import (
 // exchange the registry negotiated.
 func negotiate(t *testing.T, remo *Remote, serverCurves []tls.CurveID) (tls.CurveID, error) {
 	t.Helper()
-	useClientBuilder(t)
+	useEmptyContainersConfig(t)
 	var negotiated tls.CurveID
 	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		negotiated = r.TLS.CurveID
@@ -155,7 +155,7 @@ func TestRemote_tlsKeyExchange_clients(t *testing.T) {
 			t.Helper()
 			useContainersConfig(t, "")
 		}},
-		{"client builder", useClientBuilder},
+		{"client builder", useEmptyContainersConfig},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			mode.setup(t)
