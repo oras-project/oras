@@ -1467,24 +1467,41 @@ func newCheckLayout(layoutPath string) (*checkLayout, error) {
 // A digest that is not listed in the top-level index, such as a manifest nested
 // in an index, is looked up in the blob storage.
 func (l *checkLayout) Resolve(ctx context.Context, reference string) (ocispec.Descriptor, error) {
+	// A digest reference is resolved by digest only. A manifest whose ref.name
+	// annotation happens to look like a digest must not shadow the content the
+	// caller pinned: that content may be missing or corrupt.
+	if dgst, ok := digestReference(reference); ok {
+		// The last match wins, as it does when oras-go loads the index.
+		for i := len(l.manifests) - 1; i >= 0; i-- {
+			if l.manifests[i].Digest == dgst {
+				return l.manifests[i], nil
+			}
+		}
+		return l.resolveBlob(ctx, dgst)
+	}
 	// The last match wins, as it does when oras-go loads the index.
 	for i := len(l.manifests) - 1; i >= 0; i-- {
 		desc := l.manifests[i]
-		if desc.Digest.String() == reference || desc.Annotations[ocispec.AnnotationRefName] == reference {
+		if desc.Annotations[ocispec.AnnotationRefName] == reference {
 			return desc, nil
 		}
 	}
+	return ocispec.Descriptor{}, fmt.Errorf("%s: %w", reference, errdef.ErrNotFound)
+}
+
+// digestReference returns the digest named by reference, either as a bare
+// digest or in the form of <name>@<digest>. An --oci-layout-path reference in
+// the latter form is not split when it is parsed.
+func digestReference(reference string) (digest.Digest, bool) {
 	if dgst, err := digest.Parse(reference); err == nil {
-		return l.resolveBlob(ctx, dgst)
+		return dgst, true
 	}
-	// An --oci-layout-path reference in the form of <name>@<digest> is not
-	// split when it is parsed.
 	if idx := strings.LastIndex(reference, "@"); idx > 0 {
 		if dgst, err := digest.Parse(reference[idx+1:]); err == nil {
-			return l.Resolve(ctx, dgst.String())
+			return dgst, true
 		}
 	}
-	return ocispec.Descriptor{}, fmt.Errorf("%s: %w", reference, errdef.ErrNotFound)
+	return "", false
 }
 
 // resolveBlob builds a descriptor for a blob that the top-level index does not

@@ -1131,6 +1131,59 @@ func Test_checkLayout_resolveDuplicateTag(t *testing.T) {
 	wantFailure(t, out, err, "Missing")
 }
 
+func Test_checkLayout_resolveDigestNotShadowedByRefName(t *testing.T) {
+	pinned := digest.FromBytes([]byte("pinned manifest that is not stored"))
+	for _, tc := range []struct {
+		name string
+		ref  string
+	}{
+		{"bare digest", pinned.String()},
+		{"name@digest", "repo@" + pinned.String()},
+	} {
+		t.Run(tc.name+"/missing", func(t *testing.T) {
+			b := newLayoutBuilder(t)
+			decoy, _ := b.image(nil, b.blob(testLayerType, []byte("decoy")))
+			b.tag(decoy, tc.ref)
+			for name, path := range map[string]string{"directory": b.dir, "tar archive": b.tarball()} {
+				layout, err := newCheckLayout(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ref := range []string{pinned.String(), "repo@" + pinned.String()} {
+					if got, err := layout.Resolve(context.Background(), ref); err == nil {
+						t.Errorf("%s: Resolve(%q) = %s, want the missing digest %s, not the decoy %s", name, ref, got.Digest, pinned, decoy.Digest)
+					}
+				}
+				if out, err := runLayoutCheck(t, path, pinned.String(), nil); err == nil {
+					t.Errorf("%s: check of %s passed, want a failure\n%s", name, pinned, out)
+				}
+			}
+		})
+		t.Run(tc.name+"/corrupt", func(t *testing.T) {
+			b := newLayoutBuilder(t)
+			decoy, _ := b.image(nil, b.blob(testLayerType, []byte("decoy")))
+			b.writeBlob(ocispec.Descriptor{Digest: pinned}, []byte("not the pinned manifest"))
+			b.tag(decoy, tc.ref)
+			for name, path := range map[string]string{"directory": b.dir, "tar archive": b.tarball()} {
+				layout, err := newCheckLayout(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ref := range []string{pinned.String(), "repo@" + pinned.String()} {
+					got, err := layout.Resolve(context.Background(), ref)
+					if err == nil && got.Digest != pinned {
+						t.Errorf("%s: Resolve(%q) = %s, want the decoy %s not to match", name, ref, got.Digest, decoy.Digest)
+					}
+				}
+				out, err := runLayoutCheck(t, path, pinned.String(), nil)
+				if err == nil {
+					t.Errorf("%s: check of %s passed, want a failure\n%s", name, pinned, out)
+				}
+			}
+		})
+	}
+}
+
 func Test_checkLayout_resolveImageConfig(t *testing.T) {
 	b := newLayoutBuilder(t)
 	// An image config has a config field too, but it is not a manifest.
