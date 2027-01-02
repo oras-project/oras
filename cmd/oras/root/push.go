@@ -472,6 +472,24 @@ func (opts *pushOptions) stdinDescriptor() ocispec.Descriptor {
 	}
 }
 
+// stageStdinManifest makes a manifest available to the same graph copy used
+// for manifest files, so its dependencies are checked before it is uploaded.
+func stageStdinManifest(ctx context.Context, stdin io.Reader, desc ocispec.Descriptor, store *memory.Store, statusHandler status.PushHandler) (ocispec.Descriptor, error) {
+	if stdin == nil {
+		return ocispec.Descriptor{}, errors.New("stdin reader is nil")
+	}
+	if err := statusHandler.OnFileLoading(desc.Annotations[ocispec.AnnotationTitle]); err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	// Match the default registry manifest limit.
+	store.MaxUnsafePushBytes = 4 << 20
+	desc, err := store.UnsafePush(ctx, desc, stdin)
+	if err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("failed to read manifest from stdin: %w", err)
+	}
+	return desc, nil
+}
+
 func pushStdin(
 	ctx context.Context,
 	stdin io.Reader,
@@ -565,6 +583,8 @@ func doPushCommand(
 ) error {
 	regularRefs, stdinIdx := splitStdinFileRef(opts.FileRefs)
 	hasStdin := stdinIdx >= 0
+	manifestStdin := hasStdin && contentutil.IsManifestMediaType(opts.stdinMediaType)
+	streamStdin := hasStdin && !manifestStdin
 	if hasStdin && opts.titledConfig != nil && sameTitlePath(opts.stdinName, opts.titledConfig.title) {
 		return fmt.Errorf("layer %q has the same name as the %q title", opts.stdinName, option.AnnotationConfig)
 	}
@@ -590,6 +610,13 @@ func doPushCommand(
 			return err
 		}
 	}
+	if manifestStdin {
+		var err error
+		descs[stdinIdx], err = stageStdinManifest(ctx, opts.stdin, descs[stdinIdx], memoryStore, statusHandler)
+		if err != nil {
+			return err
+		}
+	}
 
 	// prepare push
 	originalDst, err := newTarget()
@@ -610,7 +637,7 @@ func doPushCommand(
 
 	var stdinDesc ocispec.Descriptor
 	var stdinUploaded bool
-	if hasStdin {
+	if streamStdin {
 		// --chunk-size is only for the stream: a chunk is buffered in memory,
 		// so the files keep the default upload of the client.
 		restoreChunkSize := setChunkSize(scopeHintDst, int64(opts.chunkSize))
@@ -637,9 +664,15 @@ func doPushCommand(
 
 	copyOptions := oras.DefaultCopyOptions
 	copyOptions.Concurrency = opts.Concurrency.Concurrency
-	copyOptions.TraverseExisting = opts.force
+	copyOptions.TraverseExisting = opts.force || manifestStdin
+	copySrc := union
+	if manifestStdin {
+		// A referenced manifest may already be available only at the destination.
+		// Traverse it too, including manifests left by earlier partial uploads.
+		copySrc = contentutil.MultiReadOnlyTarget(union, originalDst)
+	}
 	isStdinLayer := func(desc ocispec.Descriptor) bool {
-		return hasStdin && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle]
+		return streamStdin && desc.Digest == stdinDesc.Digest && desc.Annotations[ocispec.AnnotationTitle] == stdinDesc.Annotations[ocispec.AnnotationTitle]
 	}
 	copyOptions.OnCopySkipped = func(ctx context.Context, desc ocispec.Descriptor) error {
 		if stdinUploaded && isStdinLayer(desc) {
@@ -656,9 +689,9 @@ func doPushCommand(
 	copyOptions.PostCopy = statusHandler.PostCopy
 	copyWithScopeHint := func(root ocispec.Descriptor) error {
 		if tag := opts.Reference; tag == "" {
-			err = oras.CopyGraph(ctx, union, dst, root, copyOptions.CopyGraphOptions)
+			err = oras.CopyGraph(ctx, copySrc, dst, root, copyOptions.CopyGraphOptions)
 		} else {
-			_, err = oras.Copy(ctx, union, root.Digest.String(), dst, tag, copyOptions)
+			_, err = oras.Copy(ctx, copySrc, root.Digest.String(), dst, tag, copyOptions)
 		}
 		return oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 	}

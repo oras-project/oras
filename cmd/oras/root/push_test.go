@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	oras "github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
@@ -1905,6 +1906,137 @@ func Test_runPush_stdin_defaultMediaType(t *testing.T) {
 	}
 	if manifest.Layers[0].MediaType != ocispec.MediaTypeImageLayer {
 		t.Errorf("layer mediaType = %q, want %q", manifest.Layers[0].MediaType, ocispec.MediaTypeImageLayer)
+	}
+}
+
+func Test_doPushCommand_stdin_manifestMediaType(t *testing.T) {
+	ctx := t.Context()
+	layerPath := filepath.Join(t.TempDir(), "layer.txt")
+	layerContent := []byte("manifest layer")
+	if err := os.WriteFile(layerPath, layerContent, 0600); err != nil {
+		t.Fatal(err)
+	}
+	layer := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, layerContent)
+	manifestJSON, err := json.Marshal(ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    ocispec.DescriptorEmptyJSON,
+		Layers:    []ocispec.Descriptor{layer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, manifestJSON)
+	indexJSON, err := json.Marshal(ocispec.Index{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageIndex,
+		Manifests: []ocispec.Descriptor{manifest},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tty=%t", tty), func(t *testing.T) {
+			dst, err := oci.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				tag       string
+				mediaType string
+				payload   []byte
+				files     []string
+				force     bool
+			}{
+				{"manifest", ocispec.MediaTypeImageManifest, manifestJSON, []string{layerPath}, false},
+				{"manifest-again", ocispec.MediaTypeImageManifest, manifestJSON, nil, true},
+				{"index", ocispec.MediaTypeImageIndex, indexJSON, nil, false},
+				{"index-again", ocispec.MediaTypeImageIndex, indexJSON, nil, true},
+			} {
+				t.Run(tc.tag, func(t *testing.T) {
+					store, err := file.New("")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer store.Close()
+					memoryStore := memory.New()
+					union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+					statusHandler := status.NewTextPushHandler(output.NewPrinter(io.Discard, io.Discard), union)
+					if tty {
+						device, err := os.Create(filepath.Join(t.TempDir(), "tty"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer device.Close()
+						statusHandler = status.NewTTYPushHandler(console.NewFileTerminal(device), union)
+					}
+					opts := &pushOptions{stdinName: "stdin.json", stdinMediaType: tc.mediaType, stdin: bytes.NewReader(tc.payload), force: tc.force}
+					opts.FileRefs = append([]string{"-"}, tc.files...)
+					opts.Reference = tc.tag
+					opts.PackVersion = oras.PackManifestVersion1_1
+					opts.artifactType = "application/example"
+					if err := doPushCommand(ctx, opts, oras.PackManifestOptions{}, store, memoryStore, union, statusHandler,
+						&displaytest.RecordingPushMetadataHandler{Recorder: &displaytest.CallRecorder{}},
+						func() (oras.GraphTarget, error) { return dst, nil }); err != nil {
+						t.Fatal(err)
+					}
+					root, err := dst.Resolve(ctx, tc.tag)
+					if err != nil {
+						t.Fatal(err)
+					}
+					children, err := content.Successors(ctx, dst, root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(children) != 2+len(tc.files) || children[1].Digest != digest.FromBytes(tc.payload) || children[1].MediaType != tc.mediaType || children[1].Annotations[ocispec.AnnotationTitle] != opts.stdinName {
+						t.Fatalf("unexpected manifest successors: %+v", children)
+					}
+					report, err := oras.VerifyGraph(ctx, dst, root, oras.DefaultVerifyGraphOptions)
+					if err != nil || !report.OK() {
+						t.Fatalf("verify graph: %+v, %v", report, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func Test_runPush_stdin_manifestMissingLayer(t *testing.T) {
+	ctx := t.Context()
+	layer := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, []byte("missing layer"))
+	payload, err := json.Marshal(ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    ocispec.DescriptorEmptyJSON,
+		Layers:    []ocispec.Descriptor{layer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, payload)
+	layout := t.TempDir()
+	dst, err := oci.New(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, existing := range []bool{false, true} {
+		if existing {
+			// Older streaming code could leave the incomplete manifest behind.
+			if err := dst.Push(ctx, manifest, bytes.NewReader(payload)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := runPushCmdWithStdin(t, bytes.NewReader(payload), "--oci-layout", layout+":broken", "-", "--stdin-name", "manifest.json", "--stdin-media-type", manifest.MediaType)
+		if !stderrors.Is(err, errdef.ErrNotFound) || !strings.Contains(err.Error(), layer.Digest.String()) {
+			t.Fatalf("existing=%t: error = %v, want missing layer %s", existing, err, layer.Digest)
+		}
+		fresh, err := oci.New(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fresh.Resolve(ctx, "broken"); !stderrors.Is(err, errdef.ErrNotFound) {
+			t.Fatalf("resolve broken: %v, want not found", err)
+		}
 	}
 }
 

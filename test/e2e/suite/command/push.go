@@ -957,6 +957,25 @@ var _ = Describe("Remote registry users:", func() {
 	When("pushing from stdin", func() {
 		tag := "stdin-e2e"
 
+		It("should push an OCI manifest from stdin to a Distribution registry", func() {
+			repo := pushTestRepo("stdin-manifest")
+			ref := RegistryRef(Host, repo, tag)
+			payload := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`
+
+			ORAS("push", ref, "-", "--stdin-name", "manifest.json", "--stdin-media-type", ocispec.MediaTypeImageManifest).
+				WithInput(strings.NewReader(payload)).
+				Exec()
+
+			var root ocispec.Manifest
+			fetched := ORAS("manifest", "fetch", ref).Exec().Out.Contents()
+			Expect(json.Unmarshal(fetched, &root)).To(Succeed())
+			Expect(root.Layers).To(HaveLen(1))
+			Expect(root.Layers[0].MediaType).To(Equal(ocispec.MediaTypeImageManifest))
+			Expect(root.Layers[0].Digest).To(Equal(digest.FromString(payload)))
+			child := RegistryRef(Host, repo, root.Layers[0].Digest.String())
+			Expect(ORAS("manifest", "fetch", child).Exec().Out.Contents()).To(MatchJSON(payload))
+		})
+
 		It("should push from stdin and pull back with matching content", func() {
 			repo := pushTestRepo("stdin-roundtrip")
 			ref := RegistryRef(ZOTHost, repo, tag)
