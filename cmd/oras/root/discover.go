@@ -154,7 +154,7 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	desc, err := oras.Resolve(ctx, repo, opts.Reference, resolveOpts)
 	if err != nil {
 		var warning string
-		if desc, warning, err = findAbsentSubject(ctx, repo, opts.Reference, resolveOpts, err, 0); err != nil {
+		if desc, warning, err = findAbsentSubject(ctx, repo, absentSubjectReference(opts.Target), resolveOpts, err, 0); err != nil {
 			return err
 		}
 		if warning != "" {
@@ -166,11 +166,22 @@ func runDiscover(cmd *cobra.Command, opts *discoverOptions) error {
 	if err != nil {
 		return err
 	}
-	discoverTarget, err := scopeBackupReferrers(ctx, logger, repo, opts.Target, opts.Platform.Platform)
+	discoverTarget, err := scopeBackupReferrers(ctx, logger, repo, opts.Target, opts.Platform.Platform, true)
 	if err != nil {
 		return err
 	}
 	return doDiscover(ctx, discoverTarget, desc, opts.artifactType, opts.depth, handler)
+}
+
+// absentSubjectReference returns the digest reference for findAbsentSubject.
+// With --oci-layout-path, a <name>@<digest> reference is not split when parsed.
+func absentSubjectReference(target option.Target) string {
+	if target.Type == option.TargetTypeOCILayout && !target.IsOCILayout {
+		if _, dgst, ok := option.SplitNameDigest(target.Reference); ok {
+			return dgst
+		}
+	}
+	return target.Reference
 }
 
 // findAbsentSubject returns the descriptor of a subject that is not in repo

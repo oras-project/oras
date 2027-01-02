@@ -21,13 +21,19 @@ import (
 	"oras.land/oras/internal/contentutil"
 )
 
-// nameDigest returns the digest of a <name>@<digest> reference. An
-// --oci-layout-path reference is not split when it is parsed, so it can still
-// name a tag that is stored in the layout as is.
-func nameDigest(reference string) (string, bool) {
+// SplitNameDigest splits a <name>@<digest> reference into its name and digest.
+// An --oci-layout-path reference is not split when it is parsed, so it can
+// still name a tag that is stored in the layout as is.
+func SplitNameDigest(reference string) (name, dgst string, ok bool) {
 	idx := strings.LastIndex(reference, "@")
 	if idx <= 0 || !contentutil.IsDigest(reference[idx+1:]) {
-		return "", false
+		return "", "", false
 	}
-	return reference[idx+1:], true
+	return reference[:idx], reference[idx+1:], true
+}
+
+// nameDigest returns the digest of a <name>@<digest> reference.
+func nameDigest(reference string) (string, bool) {
+	_, dgst, ok := SplitNameDigest(reference)
+	return dgst, ok
 }
