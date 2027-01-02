@@ -334,6 +334,9 @@ func (opts *pushOptions) validateStdin() error {
 		if err := manifestutil.ValidateMediaType(opts.stdinMediaType); err != nil {
 			return fmt.Errorf("invalid --stdin-media-type: %w", err)
 		}
+		if opts.chunkSize != 0 && contentutil.IsManifestMediaType(opts.stdinMediaType) {
+			return errors.New("--chunk-size cannot be used with a manifest media type")
+		}
 	}
 	return nil
 }
@@ -501,7 +504,7 @@ func stageManifestStdin(
 		if errors.Is(err, errdef.ErrSizeExceedsLimit) {
 			return ocispec.Descriptor{}, &oerrors.Error{
 				Err:            err,
-				Recommendation: "manifests streamed from stdin are limited to 4 MiB; write the input to a file and push that file instead",
+				Recommendation: fmt.Sprintf("manifests streamed from stdin are limited to %d MiB; write the input to a file and push that file instead", maxStdinManifestSize>>20),
 			}
 		}
 		return ocispec.Descriptor{}, fmt.Errorf("failed to read manifest from stdin: %w", err)

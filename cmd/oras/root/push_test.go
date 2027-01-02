@@ -904,6 +904,10 @@ func Test_pushOptions_Validate(t *testing.T) {
 		{"chunk size with stdin", []modify{stdin, func(o *pushOptions) { o.chunkSize = 64 << 20 }}, ""},
 		{"chunk size without stdin", []modify{func(o *pushOptions) { o.chunkSize = 64 << 20 }},
 			`--chunk-size requires "-" as a file argument`},
+		{"chunk size with manifest media type", []modify{stdin, func(o *pushOptions) {
+			o.chunkSize = 64 << 20
+			o.stdinMediaType = ocispec.MediaTypeImageManifest
+		}}, "--chunk-size cannot be used with a manifest media type"},
 		{"stdin without name", []modify{stdin, func(o *pushOptions) { o.stdinName = "" }},
 			`stdin input ("-") requires a name`},
 		{"stdin with absolute name", []modify{stdin, func(o *pushOptions) { o.stdinName = file }},
@@ -2115,6 +2119,11 @@ func Test_pushCmd_stdin_validation(t *testing.T) {
 			name:    "invalid stdin media type",
 			args:    []string{"--stdin-name", "a.txt", "--stdin-media-type", "not a media type", "localhost:5000/test:v1", "-"},
 			wantErr: "invalid --stdin-media-type",
+		},
+		{
+			name:    "chunk-size with manifest media type",
+			args:    []string{"--chunk-size", "64MiB", "--stdin-name", "m.json", "--stdin-media-type", ocispec.MediaTypeImageManifest, "localhost:5000/test:v1", "-"},
+			wantErr: "--chunk-size cannot be used with a manifest media type",
 		},
 		{
 			name:    "absolute stdin name rejected",
