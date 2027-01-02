@@ -16,9 +16,11 @@ limitations under the License.
 package index
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/opencontainers/go-digest"
@@ -63,6 +65,8 @@ func updateCmd() *cobra.Command {
 Use --annotation to set or overwrite annotations of the index. Annotations that are not specified are preserved. Unlike --artifact-type="", which removes the artifact type, --annotation "key=" sets the annotation to an empty value and does not remove it. Use --remove-annotation to remove annotations by key. Annotations are only supported on OCI image indexes
 
 When using --merge, only the manifests of the merged index are added. Its annotations are not merged
+
+If the index does not change, for example because a manifest to add is already in the index, it is not pushed again and its digest stays the same
 `,
 		Example: `  # Remove a manifest and add two manifests from an index tagged 'v1'. The tag will point to the updated index
   oras manifest index update localhost:5000/hello:v1 --add linux-amd64 --add linux-arm64 --remove sha256:99e4703fbf30916f549cd6bfa9cdbab614b5392fbe64fdee971359a77073cdf9
@@ -137,8 +141,8 @@ When using --merge, only the manifests of the merged index are added. Its annota
 func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	// if no update flag is used and the index is neither tagged nor output, do
 	// nothing
-	changed := updateFlagsUsed(cmd.Flags())
-	if !changed && len(opts.tags) == 0 && opts.outputPath == "" {
+	tagOrOutput := len(opts.tags) != 0 || opts.outputPath != ""
+	if !updateFlagsUsed(cmd.Flags()) && !tagOrOutput {
 		_ = opts.Printer.Println("Nothing to update as no change is requested")
 		return nil
 	}
@@ -156,7 +160,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 		}
 	}
 	displayStatus, displayMetadata, displayContent := display.NewManifestIndexUpdateHandler(opts.outputPath, opts.Printer, opts.Pretty.Pretty)
-	index, indexBytes, err := fetchIndex(ctx, displayStatus, contentutil.TagSource(target), opts.Reference)
+	index, original, err := fetchIndex(ctx, displayStatus, contentutil.TagSource(target), opts.Reference)
 	if err != nil {
 		return err
 	}
@@ -168,7 +172,7 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err := updateAnnotations(&index, &opts.AnnotationUpdate); err != nil {
 		return err
 	}
-	manifests, err := parseEntries(indexBytes)
+	manifests, err := parseEntries(original)
 	if err != nil {
 		return err
 	}
@@ -185,22 +189,32 @@ func updateIndex(cmd *cobra.Command, opts updateOptions) error {
 	if err != nil {
 		return err
 	}
+	updated, err := repackIndex(original, index, manifests)
+	if err != nil {
+		return err
+	}
+	changed := !bytes.Equal(updated, original)
+	desc := content.NewDescriptorFromBytes(index.MediaType, updated)
 	if changed {
-		// an unchanged index is not repacked, which could change its digest
-		if indexBytes, err = repackIndex(indexBytes, index, manifests, cmd.Flags()); err != nil {
+		if err := displayStatus.OnIndexPacked(desc); err != nil {
+			return err
+		}
+	} else if !tagOrOutput {
+		if err := opts.Printer.Println("Nothing to update as the index is unchanged"); err != nil {
 			return err
 		}
 	}
-	desc := content.NewDescriptorFromBytes(index.MediaType, indexBytes)
-	if err := displayStatus.OnIndexPacked(desc); err != nil {
-		return err
-	}
 	path := common.UpdatedPath(&opts.Target)
-	if err := displayContent.OnContentCreated(indexBytes); err != nil {
+	if err := displayContent.OnContentCreated(updated); err != nil {
 		return err
 	}
 	if opts.outputPath == "" {
-		if err := pushIndex(ctx, displayStatus, displayMetadata, target, desc, indexBytes, &opts.Target, opts.tags, path); err != nil {
+		if changed {
+			err = pushIndex(ctx, displayStatus, displayMetadata, target, desc, updated, &opts.Target, opts.tags, path)
+		} else {
+			err = common.TagManifest(ctx, displayMetadata, target, desc, updated, &opts.Target, opts.tags)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -236,15 +250,34 @@ func fetchIndex(ctx context.Context, handler status.ManifestIndexUpdateHandler, 
 	return index, content, nil
 }
 
-// repackIndex returns indexBytes with the fields that the update flags change
-// taken from index and manifests. The other fields are kept as they are,
-// including those that ocispec.Index does not define.
-func repackIndex(indexBytes []byte, index ocispec.Index, manifests []indexEntry, flags *pflag.FlagSet) ([]byte, error) {
+// repackIndex returns indexBytes with the artifact type, manifests and
+// annotations that differ taken from index and manifests. The other fields are
+// kept as they are, including those that ocispec.Index does not define. If
+// nothing differs, indexBytes is returned, since repacking it could change its
+// digest.
+func repackIndex(indexBytes []byte, index ocispec.Index, manifests []indexEntry) ([]byte, error) {
+	var original ocispec.Index
+	if err := json.Unmarshal(indexBytes, &original); err != nil {
+		return nil, err
+	}
+	originalManifests, err := parseEntries(indexBytes)
+	if err != nil {
+		return nil, err
+	}
+	sameArtifactType := index.ArtifactType == original.ArtifactType
+	sameManifests := slices.EqualFunc(manifests, originalManifests, func(a, b indexEntry) bool {
+		return bytes.Equal(a.raw, b.raw)
+	})
+	sameAnnotations := maps.Equal(index.Annotations, original.Annotations)
+	if sameArtifactType && sameManifests && sameAnnotations {
+		return indexBytes, nil
+	}
+
 	raw, err := parseRawIndex(indexBytes)
 	if err != nil {
 		return nil, err
 	}
-	if flags.Changed("artifact-type") {
+	if !sameArtifactType {
 		if index.ArtifactType == "" {
 			raw.remove("artifactType")
 		} else {
@@ -255,14 +288,14 @@ func repackIndex(indexBytes []byte, index ocispec.Index, manifests []indexEntry,
 			raw.set("artifactType", value)
 		}
 	}
-	if flags.Changed("add") || flags.Changed("remove") || flags.Changed("merge") {
+	if !sameManifests {
 		value, err := marshalEntries(manifests)
 		if err != nil {
 			return nil, err
 		}
 		raw.set("manifests", value)
 	}
-	if flags.Changed("annotation") || flags.Changed("remove-annotation") {
+	if !sameAnnotations {
 		if len(index.Annotations) == 0 {
 			raw.remove("annotations")
 		} else {

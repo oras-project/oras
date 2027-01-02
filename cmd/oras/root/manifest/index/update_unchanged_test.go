@@ -18,11 +18,14 @@ package index
 import (
 	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content/oci"
@@ -122,5 +125,134 @@ func Test_updateCmd_nothingToUpdate(t *testing.T) {
 	}
 	if want := "Nothing to update"; !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want it to contain %q", out.String(), want)
+	}
+}
+
+// indentedIndex returns an index as "docker buildx imagetools create" writes
+// it, so that repacking it changes its digest.
+func indentedIndex(t *testing.T, tags ...string) string {
+	t.Helper()
+	entries := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		entries = append(entries, fmt.Sprintf(`    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "%s",
+      "size": %d
+    }`, resolveTag(t, tag).Digest, resolveTag(t, tag).Size))
+	}
+	return `{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.index.v1+json",
+  "artifactType": "application/vnd.example",
+  "manifests": [
+` + strings.Join(entries, ",\n") + `
+  ],
+  "annotations": {
+    "version": "v1",
+    "source": "ci"
+  }
+}`
+}
+
+// resolveTag resolves a tag in the OCI layout "layout".
+func resolveTag(t *testing.T, tag string) ocispec.Descriptor {
+	t.Helper()
+	store, err := oci.New("layout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := store.Resolve(t.Context(), tag)
+	if err != nil {
+		t.Fatalf("failed to resolve %s: %v", tag, err)
+	}
+	return desc
+}
+
+func Test_updateCmd_flagsWithoutEffect(t *testing.T) {
+	tests := []struct {
+		name  string
+		flags []string
+	}{
+		{"same annotation", []string{"--annotation", "version=v1"}},
+		{"same artifact type", []string{"--artifact-type", "application/vnd.example"}},
+		{"add a listed manifest", []string{"--add", "amd"}},
+		{"merge listed manifests", []string{"--merge", "other"}},
+		{"all", []string{"--annotation", "source=ci", "--artifact-type", "application/vnd.example", "--add", "arm", "--merge", "other"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			prepareManifests(t, "amd", "arm")
+			source := indentedIndex(t, "amd", "arm")
+			tagIndex(t, source, "v1")
+			tagIndex(t, indentedIndex(t, "arm"), "other")
+			want := digest.FromString(source)
+
+			var out bytes.Buffer
+			cmd := updateCmd()
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs(append([]string{"--oci-layout", "layout:v1"}, tt.flags...))
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("updateCmd() error = %v", err)
+			}
+			if got := resolveTag(t, "v1").Digest; got != want {
+				t.Errorf("v1 digest = %s, want %s", got, want)
+			}
+			for _, text := range []string{"Nothing to update as the index is unchanged", "Digest: " + want.String()} {
+				if !strings.Contains(out.String(), text) {
+					t.Errorf("output = %q, want it to contain %q", out.String(), text)
+				}
+			}
+
+			if err := runUpdate(append([]string{"--oci-layout", "layout:v1", "--tag", "v2"}, tt.flags...)); err != nil {
+				t.Fatalf("updateCmd() with --tag error = %v", err)
+			}
+			if got := resolveTag(t, "v2").Digest; got != want {
+				t.Errorf("v2 digest = %s, want %s", got, want)
+			}
+			if got := updatedIndex(t, tt.flags...); got != source {
+				t.Errorf("output = %s, want %s", got, source)
+			}
+		})
+	}
+}
+
+func Test_updateCmd_replacedManifestIsChange(t *testing.T) {
+	t.Chdir(t.TempDir())
+	d := prepareManifests(t, "amd", "arm")
+	tagIndex(t, indentedIndex(t, "amd"), "v1")
+	tagIndex(t, indentedIndex(t, "arm"), "other")
+	// the number of manifests stays the same
+	if err := runUpdate([]string{"--oci-layout", "layout:v1", "--remove", d["amd"].String(), "--merge", "other"}); err != nil {
+		t.Fatalf("updateCmd() error = %v", err)
+	}
+	assertDigests(t, indexDigests(t, "v1"), d["arm"])
+}
+
+func Test_updateCmd_unchangedIndexIsNotPushed(t *testing.T) {
+	const source = `{ "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [], "annotations": { "version": "v1" } }`
+	var writes []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writes = append(writes, r.Method+" "+r.URL.Path)
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+		w.Header().Set("Docker-Content-Digest", digest.FromString(source).String())
+		w.Header().Set("Content-Length", fmt.Sprint(len(source)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(source))
+		}
+	}))
+	defer server.Close()
+
+	reference := strings.TrimPrefix(server.URL, "http://") + "/test:v1"
+	if err := runUpdate([]string{"--plain-http", reference, "--annotation", "version=v1"}); err != nil {
+		t.Fatalf("updateCmd() error = %v", err)
+	}
+	if len(writes) != 0 {
+		t.Errorf("registry writes = %q, want none", writes)
 	}
 }
