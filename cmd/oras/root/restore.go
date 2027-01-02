@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,7 +27,6 @@ import (
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
-	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/spf13/cobra"
@@ -41,7 +39,6 @@ import (
 	"oras.land/oras/cmd/oras/internal/option"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/descriptor"
-	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/repository"
 )
 
@@ -246,37 +243,28 @@ func doRestore(
 	metadataHandler metadata.RestoreHandler,
 ) error {
 	// prepare the source OCI store
-	var srcOCI oras.ReadOnlyGraphTarget
-	fi, err := os.Stat(opts.input)
+	srcOCI, fi, err := option.OpenReadonlyLayout(ctx, opts.input)
 	if err != nil {
-		return fmt.Errorf("failed to access input path %q: %w", opts.input, err)
-	}
-	switch {
-	case fi.Mode().IsRegular():
-		isTar, err := orasio.IsTarFile(opts.input)
-		if err != nil {
-			return fmt.Errorf("unable to determine if %q is a tar archive: %w", opts.input, err)
-		}
-		if !isTar {
+		switch {
+		case fi == nil:
+			return fmt.Errorf("failed to access input path %q: %w", opts.input, err)
+		case fi.IsDir():
+			return &oerrors.Error{
+				Err:            err,
+				Recommendation: fmt.Sprintf(`Make sure %q is an OCI image layout, such as one created by "oras backup"`, opts.input),
+			}
+		case errors.Is(err, option.ErrNotTarArchive):
 			return fmt.Errorf("input path %q is not a tar archive", opts.input)
+		case !fi.Mode().IsRegular():
+			return fmt.Errorf("input path %q must be a directory or a tar archive", opts.input)
+		default:
+			return err
 		}
-		srcOCI, err = oci.NewFromTar(ctx, opts.input)
-		if err != nil {
-			return fmt.Errorf("failed to prepare OCI store from tar archive %q: %w", opts.input, err)
-		}
+	}
+	if fi.Mode().IsRegular() {
 		if err := metadataHandler.OnTarLoaded(opts.input, fi.Size()); err != nil {
 			return err
 		}
-	case fi.IsDir():
-		srcOCI, err = oci.NewFromFS(ctx, os.DirFS(opts.input))
-		if err != nil {
-			return &oerrors.Error{
-				Err:            fmt.Errorf("failed to prepare OCI store from directory %q: %w", opts.input, err),
-				Recommendation: fmt.Sprintf(`Make sure %q is an OCI image layout, such as one created by "oras backup"`, opts.input),
-			}
-		}
-	default:
-		return fmt.Errorf("input path %q must be a directory or a tar archive", opts.input)
 	}
 
 	// resolve tags to restore. Referrer lists are not tags.

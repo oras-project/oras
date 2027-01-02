@@ -39,6 +39,7 @@ import (
 	oerrors "oras.land/oras/cmd/oras/internal/errors"
 	"oras.land/oras/cmd/oras/internal/fileref"
 	"oras.land/oras/internal/contentutil"
+	orasio "oras.land/oras/internal/io"
 	"oras.land/oras/internal/repository"
 )
 
@@ -323,28 +324,66 @@ func (target *Target) NewManifestDeleter(common Common, logger *slog.Logger) (Re
 	return deleter, nil
 }
 
+// ErrNotTarArchive is returned by OpenReadonlyLayout when a regular file is
+// not a tar archive.
+var ErrNotTarArchive = errors.New("not a tar archive")
+
+// OpenReadonlyLayout opens an OCI image layout directory or tar archive at
+// path and returns its FileInfo.
+func OpenReadonlyLayout(ctx context.Context, path string) (*oci.ReadOnlyStore, fs.FileInfo, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch {
+	case fi.Mode().IsRegular():
+		isTar, err := orasio.IsTarFile(path)
+		if err != nil {
+			return nil, fi, fmt.Errorf("unable to determine if %q is a tar archive: %w", path, err)
+		}
+		if !isTar {
+			return nil, fi, fmt.Errorf("%q is %w", path, ErrNotTarArchive)
+		}
+		store, err := oci.NewFromTar(ctx, path)
+		if err != nil {
+			return nil, fi, fmt.Errorf("failed to prepare OCI store from tar archive %q: %w", path, err)
+		}
+		return store, fi, nil
+	case fi.IsDir():
+		store, err := oci.NewFromFS(ctx, os.DirFS(path))
+		if err != nil {
+			return nil, fi, fmt.Errorf("failed to prepare OCI store from directory %q: %w", path, err)
+		}
+		return store, fi, nil
+	default:
+		return nil, fi, fmt.Errorf("%q must be a directory or a tar archive", path)
+	}
+}
+
 // NewReadonlyTarget generates a new read only target based on target.
 func (target *Target) NewReadonlyTarget(ctx context.Context, common Common, logger *slog.Logger) (ReadOnlyGraphTagFinderTarget, error) {
 	return resolveByTargetType(
 		target,
 		func() (ReadOnlyGraphTagFinderTarget, error) {
-			info, err := target.statTargetPath()
+			store, fi, err := OpenReadonlyLayout(ctx, target.Path)
 			if err != nil {
-				return nil, err
-			}
-			if info.IsDir() {
-				store, err := oci.NewFromFS(ctx, os.DirFS(target.Path))
-				if err != nil {
+				switch {
+				case fi == nil && errors.Is(err, fs.ErrNotExist):
+					return nil, fmt.Errorf("invalid argument %q: failed to find path %q: %w", target.RawReference, target.Path, err)
+				case fi != nil && !fi.IsDir() && errors.Is(err, io.ErrUnexpectedEOF):
+					return nil, fmt.Errorf("%q does not look like a tar archive: %w", target.Path, io.ErrUnexpectedEOF)
+				case errors.Is(err, ErrNotTarArchive), fi != nil && !fi.IsDir() && !fi.Mode().IsRegular():
+					store, err = oci.NewFromTar(ctx, target.Path)
+					if err != nil {
+						if errors.Is(err, io.ErrUnexpectedEOF) {
+							return nil, fmt.Errorf("%q does not look like a tar archive: %w", target.Path, err)
+						}
+						return nil, err
+					}
+					return target.readOnlyLayout(store), nil
+				default:
 					return nil, err
 				}
-				return target.readOnlyLayout(store), nil
-			}
-			store, err := oci.NewFromTar(ctx, target.Path)
-			if err != nil {
-				if errors.Is(err, io.ErrUnexpectedEOF) {
-					return nil, fmt.Errorf("%q does not look like a tar archive: %w", target.Path, err)
-				}
-				return nil, err
 			}
 			return target.readOnlyLayout(store), nil
 		},

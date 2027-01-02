@@ -16,10 +16,12 @@ limitations under the License.
 package option
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -27,9 +29,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/oras-project/oras-go/v3/content/oci"
 	"github.com/oras-project/oras-go/v3/errdef"
 	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
@@ -1046,4 +1050,252 @@ func TestTarget_ModifyError_noMatchingPlatform(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenReadonlyLayout(t *testing.T) {
+	layoutDir := t.TempDir()
+	if _, err := oci.New(layoutDir); err != nil {
+		t.Fatalf("oci.New() error = %v", err)
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "layout.tar")
+	if err := writeTestLayoutTar(tarPath, layoutDir, false); err != nil {
+		t.Fatalf("writeTestLayoutTar() error = %v", err)
+	}
+
+	nonTarPath := filepath.Join(t.TempDir(), "not-a-tar.txt")
+	if err := os.WriteFile(nonTarPath, []byte("plain text"), 0600); err != nil {
+		t.Fatalf("os.WriteFile() error = %v", err)
+	}
+
+	invalidDir := t.TempDir()
+	missingPath := filepath.Join(t.TempDir(), "missing")
+
+	tests := []struct {
+		name       string
+		path       string
+		wantErr    error
+		wantErrSub string
+		wantNilFI  bool
+	}{
+		{
+			name: "valid directory",
+			path: layoutDir,
+		},
+		{
+			name: "valid tar archive",
+			path: tarPath,
+		},
+		{
+			name:    "non-tar regular file",
+			path:    nonTarPath,
+			wantErr: ErrNotTarArchive,
+		},
+		{
+			name:      "missing path",
+			path:      missingPath,
+			wantErr:   fs.ErrNotExist,
+			wantNilFI: true,
+		},
+		{
+			name:       "invalid layout directory",
+			path:       invalidDir,
+			wantErrSub: "failed to prepare OCI store from directory",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, fi, err := OpenReadonlyLayout(t.Context(), tt.path)
+			if tt.wantErr != nil || tt.wantErrSub != "" {
+				if err == nil {
+					t.Fatalf("OpenReadonlyLayout(%q) error = nil, want error", tt.path)
+				}
+				if store != nil {
+					t.Errorf("OpenReadonlyLayout(%q) store = %v, want nil", tt.path, store)
+				}
+				if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+					t.Errorf("OpenReadonlyLayout(%q) error = %v, want %v", tt.path, err, tt.wantErr)
+				}
+				if tt.wantErrSub != "" && !strings.Contains(err.Error(), tt.wantErrSub) {
+					t.Errorf("OpenReadonlyLayout(%q) error = %q, want substring %q", tt.path, err.Error(), tt.wantErrSub)
+				}
+				if (fi == nil) != tt.wantNilFI {
+					t.Errorf("OpenReadonlyLayout(%q) fi == nil is %v, want %v", tt.path, fi == nil, tt.wantNilFI)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenReadonlyLayout(%q) unexpected error = %v", tt.path, err)
+			}
+			if store == nil {
+				t.Errorf("OpenReadonlyLayout(%q) store = nil, want non-nil", tt.path)
+			}
+			if fi == nil {
+				t.Errorf("OpenReadonlyLayout(%q) fi = nil, want non-nil", tt.path)
+			}
+		})
+	}
+}
+
+func TestTarget_NewReadonlyTarget_v7TarWithoutExtension(t *testing.T) {
+	layoutDir := t.TempDir()
+	if _, err := oci.New(layoutDir); err != nil {
+		t.Fatalf("oci.New() error = %v", err)
+	}
+
+	tarPath := filepath.Join(t.TempDir(), "v7.img")
+	if err := writeTestLayoutTar(tarPath, layoutDir, true); err != nil {
+		t.Fatalf("writeTestLayoutTar() error = %v", err)
+	}
+
+	if _, _, err := OpenReadonlyLayout(t.Context(), tarPath); !errors.Is(err, ErrNotTarArchive) {
+		t.Fatalf("OpenReadonlyLayout(%q) error = %v, want %v", tarPath, err, ErrNotTarArchive)
+	}
+
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: tarPath + ":v1",
+		Path:         tarPath,
+		IsOCILayout:  true,
+	}
+	got, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewReadonlyTarget(%q) error = %v", tarPath, err)
+	}
+	if got == nil {
+		t.Fatalf("NewReadonlyTarget(%q) = nil, want non-nil", tarPath)
+	}
+}
+
+func TestTarget_NewReadonlyTarget_missingPath(t *testing.T) {
+	missingPath := filepath.Join(t.TempDir(), "missing")
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: missingPath + ":latest",
+		Path:         missingPath,
+		IsOCILayout:  true,
+	}
+	_, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("NewReadonlyTarget() error = %v, want wrapping fs.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), "failed to find path") {
+		t.Errorf("NewReadonlyTarget() error = %q, want substring %q", err.Error(), "failed to find path")
+	}
+}
+
+func TestTarget_NewReadonlyTarget_truncatedTar(t *testing.T) {
+	tarPath := filepath.Join(t.TempDir(), "broken.tar")
+	if err := os.WriteFile(tarPath, []byte("not a valid tar"), 0600); err != nil {
+		t.Fatalf("os.WriteFile(%q) error = %v", tarPath, err)
+	}
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: tarPath + ":v1",
+		Path:         tarPath,
+		IsOCILayout:  true,
+	}
+	_, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("NewReadonlyTarget() error = %v, want wrapping io.ErrUnexpectedEOF", err)
+	}
+	if !strings.Contains(err.Error(), "does not look like a tar archive") {
+		t.Errorf("NewReadonlyTarget() error = %q, want substring %q", err.Error(), "does not look like a tar archive")
+	}
+}
+
+func TestTarget_NewReadonlyTarget_truncatedIndexJSONDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`), 0600); err != nil {
+		t.Fatalf("os.WriteFile(oci-layout) error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), []byte(`{"schemaVersion":2`), 0600); err != nil {
+		t.Fatalf("os.WriteFile(index.json) error = %v", err)
+	}
+	opts := Target{
+		Type:         TargetTypeOCILayout,
+		RawReference: dir + ":v1",
+		Path:         dir,
+		IsOCILayout:  true,
+	}
+	_, err := opts.NewReadonlyTarget(t.Context(), Common{}, slog.New(slog.DiscardHandler))
+	if err == nil {
+		t.Fatal("NewReadonlyTarget() error = nil, want non-nil")
+	}
+	if strings.Contains(err.Error(), "does not look like a tar archive") {
+		t.Errorf("NewReadonlyTarget() error = %q, should not report directory as non-tar", err.Error())
+	}
+}
+
+func writeTestLayoutTar(tarPath, dir string, v7 bool) error {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	fsys := os.DirFS(dir)
+	if err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == "." {
+			return walkErr
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = path
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+		_, err = tw.Write(data)
+		return err
+	}); err != nil {
+		_ = tw.Close()
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	raw := buf.Bytes()
+	if v7 {
+		if err := convertTarToV7(raw); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(tarPath, raw, 0600)
+}
+
+// convertTarToV7 clears the ustar magic/version fields and recomputes header
+// checksums so IsTarFile cannot detect the archive by magic bytes.
+func convertTarToV7(data []byte) error {
+	const blockSize = 512
+	var zeroBlock [blockSize]byte
+	for off := 0; off+blockSize <= len(data); {
+		hdr := data[off : off+blockSize]
+		if bytes.Equal(hdr, zeroBlock[:]) {
+			break
+		}
+		sizeStr := strings.Trim(string(hdr[124:136]), " \x00")
+		size, err := strconv.ParseInt(sizeStr, 8, 64)
+		if err != nil {
+			return err
+		}
+		clear(hdr[257:265])
+		copy(hdr[148:156], "        ")
+		var sum int64
+		for _, b := range hdr {
+			sum += int64(b)
+		}
+		copy(hdr[148:156], fmt.Sprintf("%06o\x00 ", sum))
+		off += blockSize + int((size+blockSize-1)/blockSize*blockSize)
+	}
+	return nil
 }
