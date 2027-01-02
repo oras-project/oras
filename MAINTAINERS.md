@@ -1,6 +1,7 @@
 # Maintainers
 
 Maintainers:
+- Alex (@alex00010)
 - Billy Zha (@qweeah)
 - Tanvir Ahmed Tian (@TanvirTian)
 - Terry Howe (@TerryHowe)
