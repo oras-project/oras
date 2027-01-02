@@ -18,6 +18,7 @@ limitations under the License.
 package option
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -46,6 +47,30 @@ func Test_parseOCILayoutReference_windows(t *testing.T) {
 			}
 			if opts.Reference != tt.want1 {
 				t.Errorf("parseOCILayoutReference() opts.Reference = %v, want %v", opts.Reference, tt.want1)
+			}
+		})
+	}
+}
+
+func TestTarget_SplitTaggedReference_windows(t *testing.T) {
+	target := Target{IsOCILayout: true}
+	tests := []struct {
+		name          string
+		raw           string
+		wantReference string
+		wantExtraTags []string
+	}{
+		{"drive path with comma and no tag", `C:\a,b\layout`, `C:\a,b\layout`, []string{}},
+		{"drive path with comma and tags", `C:\a,b\layout:v1,v2`, `C:\a,b\layout:v1`, []string{"v2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reference, extraTags := target.SplitTaggedReference(tt.raw)
+			if reference != tt.wantReference {
+				t.Errorf("Target.SplitTaggedReference(%q) reference = %q, want %q", tt.raw, reference, tt.wantReference)
+			}
+			if !reflect.DeepEqual(extraTags, tt.wantExtraTags) {
+				t.Errorf("Target.SplitTaggedReference(%q) extraTags = %q, want %q", tt.raw, extraTags, tt.wantExtraTags)
 			}
 		})
 	}

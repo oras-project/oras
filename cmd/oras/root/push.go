@@ -160,7 +160,7 @@ func pushCmd() *cobra.Command {
   tar -cz dir | oras push localhost:5000/hello:v1 - --stdin-name dir.tar.gz hi.txt`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination for pushing"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
+			opts.RawReference, opts.extraRefs = opts.SplitTaggedReference(args[0])
 			opts.FileRefs = args[1:]
 			stdinCount := 0
 			for _, ref := range opts.FileRefs {

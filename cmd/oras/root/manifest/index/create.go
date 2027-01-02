@@ -96,7 +96,7 @@ func createCmd() *cobra.Command {
   oras manifest index create localhost:5000/hello linux-arm64 --output - --pretty`,
 		Args: oerrors.CheckArgs(argument.AtLeast(1), "the destination index to create."),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
-			opts.RawReference, opts.extraRefs = option.SplitTaggedReference(args[0])
+			opts.RawReference, opts.extraRefs = opts.SplitTaggedReference(args[0])
 			opts.sources = args[1:]
 
 			if err := option.Parse(cmd, &opts); err != nil {
