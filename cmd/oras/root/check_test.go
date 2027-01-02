@@ -2948,3 +2948,212 @@ func Test_check_multiTag_sameDigestDifferentDescriptorNotMerged(t *testing.T) {
 		})
 	}
 }
+
+// Test_readTarFile_lastEntryWins covers the duplicate entries of #2887: the
+// archive is read the way oci.NewFromTar reads it, so oras check cannot pass an
+// archive that oras pull resolves differently.
+func Test_readTarFile_lastEntryWins(t *testing.T) {
+	writeTar := func(t *testing.T, headers []tar.Header, bodies []string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "layout.tar")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tw := tar.NewWriter(f)
+		for i, h := range headers {
+			h := h
+			if h.Typeflag == tar.TypeReg {
+				h.Size = int64(len(bodies[i]))
+			}
+			if err := tw.WriteHeader(&h); err != nil {
+				t.Fatal(err)
+			}
+			if h.Typeflag == tar.TypeReg {
+				if _, err := tw.Write([]byte(bodies[i])); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	tests := []struct {
+		name    string
+		headers []tar.Header
+		bodies  []string
+		want    string
+		wantErr error
+	}{
+		{
+			name: "duplicate regular entry reads the last one",
+			headers: []tar.Header{
+				{Name: "index.json", Typeflag: tar.TypeReg, Mode: 0o644},
+				{Name: "./index.json", Typeflag: tar.TypeReg, Mode: 0o644},
+			},
+			bodies: []string{"{}", "[]"},
+			want:   "[]",
+		},
+		{
+			name: "a symlink followed by a regular entry reads the regular one",
+			headers: []tar.Header{
+				{Name: "index.json", Typeflag: tar.TypeSymlink, Linkname: "other.json"},
+				{Name: "index.json", Typeflag: tar.TypeReg, Mode: 0o644},
+			},
+			bodies: []string{"", "[]"},
+			want:   "[]",
+		},
+		{
+			name: "a trailing symlink is unsupported",
+			headers: []tar.Header{
+				{Name: "index.json", Typeflag: tar.TypeReg, Mode: 0o644},
+				{Name: "index.json", Typeflag: tar.TypeSymlink, Linkname: "other.json"},
+			},
+			bodies:  []string{"{}", ""},
+			wantErr: errdef.ErrUnsupported,
+		},
+		{
+			name:    "a missing entry is not found",
+			headers: []tar.Header{{Name: "oci-layout", Typeflag: tar.TypeReg, Mode: 0o644}},
+			bodies:  []string{"{}"},
+			wantErr: errdef.ErrNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeTar(t, tt.headers, tt.bodies)
+			got, err := readTarFile(path, "index.json")
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("error = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tt.want {
+				t.Errorf("readTarFile() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// tarWithExtraEntry writes the layout directory to a tar and appends a second
+// entry with the same name, the way an archive with duplicate entries does.
+// The walked entry named name holds first when first is not nil.
+func tarWithExtraEntry(t *testing.T, dir, name string, first, extra []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "layout.tar")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	tw := tar.NewWriter(f)
+	fsys := os.DirFS(dir)
+	if err := fs.WalkDir(fsys, ".", func(p string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		if first != nil && p == name {
+			data = first
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: p, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			return err
+		}
+		_, err = tw.Write(data)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(extra)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Test_checkLayout_resolveDuplicateEntry is reproduction 1 of #2887: the first
+// index.json tags v1 to an intact manifest, the second tags it to one whose
+// layer is missing. The check resolves what oci.NewFromTar resolves.
+func Test_checkLayout_resolveDuplicateEntry(t *testing.T) {
+	b := newLayoutBuilder(t)
+	first, _ := b.image(nil, b.blob(testLayerType, []byte("first")))
+	layer := b.blob(testLayerType, []byte("last"))
+	last, _ := b.image(nil, layer)
+	b.tag(first, "v1")
+	firstIndex, err := os.ReadFile(filepath.Join(b.dir, ocispec.ImageIndexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.tag(last, "v1")
+	lastIndex, err := os.ReadFile(filepath.Join(b.dir, ocispec.ImageIndexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The archive carries the index from before the second tag, then the one after it.
+	path := tarWithExtraEntry(t, b.dir, ocispec.ImageIndexFile, firstIndex, lastIndex)
+
+	ctx := context.Background()
+	store, err := oci.NewFromTar(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := store.Resolve(ctx, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want.Digest != last.Digest {
+		t.Fatalf("oci.NewFromTar resolves v1 to %s, want the duplicate entry's %s", want.Digest, last.Digest)
+	}
+
+	layout, err := newCheckLayout(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := layout.Resolve(ctx, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Digest != want.Digest {
+		t.Errorf("Resolve(v1) = %s, want %s, as oras-go resolves it", got.Digest, want.Digest)
+	}
+}
+
+// Test_checkTarOCILayout_duplicateEntry is reproduction 2 of #2887: the last
+// oci-layout in the archive names a version oci.NewFromTar rejects.
+func Test_checkTarOCILayout_duplicateEntry(t *testing.T) {
+	b := newLayoutBuilder(t)
+	manifest, _ := b.image(nil, b.blob(testLayerType, []byte("layer")))
+	b.tag(manifest, "v1")
+
+	bad := []byte(`{"imageLayoutVersion":"9.9.9"}`)
+	path := tarWithExtraEntry(t, b.dir, ocispec.ImageLayoutFile, nil, bad)
+
+	if _, err := oci.NewFromTar(context.Background(), path); err == nil {
+		t.Fatal("oci.NewFromTar accepted the archive, want it rejected")
+	}
+
+	finding := checkTarOCILayout(path)
+	if finding == nil {
+		t.Error("checkTarOCILayout passed the archive, want it reported")
+	}
+}
