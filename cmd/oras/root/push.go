@@ -33,6 +33,7 @@ import (
 	"github.com/oras-project/oras-go/v3/content/file"
 	"github.com/oras-project/oras-go/v3/content/memory"
 	"github.com/oras-project/oras-go/v3/errdef"
+	"github.com/oras-project/oras-go/v3/registry/remote"
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/spf13/cobra"
 	"oras.land/oras/cmd/oras/internal/argument"
@@ -69,6 +70,7 @@ type pushOptions struct {
 	force             bool
 	stdinName         string
 	stdinMediaType    string
+	chunkSize         option.ByteSize
 	hasStdin          bool
 	stdin             io.Reader
 	// The following report whether the flag was given, for Validate.
@@ -189,6 +191,9 @@ func pushCmd() *cobra.Command {
 			if err := option.Parse(cmd, &opts); err != nil {
 				return err
 			}
+			if opts.chunkSize != 0 && opts.Target.Type == option.TargetTypeOCILayout {
+				return errors.New("--chunk-size cannot be used with an OCI image layout")
+			}
 			if err := opts.ValidateOCILayoutReference(); err != nil {
 				return err
 			}
@@ -239,6 +244,7 @@ func pushCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.artifactType, "artifact-type", "", "", "artifact type")
 	cmd.Flags().BoolVarP(&opts.force, "force", "", false, "force a deep traversal of the destination graph before tagging the root; useful when the destination is partially populated (e.g. by a registry cache)")
 	cmd.Flags().StringVar(&opts.stdinName, "stdin-name", "", `name (org.opencontainers.image.title) for content read from stdin ("-")`)
+	cmd.Flags().Var(&opts.chunkSize, "chunk-size", `size of each upload chunk for content read from stdin ("-"), for example 64MiB (default 8MiB); raise it for a registry that requires larger chunks, which can use up to about four times this much memory; applies only to a registry`)
 	cmd.Flags().StringVar(&opts.stdinMediaType, "stdin-media-type", "", `media type for content read from stdin ("-") (default "application/vnd.oci.image.layer.v1.tar")`)
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
 	option.ApplyFlags(&opts, cmd.Flags())
@@ -285,6 +291,9 @@ func (opts *pushOptions) validateStdin() error {
 		}
 		if opts.hasStdinMediaType {
 			return errors.New(`--stdin-media-type requires "-" as a file argument`)
+		}
+		if opts.chunkSize != 0 {
+			return errors.New(`--chunk-size requires "-" as a file argument`)
 		}
 		return nil
 	}
@@ -507,9 +516,13 @@ func pushStdin(
 				Recommendation: "streamed uploads from stdin are limited to 4 GiB; write the input to a file and push that file instead",
 			}
 		}
+		recommendation, ok := option.ChunkSizeRecommendation(err)
+		if !ok {
+			recommendation = "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead"
+		}
 		return ocispec.Descriptor{}, false, &oerrors.Error{
 			Err:            fmt.Errorf("failed to stream stdin to destination: %w", err),
-			Recommendation: "if the destination registry does not support chunked uploads, write the input to a temporary file and push that file instead",
+			Recommendation: recommendation,
 		}
 	}
 
@@ -517,6 +530,18 @@ func pushStdin(
 		return ocispec.Descriptor{}, false, err
 	}
 	return desc, true, nil
+}
+
+// setChunkSize sets the upload chunk size of target, if size is positive and
+// target is a remote repository, and returns a function that restores it.
+func setChunkSize(target oras.GraphTarget, size int64) (restore func()) {
+	repo, ok := target.(*remote.Repository)
+	if !ok || size <= 0 {
+		return func() {}
+	}
+	original := repo.MaxChunkSize
+	repo.MaxChunkSize = size
+	return func() { repo.MaxChunkSize = original }
 }
 
 func doPushCommand(
@@ -572,7 +597,11 @@ func doPushCommand(
 	var stdinDesc ocispec.Descriptor
 	var stdinUploaded bool
 	if hasStdin {
+		// --chunk-size is only for the stream: a chunk is buffered in memory,
+		// so the files keep the default upload of the client.
+		restoreChunkSize := setChunkSize(scopeHintDst, int64(opts.chunkSize))
 		stdinDesc, stdinUploaded, err = pushStdin(ctx, opts.stdin, descs[stdinIdx], dst, statusHandler)
+		restoreChunkSize()
 		if err != nil {
 			_ = stopTrack()
 			return err

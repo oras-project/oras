@@ -25,7 +25,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"oras.land/oras/cmd/oras/internal/display/status"
@@ -393,6 +395,148 @@ func Test_pushCmd_registryRejectsChunks(t *testing.T) {
 	}
 	if want := "does not support chunked uploads"; !strings.Contains(err.Error(), want) {
 		t.Errorf("Execute() error = %q, want it to contain the recommendation %q", err, want)
+	}
+}
+
+// chunkMinRegistry serves blob uploads and advertises a minimum chunk size
+// above the limit the registry client accepts by default.
+func chunkMinRegistry(t *testing.T, minLength int64, patches *atomic.Int32) *url.URL {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const location = "/v2/test/blobs/uploads/session"
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/test/blobs/uploads/":
+			w.Header().Set("Location", location)
+			w.Header().Set("OCI-Chunk-Min-Length", strconv.FormatInt(minLength, 10))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPatch && r.URL.Path == location:
+			patches.Add(1)
+			n, _ := io.Copy(io.Discard, r.Body)
+			start, _ := strconv.ParseInt(strings.TrimPrefix(strings.SplitN(r.Header.Get("Content-Range"), "-", 2)[0], "bytes "), 10, 64)
+			w.Header().Set("Location", location)
+			w.Header().Set("Range", fmt.Sprintf("0-%d", start+n-1))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && r.URL.Path == location:
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Docker-Content-Digest", r.URL.Query().Get("digest"))
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// stdinOf replaces os.Stdin with a pipe that supplies size zero bytes.
+func stdinOf(t *testing.T, size int64) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = io.Copy(w, io.LimitReader(zeroReader{}, size))
+		_ = w.Close()
+	}()
+	oldStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	})
+}
+
+// Test_pushCmd_chunkSize checks that --chunk-size lets a stream from stdin go
+// to a registry that requires chunks larger than the client's default limit.
+func Test_pushCmd_chunkSize(t *testing.T) {
+	const minLength = 64 << 20
+	var patches atomic.Int32
+	u := chunkMinRegistry(t, minLength, &patches)
+
+	t.Run("without the flag the push fails", func(t *testing.T) {
+		stdinOf(t, 9<<20)
+		cmd := pushCmd()
+		cmd.SetArgs([]string{"--plain-http", u.Host + "/test", "-"})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+			t.Fatalf("Execute() error = %v, want the advertised minimum chunk size to exceed the limit", err)
+		}
+		var oerr *oerrors.Error
+		if !errors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "--chunk-size 64MiB") {
+			t.Errorf("Execute() error = %v, want a recommendation of --chunk-size 64MiB", err)
+		}
+	})
+
+	t.Run("with the flag the push succeeds", func(t *testing.T) {
+		stdinOf(t, 9<<20)
+		cmd := pushCmd()
+		cmd.SetArgs([]string{"--plain-http", "--chunk-size", "64MiB", u.Host + "/test", "-"})
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute() error = %v, want nil", err)
+		}
+	})
+}
+
+func Test_pushCmd_chunkSizeWithoutStdin(t *testing.T) {
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--chunk-size", "64MiB", "localhost:5000/hello", "hi.txt"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `--chunk-size requires "-" as the file argument`) {
+		t.Fatalf("Execute() error = %v, want --chunk-size to require stdin", err)
+	}
+}
+
+func Test_pushCmd_invalidChunkSize(t *testing.T) {
+	for _, value := range []string{"0", "-1MiB", "64MB", "lots"} {
+		t.Run(value, func(t *testing.T) {
+			cmd := pushCmd()
+			cmd.SetArgs([]string{"--chunk-size=" + value, "localhost:5000/hello", "-"})
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "chunk-size") {
+				t.Fatalf("Execute() error = %v, want an invalid --chunk-size error", err)
+			}
+		})
+	}
+}
+
+func Test_pushCmd_chunkSizeMoreThanOneChunk(t *testing.T) {
+	const minLength = 64 << 20
+	var patches atomic.Int32
+	u := chunkMinRegistry(t, minLength, &patches)
+	stdinOf(t, minLength+1<<20)
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--plain-http", "--chunk-size", "64MiB", u.Host + "/test", "-"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v, want nil", err)
+	}
+	if got := patches.Load(); got < 1 {
+		t.Errorf("got %d PATCH requests, want the stream to be uploaded in chunks", got)
+	}
+}
+
+func Test_pushCmd_chunkSizeWithOCILayout(t *testing.T) {
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--chunk-size", "64MiB", "--oci-layout", t.TempDir(), "-"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--chunk-size cannot be used with an OCI image layout") {
+		t.Fatalf("Execute() error = %v, want --chunk-size to be rejected", err)
 	}
 }
 

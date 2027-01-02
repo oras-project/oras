@@ -613,6 +613,38 @@ func TestTarget_NewTarget_remote(t *testing.T) {
 	}
 }
 
+func TestTarget_NewTarget_remote_chunkSize(t *testing.T) {
+	tests := []struct {
+		name      string
+		chunkSize int64
+		want      int64
+	}{
+		{"not set keeps the client default", 0, 0},
+		{"negative is ignored", -1, 0},
+		{"set", 64 << 20, 64 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := Target{
+				Remote:       Remote{plainHTTP: plainHTTPNotSpecified},
+				Type:         TargetTypeRemote,
+				RawReference: "localhost:5000/test:v1",
+				Path:         "localhost:5000/test",
+				Reference:    "v1",
+				ChunkSize:    tt.chunkSize,
+			}
+			got, err := opts.NewTarget(Common{}, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatalf("Target.NewTarget() error = %v", err)
+			}
+			repo := got.(*remote.Repository)
+			if repo.MaxChunkSize != tt.want {
+				t.Errorf("MaxChunkSize = %d, want %d", repo.MaxChunkSize, tt.want)
+			}
+		})
+	}
+}
+
 func TestTarget_NewDeleters_remote(t *testing.T) {
 	opts := Target{
 		Remote:       Remote{plainHTTP: plainHTTPNotSpecified},

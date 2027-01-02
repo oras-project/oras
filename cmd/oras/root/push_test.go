@@ -22,10 +22,13 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -896,6 +899,9 @@ func Test_pushOptions_Validate(t *testing.T) {
 			`--stdin-name requires "-" as a file argument`},
 		{"stdin media type without stdin", []modify{func(o *pushOptions) { o.hasStdinMediaType = true }},
 			`--stdin-media-type requires "-" as a file argument`},
+		{"chunk size with stdin", []modify{stdin, func(o *pushOptions) { o.chunkSize = 64 << 20 }}, ""},
+		{"chunk size without stdin", []modify{func(o *pushOptions) { o.chunkSize = 64 << 20 }},
+			`--chunk-size requires "-" as a file argument`},
 		{"stdin without name", []modify{stdin, func(o *pushOptions) { o.stdinName = "" }},
 			`stdin input ("-") requires a name`},
 		{"stdin with absolute name", []modify{stdin, func(o *pushOptions) { o.stdinName = file }},
@@ -3129,5 +3135,95 @@ func Test_runPush_forceRestoresMissingBlob(t *testing.T) {
 				t.Errorf("the missing blob was not restored: %v", err)
 			}
 		})
+	}
+}
+
+// Test_pushCmd_chunkSize checks that --chunk-size lets a stream from stdin go
+// to a registry that requires 64 MiB chunks, and that it does not change how a
+// file larger than a chunk is uploaded.
+func Test_pushCmd_chunkSize(t *testing.T) {
+	const minLength = 64 << 20
+	var (
+		lock     sync.Mutex
+		sessions int
+		patches  = map[string]int{} // PATCH requests of each upload session
+		uploads  = map[string]int{} // PATCH requests of each uploaded blob
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const uploadPath = "/v2/test/blobs/uploads/"
+		lock.Lock()
+		defer lock.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == uploadPath:
+			sessions++
+			w.Header().Set("Location", uploadPath+strconv.Itoa(sessions))
+			w.Header().Set("OCI-Chunk-Min-Length", strconv.Itoa(minLength))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, uploadPath):
+			n, _ := io.Copy(io.Discard, r.Body)
+			start, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Content-Range"), "bytes "), "-")
+			offset, _ := strconv.ParseInt(start, 10, 64)
+			patches[r.URL.Path]++
+			w.Header().Set("Location", r.URL.Path)
+			w.Header().Set("Range", fmt.Sprintf("0-%d", offset+n-1))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, uploadPath):
+			_, _ = io.Copy(io.Discard, r.Body)
+			dgst := r.URL.Query().Get("digest")
+			uploads[dgst] = patches[r.URL.Path]
+			w.Header().Set("Docker-Content-Digest", dgst)
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v2/test/manifests/"):
+			body, _ := io.ReadAll(r.Body)
+			w.Header().Set("Docker-Content-Digest", digest.FromBytes(body).String())
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	// a file larger than a chunk
+	file := make([]byte, minLength+1)
+	filePath := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(filePath, file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// more than one chunk
+	stdin := strings.Repeat("s", minLength+1<<20)
+
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--plain-http", "--disable-path-validation", "--chunk-size", "64MiB",
+		"--stdin-name", "s.txt", strings.TrimPrefix(ts.URL, "http://") + "/test:v1", "-", filePath})
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute() error = %v, want nil", err)
+	}
+
+	lock.Lock()
+	defer lock.Unlock()
+	if got, ok := uploads[digest.FromString(stdin).String()]; !ok || got == 0 {
+		t.Errorf("stdin was uploaded = %v in %d chunks, want it uploaded in chunks", ok, got)
+	}
+	got, ok := uploads[digest.FromBytes(file).String()]
+	if !ok {
+		t.Fatal("the file was not uploaded")
+	}
+	if got != 0 {
+		t.Errorf("the file was uploaded in %d chunks, want a single request", got)
+	}
+}
+
+func Test_pushCmd_chunkSizeWithOCILayout(t *testing.T) {
+	cmd := pushCmd()
+	cmd.SetArgs([]string{"--chunk-size", "64MiB", "--oci-layout", t.TempDir() + ":v1", "-", "--stdin-name", "s.txt"})
+	cmd.SetIn(strings.NewReader("hi"))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--chunk-size cannot be used with an OCI image layout") {
+		t.Fatalf("Execute() error = %v, want --chunk-size to be rejected", err)
 	}
 }
