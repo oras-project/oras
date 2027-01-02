@@ -37,3 +37,14 @@ func nameDigest(reference string) (string, bool) {
 	_, dgst, ok := SplitNameDigest(reference)
 	return dgst, ok
 }
+
+// HasDigestReference reports whether the reference of target is a digest. This
+// includes <name>@<digest> with --oci-layout-path, which is not split when it is
+// parsed.
+func (target *Target) HasDigestReference() bool {
+	if contentutil.IsDigest(target.Reference) {
+		return true
+	}
+	_, ok := nameDigest(target.Reference)
+	return ok
+}

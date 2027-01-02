@@ -65,6 +65,16 @@ func (r *manifestRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("OCI-Subject", "supported")
 		w.Header().Set("Docker-Content-Digest", digest.FromBytes(manifest).String())
 		w.WriteHeader(http.StatusCreated)
+	case isManifest && req.Method == http.MethodDelete:
+		// like some registries, delete the manifest and its other tags too
+		deleted := digest.FromBytes(r.manifests[reference])
+		for ref, manifest := range r.manifests {
+			if digest.FromBytes(manifest) == deleted {
+				delete(r.manifests, ref)
+			}
+		}
+		r.writes = append(r.writes, reference)
+		w.WriteHeader(http.StatusAccepted)
 	case isManifest && r.manifests[reference] != nil:
 		manifest := r.manifests[reference]
 		var parsed struct {
@@ -285,5 +295,35 @@ func Test_staleMirror(t *testing.T) {
 				t.Errorf("stderr = %q, want no warning about an index", got)
 			}
 		})
+	}
+}
+
+// Test_staleMirror_tagDelete checks that deleting a tag reports the manifest of
+// the registry, and notices that the registry deleted it while a mirror has it.
+func Test_staleMirror_tagDelete(t *testing.T) {
+	older := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"test/old"}`)
+	newer := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"test/new"}`)
+	primary, mirror := newManifestRegistry(t), newManifestRegistry(t)
+	primary.put("v1", newer)
+	mirror.put("latest", newer)
+	mirror.put("v1", older)
+	option.UseContainersConfig(t, fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = true\n[[registry.mirror]]\nlocation = %q\ninsecure = true\n", primary.host, mirror.host))
+
+	var out, errOut strings.Builder
+	cmd := root.New()
+	cmd.SetArgs([]string{"tag", "--delete", "--force", primary.host + "/app:v1"})
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Digest: " + digest.FromBytes(newer).String(); !strings.Contains(out.String(), want) {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+	if want := "the registry also deleted the manifest"; !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr = %q, want %q", errOut.String(), want)
+	}
+	if !slices.Equal(primary.writes, []string{"v1"}) || len(mirror.writes) != 0 || len(mirror.reads) != 0 {
+		t.Errorf("registry writes = %v, mirror writes = %v, mirror reads = %v", primary.writes, mirror.writes, mirror.reads)
 	}
 }

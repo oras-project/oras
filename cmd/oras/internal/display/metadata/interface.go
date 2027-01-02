@@ -82,6 +82,14 @@ type TagHandler interface {
 	TaggedHandler
 }
 
+// TagDeleteHandler handles metadata output for tag delete events.
+type TagDeleteHandler interface {
+	// OnTagMissing is called when the tag to delete does not exist.
+	OnTagMissing() error
+	// OnTagDeleted is called after the tag of desc is deleted.
+	OnTagDeleted(desc ocispec.Descriptor) error
+}
+
 // ManifestPushHandler handles metadata output for manifest push events.
 type ManifestPushHandler interface {
 	TaggedHandler
