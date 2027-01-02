@@ -2913,8 +2913,8 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 		manifestPuts = map[string]int{}
 		serverErrs   []string
 	)
-	recordErr := func(msg string) {
-		serverErrs = append(serverErrs, msg)
+	recordErr := func(format string, args ...any) {
+		serverErrs = append(serverErrs, fmt.Sprintf(format, args...))
 	}
 	writeDistErr := func(w http.ResponseWriter, code, msg, dgst string) {
 		w.Header().Set("Content-Type", "application/json")
@@ -2945,13 +2945,13 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					if !stderrors.Is(err, io.ErrUnexpectedEOF) {
-						recordErr("read monolithic POST body: " + err.Error())
+						recordErr("read monolithic POST body: %v", err)
 					}
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
 				if got := digest.FromBytes(body).String(); got != dgst {
-					recordErr(fmt.Sprintf("blob digest mismatch: got %s want %s", got, dgst))
+					recordErr("blob digest mismatch: got %s want %s", got, dgst)
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
@@ -2969,7 +2969,7 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				if !stderrors.Is(err, io.ErrUnexpectedEOF) {
-					recordErr("read PATCH body: " + err.Error())
+					recordErr("read PATCH body: %v", err)
 				}
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -2982,7 +2982,7 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				if !stderrors.Is(err, io.ErrUnexpectedEOF) {
-					recordErr("read PUT blob body: " + err.Error())
+					recordErr("read PUT blob body: %v", err)
 				}
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -2991,7 +2991,7 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 			delete(uploads, r.URL.Path)
 			dgst := r.URL.Query().Get("digest")
 			if got := digest.FromBytes(data).String(); got != dgst {
-				recordErr(fmt.Sprintf("blob digest mismatch: got %s want %s", got, dgst))
+				recordErr("blob digest mismatch: got %s want %s", got, dgst)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -3018,7 +3018,7 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				if !stderrors.Is(err, io.ErrUnexpectedEOF) {
-					recordErr("read PUT manifest body: " + err.Error())
+					recordErr("read PUT manifest body: %v", err)
 				}
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -3027,7 +3027,7 @@ func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, m
 			manifestPuts[dgst]++
 			var m ocispec.Manifest
 			if err := json.Unmarshal(body, &m); err != nil {
-				recordErr("unmarshal manifest: " + err.Error())
+				recordErr("unmarshal manifest: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
