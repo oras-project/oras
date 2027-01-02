@@ -16,6 +16,7 @@ limitations under the License.
 package text
 
 import (
+	"fmt"
 	"sync/atomic"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -59,17 +60,22 @@ func (ph *PullHandler) OnPulled(target *option.Target, desc ocispec.Descriptor) 
 func (ph *PullHandler) Render() error {
 	if ph.layerSkipped.Load() {
 		_ = ph.printer.Printf("Skipped pulling layers without file name in %q\n", ocispec.AnnotationTitle)
-		source := ph.target.RawReference
-		switch {
-		case ph.target.IsOCILayout:
-			source = "--from-oci-layout " + source
-		case ph.target.Type == option.TargetTypeOCILayout:
-			source = "--from-oci-layout-path " + ph.target.Path + " " + source
-		}
-		_ = ph.printer.Printf("Use 'oras copy %s --to-oci-layout <layout-dir>' to pull all layers.\n", source)
+		_ = ph.printer.Println(CopyAllLayersHint(ph.target))
 	} else {
 		_ = ph.printer.Println("Pulled", ph.target.GetDisplayReference())
 		_ = ph.printer.Println("Digest:", ph.root.Digest)
 	}
 	return nil
+}
+
+// CopyAllLayersHint recommends a copy command for layers without file names.
+func CopyAllLayersHint(target *option.Target) string {
+	source := target.RawReference
+	switch {
+	case target.IsOCILayout:
+		source = "--from-oci-layout " + source
+	case target.Type == option.TargetTypeOCILayout:
+		source = "--from-oci-layout-path " + target.Path + " " + source
+	}
+	return fmt.Sprintf("Use 'oras copy %s --to-oci-layout <layout-dir>' to pull all layers.", source)
 }

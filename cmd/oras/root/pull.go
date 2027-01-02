@@ -60,6 +60,7 @@ type pullOptions struct {
 	includeSubject    bool
 	pathTraversal     bool
 	output            string
+	archive           string
 	manifestConfigRef string
 	// maxUnpackSizeRaw is the --max-unpack-size flag. "0", the default, means no limit.
 	maxUnpackSizeRaw string
@@ -102,6 +103,9 @@ func pullCmd() *cobra.Command {
   # Pull files, limiting each unpacked layer to 10 GiB
   oras pull --max-unpack-size 10GiB localhost:5000/hello:v1
 
+  # Pull files into a ZIP archive
+  oras pull localhost:5000/hello:v1 -o sources.zip --archive zip
+
   # [Experimental] Pull files and format output in JSON
   oras pull localhost:5000/hello:v1 --format json
 
@@ -129,6 +133,11 @@ func pullCmd() *cobra.Command {
 		Args: oerrors.CheckArgs(argument.Exactly(1), "the artifact reference you want to pull"),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			opts.RawReference = args[0]
+			if cmd.Flags().Changed("archive") {
+				if err := checkPullArchiveFlags(cmd.Flags(), &opts); err != nil {
+					return err
+				}
+			}
 			err := option.Parse(cmd, &opts)
 			if err != nil {
 				return err
@@ -136,7 +145,10 @@ func pullCmd() *cobra.Command {
 			if err := oerrors.CheckMutuallyExclusiveFlags(cmd.Flags(), "config-output", "config"); err != nil {
 				return err
 			}
-			if err := checkPullStreamFlags(cmd.Flags(), &opts); err != nil {
+			if opts.archive != "" {
+				// Archives have no file store for the TTY tracker to wrap.
+				opts.TTY = nil
+			} else if err := checkPullStreamFlags(cmd.Flags(), &opts); err != nil {
 				return err
 			}
 			opts.DisableTTY(opts.Debug, opts.output == pullStdout)
@@ -160,10 +172,11 @@ func pullCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&opts.pathTraversal, "allow-path-traversal", "T", false, "allow storing files out of the output directory")
 	cmd.Flags().StringVar(&opts.maxUnpackSizeRaw, "max-unpack-size", "0", "maximum size of each unpacked layer, as bytes or with a B, KiB, MiB, GiB, or TiB suffix (for example 10GiB); 0 means no limit")
 	cmd.Flags().BoolVarP(&opts.includeSubject, "include-subject", "", false, "recursively pull the subject of artifacts")
-	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory, or - to write a single file to stdout")
+	cmd.Flags().StringVarP(&opts.output, "output", "o", ".", "output directory, archive file with --archive, or - to write a single file to stdout")
+	cmd.Flags().StringVar(&opts.archive, "archive", "", "write the pulled files to an archive specified by --output (supported format: zip)")
 	cmd.Flags().StringVar(&opts.fileName, "name", "", "with --output -, select the file with this name")
 	cmd.Flags().StringSliceVar(&opts.fileMediaTypes, "media-type", nil, "with --output -, select the file whose layer has one of these media types, repeatable or comma-separated")
-	cmd.Flags().StringVar(&opts.manifestConfigRef, "config-output", "", "write the manifest config to this `path`, relative to the output directory")
+	cmd.Flags().StringVar(&opts.manifestConfigRef, "config-output", "", "write the manifest config to this `path`, relative to the output directory or archive root")
 	cmd.Flags().StringVar(&opts.manifestConfigRef, "config", "", "output manifest config file")
 	_ = cmd.Flags().MarkDeprecated("config", "use --config-output instead")
 	opts.SetTypes(option.FormatTypeText, option.FormatTypeJSON, option.FormatTypeGoTemplate)
@@ -277,6 +290,16 @@ func extractionSizeLimit(err error) bool {
 	return errors.Is(err, errdef.ErrSizeExceedsLimit) && strings.Contains(err.Error(), "failed to extract tar")
 }
 
+func (opts *pullOptions) unpackError(err error) error {
+	if !extractionSizeLimit(err) {
+		return err
+	}
+	return &oerrors.Error{
+		Err:            err,
+		Recommendation: fmt.Sprintf("an unpacked layer exceeds --max-unpack-size of %s; the limit applies to each unpacked layer", opts.maxUnpackSizeRaw),
+	}
+}
+
 func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 	ctx, logger := command.GetLogger(cmd, &opts.Common)
 	statusHandler, metadataHandler, err := display.NewPullHandler(opts.Printer, opts.Format, opts.Path, opts.TTY)
@@ -299,6 +322,9 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 	src, err := opts.CachedTarget(target)
 	if err != nil {
 		return err
+	}
+	if opts.archive != "" {
+		return opts.unpackError(runPullArchive(ctx, src, opts, metadataHandler, statusHandler))
 	}
 
 	cleanup, err := newPullCleanup(opts.output)
@@ -333,13 +359,7 @@ func runPull(cmd *cobra.Command, opts *pullOptions) (pullError error) {
 				Recommendation: `Pulling files outside of working directory is insecure and blocked by default. If you trust the content producer, use --allow-path-traversal to bypass this check.`,
 			}
 		}
-		if extractionSizeLimit(err) {
-			return &oerrors.Error{
-				Err:            err,
-				Recommendation: fmt.Sprintf("an unpacked layer exceeds --max-unpack-size of %s; the limit applies to each unpacked layer", opts.maxUnpackSizeRaw),
-			}
-		}
-		return err
+		return opts.unpackError(err)
 	}
 	metadataHandler.OnPulled(&opts.Target, desc)
 	return metadataHandler.Render()
@@ -409,12 +429,7 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 					return nil, err
 				}
 				if selected != nil {
-					titled := *selected
-					titled.Annotations = maps.Clone(selected.Annotations)
-					if titled.Annotations == nil {
-						titled.Annotations = make(map[string]string)
-					}
-					titled.Annotations[ocispec.AnnotationTitle] = configPath
+					titled := namedPullConfig(*selected, configPath)
 					// The copy skips the manifest if its content was already
 					// written, so the config may only be written afterwards.
 					cleanup.track(configPath)
@@ -423,46 +438,14 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 			}
 		}
 
-		// configIndex is the position of the config in nodes, or -1.
-		configIndex := -1
-		if config != nil {
-			if configManifest != nil && content.Equal(desc, *configManifest) {
-				config = titledConfig.Load()
-			}
-			if config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "" {
-				configIndex = len(nodes)
-				nodes = append(nodes, *config)
-			}
+		if configManifest != nil && content.Equal(desc, *configManifest) {
+			config = titledConfig.Load()
 		}
-
-		var ret []ocispec.Descriptor
-		for i, s := range nodes {
-			if s.Annotations[ocispec.AnnotationTitle] == "" {
-				if content.Equal(s, ocispec.DescriptorEmptyJSON) {
-					// empty layer
-					continue
-				}
-				ss, err := content.Successors(ctx, fetcher, s)
-				if err != nil {
-					return nil, err
-				}
-				if len(ss) == 0 {
-					// skip s if it is unnamed AND has no successors; unnamed
-					// manifests and indexes are still traversed, not skipped.
-					// An unnamed config is not a layer, so skipping it does
-					// not count as skipping a layer.
-					if i != configIndex {
-						if err = metadataHandler.OnLayerSkipped(s); err != nil {
-							return nil, err
-						}
-					}
-					if err := notifyOnce(&printed, s, statusHandler.OnNodeSkipped); err != nil {
-						return nil, err
-					}
-					continue
-				}
-			}
-			ret = append(ret, s)
+		ret, err := filterPullNodes(ctx, fetcher, nodes, config, metadataHandler, func(s ocispec.Descriptor) error {
+			return notifyOnce(&printed, s, statusHandler.OnNodeSkipped)
+		})
+		if err != nil {
+			return nil, err
 		}
 		for _, s := range ret {
 			if name := s.Annotations[ocispec.AnnotationTitle]; name != "" {
@@ -533,20 +516,68 @@ func doPull(ctx context.Context, src oras.ReadOnlyTarget, dst oras.GraphTarget, 
 	return desc, oerrors.UnwrapCopyError(err) // we don't need the CopyError information so we unwrap it here
 }
 
+// filterPullNodes keeps named files and the nodes needed to reach them.
+// Only unnamed leaf layers count towards the skipped-layer hint.
+func filterPullNodes(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, config *ocispec.Descriptor, metadataHandler metadata.PullHandler, onSkipped func(ocispec.Descriptor) error) ([]ocispec.Descriptor, error) {
+	layerCount := len(nodes)
+	if config != nil && (config.Size != ocispec.DescriptorEmptyJSON.Size || config.Digest != ocispec.DescriptorEmptyJSON.Digest || config.Annotations[ocispec.AnnotationTitle] != "") {
+		nodes = append(nodes, *config)
+	}
+	var ret []ocispec.Descriptor
+	for i, s := range nodes {
+		if s.Annotations[ocispec.AnnotationTitle] != "" {
+			ret = append(ret, s)
+			continue
+		}
+		if content.Equal(s, ocispec.DescriptorEmptyJSON) {
+			continue
+		}
+		children, err := content.Successors(ctx, fetcher, s)
+		if err != nil {
+			return nil, err
+		}
+		if len(children) != 0 {
+			ret = append(ret, s)
+			continue
+		}
+		// An unnamed config is not a skipped layer.
+		if i < layerCount {
+			if err := metadataHandler.OnLayerSkipped(s); err != nil {
+				return nil, err
+			}
+		}
+		if err := onSkipped(s); err != nil {
+			return nil, err
+		}
+	}
+	return ret, nil
+}
+
+func namedPullConfig(config ocispec.Descriptor, name string) ocispec.Descriptor {
+	config.Annotations = maps.Clone(config.Annotations)
+	if config.Annotations == nil {
+		config.Annotations = make(map[string]string)
+	}
+	config.Annotations[ocispec.AnnotationTitle] = name
+	return config
+}
+
+// The same bytes can be referenced as both a manifest and an opaque blob.
+type pullNodeKey struct {
+	mediaType string
+	digest    digest.Digest
+	size      int64
+}
+
 // findConfig returns the first config of the media type, if any, and its
 // manifest. It visits the nodes depth first, and the subject of a node after
 // its other successors if requested.
 func findConfig(ctx context.Context, fetcher content.Fetcher, nodes []ocispec.Descriptor, mediaType string, includeSubject bool) (manifest, config *ocispec.Descriptor, err error) {
-	type nodeKey struct {
-		mediaType string
-		digest    digest.Digest
-		size      int64
-	}
-	seen := make(map[nodeKey]struct{})
+	seen := make(map[pullNodeKey]struct{})
 	var find func([]ocispec.Descriptor) (manifest, config *ocispec.Descriptor, err error)
 	find = func(nodes []ocispec.Descriptor) (*ocispec.Descriptor, *ocispec.Descriptor, error) {
 		for _, node := range nodes {
-			key := nodeKey{node.MediaType, node.Digest, node.Size}
+			key := pullNodeKey{node.MediaType, node.Digest, node.Size}
 			if _, ok := seen[key]; ok {
 				continue
 			}
