@@ -52,6 +52,7 @@ import (
 	"oras.land/oras/cmd/oras/internal/output"
 	"oras.land/oras/internal/contentutil"
 	"oras.land/oras/internal/docker"
+	"oras.land/oras/internal/graph"
 	"oras.land/oras/internal/testutils"
 )
 
@@ -2662,6 +2663,728 @@ func Test_doPushCommand_stdin_tty_alreadyExists(t *testing.T) {
 	if strings.Contains(out, status.PushPromptSkipped) {
 		t.Fatalf("unexpected %q in TTY output:\n%s", status.PushPromptSkipped, out)
 	}
+}
+
+func Test_runPush_stdin_manifestMediaTypes(t *testing.T) {
+	emptyConfig := `"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}`
+	tests := []struct {
+		name      string
+		stdinName string
+		mediaType string
+		payload   string
+	}{
+		{
+			name:      "OCI image manifest",
+			stdinName: "m.json",
+			mediaType: ocispec.MediaTypeImageManifest,
+			payload:   `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` + emptyConfig + `,"layers":[]}`,
+		},
+		{
+			name:      "OCI image index",
+			stdinName: "index.json",
+			mediaType: ocispec.MediaTypeImageIndex,
+			payload:   `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`,
+		},
+		{
+			name:      "Docker manifest",
+			stdinName: "docker-manifest.json",
+			mediaType: docker.MediaTypeManifest,
+			payload:   `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{"mediaType":"application/vnd.docker.container.image.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}`,
+		},
+		{
+			name:      "Docker manifest list",
+			stdinName: "docker-list.json",
+			mediaType: docker.MediaTypeManifestList,
+			payload:   `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.list.v2+json","manifests":[]}`,
+		},
+		{
+			name:      "OCI artifact manifest",
+			stdinName: "artifact.json",
+			mediaType: graph.MediaTypeArtifactManifest,
+			payload:   `{"mediaType":"application/vnd.oci.artifact.manifest.v1+json","artifactType":"application/example"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			layoutDir := filepath.Join(tmp, "layout")
+			var baseArgs []string
+			if tt.mediaType == docker.MediaTypeManifest {
+				cfgPath := filepath.Join(tmp, "config.json")
+				if err := os.WriteFile(cfgPath, []byte("{}"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				baseArgs = []string{"--disable-path-validation", "--config", cfgPath + ":application/vnd.docker.container.image.v1+json"}
+			}
+			short := digest.FromString(tt.payload).Encoded()[:12]
+			suffix := " " + short + " " + tt.stdinName + "\n"
+			uploadedLine := status.PushPromptUploaded + suffix
+			existsLine := status.PushPromptExists + suffix
+
+			pushOnce := func(tag string, extraArgs ...string) string {
+				t.Helper()
+				cmd := pushCmd()
+				var statusOut strings.Builder
+				args := append([]string{
+					"--oci-layout",
+					"--no-tty",
+					"--annotation", "test.tag=" + tag,
+					"--stdin-name", tt.stdinName,
+					"--stdin-media-type", tt.mediaType,
+				}, baseArgs...)
+				args = append(args, extraArgs...)
+				args = append(args, layoutDir+":"+tag, "-")
+				cmd.SetArgs(args)
+				cmd.SetIn(strings.NewReader(tt.payload))
+				cmd.SetOut(io.Discard)
+				cmd.SetErr(&statusOut)
+				cmd.SetContext(context.Background())
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("push %s %v failed: %v", tag, extraArgs, err)
+				}
+				return statusOut.String()
+			}
+
+			if got := pushOnce("v1"); strings.Count(got, uploadedLine) != 1 || strings.Contains(got, existsLine) {
+				t.Errorf("first push status = %q, want one %q and no %q", got, uploadedLine, existsLine)
+			}
+
+			m1 := fetchOCIManifest(t, layoutDir, "v1")
+			if len(m1.Layers) != 1 {
+				t.Fatalf("len(layers) = %d, want 1", len(m1.Layers))
+			}
+			layer := m1.Layers[0]
+			if layer.MediaType != tt.mediaType {
+				t.Errorf("layer mediaType = %q, want %q", layer.MediaType, tt.mediaType)
+			}
+			if layer.Annotations[ocispec.AnnotationTitle] != tt.stdinName {
+				t.Errorf("layer title = %q, want %q", layer.Annotations[ocispec.AnnotationTitle], tt.stdinName)
+			}
+			if layer.Digest != digest.FromString(tt.payload) {
+				t.Errorf("layer digest = %s, want %s", layer.Digest, digest.FromString(tt.payload))
+			}
+			if layer.Size != int64(len(tt.payload)) {
+				t.Errorf("layer size = %d, want %d", layer.Size, len(tt.payload))
+			}
+
+			layout, err := oci.New(layoutDir)
+			if err != nil {
+				t.Fatalf("failed to open layout: %v", err)
+			}
+			rc, err := layout.Fetch(context.Background(), layer)
+			if err != nil {
+				t.Fatalf("failed to fetch uploaded manifest layer: %v", err)
+			}
+			gotBytes, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gotBytes) != tt.payload {
+				t.Fatalf("stored content = %q, want %q", gotBytes, tt.payload)
+			}
+
+			if got := pushOnce("v2"); strings.Count(got, existsLine) != 1 || strings.Contains(got, uploadedLine) {
+				t.Errorf("second push status = %q, want one %q and no %q", got, existsLine, uploadedLine)
+			}
+			if got := pushOnce("v2", "--force"); strings.Count(got, existsLine) != 1 || strings.Contains(got, uploadedLine) {
+				t.Errorf("--force push status = %q, want one %q and no %q", got, existsLine, uploadedLine)
+			}
+		})
+	}
+}
+
+func Test_runPush_stdin_manifestWithLayer(t *testing.T) {
+	ctx := context.Background()
+	layerContent := []byte("manifest layer payload")
+	layerDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, layerContent)
+	emptyConfig := `"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}`
+	manifestJSON := fmt.Sprintf(
+		`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",%s,"layers":[{"mediaType":%q,"digest":%q,"size":%d}]}`,
+		emptyConfig, layerDesc.MediaType, layerDesc.Digest, layerDesc.Size,
+	)
+	manifestDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte(manifestJSON))
+
+	t.Run("missing layer fails", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		err := runPushCmdWithStdin(t, strings.NewReader(manifestJSON),
+			"--oci-layout",
+			"--stdin-name", "m.json",
+			"--stdin-media-type", ocispec.MediaTypeImageManifest,
+			layoutDir+":v1",
+			"-",
+		)
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("got error %v, want not found", err)
+		}
+		layout, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatalf("failed to open layout: %v", err)
+		}
+		exists, err := layout.Exists(ctx, manifestDesc)
+		if err != nil {
+			t.Fatalf("layout.Exists() error = %v", err)
+		}
+		if exists {
+			t.Errorf("incomplete manifest %s was written to destination", manifestDesc.Digest)
+		}
+		if _, err := layout.Resolve(ctx, "v1"); !stderrors.Is(err, errdef.ErrNotFound) {
+			t.Errorf("layout.Resolve(v1) error = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("layer already at destination succeeds", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		layout, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := layout.Push(ctx, layerDesc, bytes.NewReader(layerContent)); err != nil {
+			t.Fatal(err)
+		}
+		err = runPushCmdWithStdin(t, strings.NewReader(manifestJSON),
+			"--oci-layout",
+			"--stdin-name", "m.json",
+			"--stdin-media-type", ocispec.MediaTypeImageManifest,
+			layoutDir+":v1",
+			"-",
+		)
+		if err != nil {
+			t.Fatalf("push failed: %v", err)
+		}
+		exists, err := layout.Exists(ctx, manifestDesc)
+		if err != nil || !exists {
+			t.Fatalf("layout.Exists(manifest) = %v, %v; want true, nil", exists, err)
+		}
+	})
+
+	t.Run("layer from regular file succeeds", func(t *testing.T) {
+		tmp := t.TempDir()
+		layoutDir := filepath.Join(tmp, "layout")
+		layerPath := filepath.Join(tmp, "layer.bin")
+		if err := os.WriteFile(layerPath, layerContent, 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := runPushCmdWithStdin(t, strings.NewReader(manifestJSON),
+			"--oci-layout",
+			"--disable-path-validation",
+			"--stdin-name", "m.json",
+			"--stdin-media-type", ocispec.MediaTypeImageManifest,
+			layoutDir+":v1",
+			layerPath+":"+layerDesc.MediaType,
+			"-",
+		)
+		if err != nil {
+			t.Fatalf("push failed: %v", err)
+		}
+		layout, err := oci.New(layoutDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, desc := range []ocispec.Descriptor{manifestDesc, layerDesc} {
+			exists, err := layout.Exists(ctx, desc)
+			if err != nil || !exists {
+				t.Errorf("layout.Exists(%s) = %v, %v; want true, nil", desc.Digest, exists, err)
+			}
+		}
+	})
+}
+
+func newStrictTestRegistry(t *testing.T) (*httptest.Server, map[string][]byte, map[string]int, func() []string) {
+	t.Helper()
+	var (
+		mu           sync.Mutex
+		sessions     int
+		uploads      = map[string][]byte{}
+		blobs        = map[string][]byte{}
+		manifests    = map[string][]byte{}
+		mediaTypes   = map[string]string{}
+		tags         = map[string]string{}
+		manifestPuts = map[string]int{}
+		serverErrs   []string
+	)
+	recordErr := func(msg string) {
+		serverErrs = append(serverErrs, msg)
+	}
+	writeDistErr := func(w http.ResponseWriter, code, msg, dgst string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `{"errors":[{"code":%q,"message":%q,"detail":{"digest":%q}}]}`, code, msg, dgst)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const (
+			blobPrefix     = "/v2/test/blobs/"
+			uploadPrefix   = "/v2/test/blobs/uploads/"
+			manifestPrefix = "/v2/test/manifests/"
+		)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, blobPrefix) && !strings.HasPrefix(r.URL.Path, uploadPrefix):
+			dgst := strings.TrimPrefix(r.URL.Path, blobPrefix)
+			data, ok := blobs[dgst]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Docker-Content-Digest", dgst)
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == uploadPrefix:
+			if dgst := r.URL.Query().Get("digest"); dgst != "" {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+						recordErr("read monolithic POST body: " + err.Error())
+					}
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if got := digest.FromBytes(body).String(); got != dgst {
+					recordErr(fmt.Sprintf("blob digest mismatch: got %s want %s", got, dgst))
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				blobs[dgst] = body
+				w.Header().Set("Docker-Content-Digest", dgst)
+				w.WriteHeader(http.StatusCreated)
+				return
+			}
+			sessions++
+			loc := uploadPrefix + strconv.Itoa(sessions)
+			uploads[loc] = nil
+			w.Header().Set("Location", loc)
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, uploadPrefix):
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+					recordErr("read PATCH body: " + err.Error())
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			uploads[r.URL.Path] = append(uploads[r.URL.Path], body...)
+			w.Header().Set("Location", r.URL.Path)
+			w.Header().Set("Range", fmt.Sprintf("0-%d", len(uploads[r.URL.Path])-1))
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, uploadPrefix):
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+					recordErr("read PUT blob body: " + err.Error())
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			data := append(uploads[r.URL.Path], body...)
+			delete(uploads, r.URL.Path)
+			dgst := r.URL.Query().Get("digest")
+			if got := digest.FromBytes(data).String(); got != dgst {
+				recordErr(fmt.Sprintf("blob digest mismatch: got %s want %s", got, dgst))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			blobs[dgst] = data
+			w.Header().Set("Docker-Content-Digest", dgst)
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, manifestPrefix):
+			ref := strings.TrimPrefix(r.URL.Path, manifestPrefix)
+			dgst := ref
+			if resolved, ok := tags[ref]; ok {
+				dgst = resolved
+			}
+			body, ok := manifests[dgst]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Docker-Content-Digest", dgst)
+			w.Header().Set("Content-Type", mediaTypes[dgst])
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, manifestPrefix):
+			ref := strings.TrimPrefix(r.URL.Path, manifestPrefix)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+					recordErr("read PUT manifest body: " + err.Error())
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			dgst := digest.FromBytes(body).String()
+			manifestPuts[dgst]++
+			var m ocispec.Manifest
+			if err := json.Unmarshal(body, &m); err != nil {
+				recordErr("unmarshal manifest: " + err.Error())
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if m.Config.Digest != "" {
+				if _, ok := blobs[m.Config.Digest.String()]; !ok {
+					writeDistErr(w, "MANIFEST_BLOB_UNKNOWN", "blob unknown to registry", m.Config.Digest.String())
+					return
+				}
+			}
+			for _, layer := range m.Layers {
+				if contentutil.IsManifestMediaType(layer.MediaType) {
+					if _, ok := manifests[layer.Digest.String()]; !ok {
+						writeDistErr(w, "MANIFEST_UNKNOWN", "manifest unknown", layer.Digest.String())
+						return
+					}
+					continue
+				}
+				if _, ok := blobs[layer.Digest.String()]; !ok {
+					writeDistErr(w, "MANIFEST_BLOB_UNKNOWN", "blob unknown to registry", layer.Digest.String())
+					return
+				}
+			}
+			manifests[dgst] = body
+			mediaTypes[dgst] = r.Header.Get("Content-Type")
+			if !strings.HasPrefix(ref, "sha256:") {
+				tags[ref] = dgst
+			}
+			w.Header().Set("Docker-Content-Digest", dgst)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	getErrs := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(serverErrs)
+	}
+	return ts, blobs, manifestPuts, getErrs
+}
+
+func Test_runPush_stdin_manifest_registry(t *testing.T) {
+	emptyConfig := `"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}`
+	layerContent := []byte("registry manifest layer payload")
+	layerDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageLayer, layerContent)
+	emptyManifest := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` + emptyConfig + `,"layers":[]}`
+	layerManifest := fmt.Sprintf(
+		`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",%s,"layers":[{"mediaType":%q,"digest":%q,"size":%d}]}`,
+		emptyConfig, layerDesc.MediaType, layerDesc.Digest, layerDesc.Size,
+	)
+
+	pushToRegistry := func(t *testing.T, ts *httptest.Server, payload string, extraArgs ...string) (string, error) {
+		t.Helper()
+		cmd := pushCmd()
+		var statusOut strings.Builder
+		args := append([]string{
+			"--plain-http",
+			"--no-tty",
+			"--stdin-name", "m.json",
+			"--stdin-media-type", ocispec.MediaTypeImageManifest,
+			strings.TrimPrefix(ts.URL, "http://") + "/test:v1",
+		}, extraArgs...)
+		args = append(args, "-")
+		cmd.SetArgs(args)
+		cmd.SetIn(strings.NewReader(payload))
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(&statusOut)
+		cmd.SetContext(context.Background())
+		err := cmd.Execute()
+		return statusOut.String(), err
+	}
+
+	t.Run("empty config manifest succeeds and re-push reports Exists", func(t *testing.T) {
+		ts, _, manifestPuts, getErrs := newStrictTestRegistry(t)
+		mDigest := digest.FromString(emptyManifest)
+		suffix := " " + mDigest.Encoded()[:12] + " m.json\n"
+		uploadedLine := status.PushPromptUploaded + suffix
+		existsLine := status.PushPromptExists + suffix
+
+		got, err := pushToRegistry(t, ts, emptyManifest, "--annotation", "test.tag=v1")
+		if err != nil {
+			t.Fatalf("first push failed: %v", err)
+		}
+		if strings.Count(got, uploadedLine) != 1 || strings.Contains(got, existsLine) {
+			t.Errorf("first push status = %q, want one %q and no %q", got, uploadedLine, existsLine)
+		}
+		if puts := manifestPuts[mDigest.String()]; puts != 1 {
+			t.Errorf("manifest PUT count = %d, want 1", puts)
+		}
+
+		got, err = pushToRegistry(t, ts, emptyManifest, "--annotation", "test.tag=v2")
+		if err != nil {
+			t.Fatalf("second push failed: %v", err)
+		}
+		if strings.Count(got, existsLine) != 1 || strings.Contains(got, uploadedLine) {
+			t.Errorf("second push status = %q, want one %q and no %q", got, existsLine, uploadedLine)
+		}
+		if puts := manifestPuts[mDigest.String()]; puts != 1 {
+			t.Errorf("manifest PUT count after re-push = %d, want 1", puts)
+		}
+
+		got, err = pushToRegistry(t, ts, emptyManifest, "--annotation", "test.tag=v2", "--force")
+		if err != nil {
+			t.Fatalf("--force push failed: %v", err)
+		}
+		if strings.Count(got, existsLine) != 1 || strings.Contains(got, uploadedLine) {
+			t.Errorf("--force push status = %q, want one %q and no %q", got, existsLine, uploadedLine)
+		}
+		if puts := manifestPuts[mDigest.String()]; puts != 1 {
+			t.Errorf("manifest PUT count after --force = %d, want 1", puts)
+		}
+		if errs := getErrs(); len(errs) != 0 {
+			t.Fatalf("registry errors: %v", errs)
+		}
+	})
+
+	t.Run("missing layer fails before manifest PUT", func(t *testing.T) {
+		ts, _, manifestPuts, getErrs := newStrictTestRegistry(t)
+		mDigest := digest.FromString(layerManifest)
+		_, err := pushToRegistry(t, ts, layerManifest)
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("got error %v, want not found", err)
+		}
+		if puts := manifestPuts[mDigest.String()]; puts != 0 {
+			t.Errorf("manifest PUT count = %d, want 0", puts)
+		}
+		if errs := getErrs(); len(errs) != 0 {
+			t.Fatalf("registry errors: %v", errs)
+		}
+	})
+
+	t.Run("layer already in registry succeeds", func(t *testing.T) {
+		ts, blobs, manifestPuts, getErrs := newStrictTestRegistry(t)
+		blobs[layerDesc.Digest.String()] = layerContent
+		mDigest := digest.FromString(layerManifest)
+		if _, err := pushToRegistry(t, ts, layerManifest); err != nil {
+			t.Fatalf("push failed: %v", err)
+		}
+		if puts := manifestPuts[mDigest.String()]; puts != 1 {
+			t.Errorf("manifest PUT count = %d, want 1", puts)
+		}
+		if errs := getErrs(); len(errs) != 0 {
+			t.Fatalf("registry errors: %v", errs)
+		}
+	})
+
+	t.Run("layer from regular file succeeds", func(t *testing.T) {
+		ts, _, manifestPuts, getErrs := newStrictTestRegistry(t)
+		layerPath := filepath.Join(t.TempDir(), "layer.bin")
+		if err := os.WriteFile(layerPath, layerContent, 0600); err != nil {
+			t.Fatal(err)
+		}
+		mDigest := digest.FromString(layerManifest)
+		if _, err := pushToRegistry(t, ts, layerManifest, "--disable-path-validation", layerPath+":"+layerDesc.MediaType); err != nil {
+			t.Fatalf("push failed: %v", err)
+		}
+		if puts := manifestPuts[mDigest.String()]; puts != 1 {
+			t.Errorf("manifest PUT count = %d, want 1", puts)
+		}
+		if errs := getErrs(); len(errs) != 0 {
+			t.Fatalf("registry errors: %v", errs)
+		}
+	})
+}
+
+func Test_doPushCommand_stdin_manifest_tty(t *testing.T) {
+	emptyConfigBytes := []byte("{}")
+	emptyConfigDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeEmptyJSON, emptyConfigBytes)
+	payload := fmt.Sprintf(
+		`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":%q,"digest":%q,"size":%d},"layers":[]}`,
+		emptyConfigDesc.MediaType, emptyConfigDesc.Digest, emptyConfigDesc.Size,
+	)
+	mDesc := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, []byte(payload))
+
+	tests := []struct {
+		name       string
+		prepush    bool
+		force      bool
+		wantPrompt string
+		avoid      string
+	}{
+		{name: "new", prepush: false, force: false, wantPrompt: status.PushPromptUploaded, avoid: status.PushPromptSkipped},
+		{name: "already exists", prepush: true, force: false, wantPrompt: status.PushPromptExists, avoid: status.PushPromptUploaded},
+		{name: "already exists with force", prepush: true, force: true, wantPrompt: status.PushPromptExists, avoid: status.PushPromptUploaded},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader, device, err := testutils.NewPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = device.Close() }()
+
+			store, err := file.New("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+
+			memoryStore := memory.New()
+			union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+			dst := memory.New()
+			if tt.prepush {
+				if err := dst.Push(context.Background(), emptyConfigDesc, bytes.NewReader(emptyConfigBytes)); err != nil {
+					t.Fatal(err)
+				}
+				if err := dst.Push(context.Background(), mDesc, strings.NewReader(payload)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			opts := &pushOptions{}
+			opts.FileRefs = []string{"-"}
+			opts.Reference = "v1"
+			opts.stdinName = "m.json"
+			opts.stdinMediaType = ocispec.MediaTypeImageManifest
+			opts.stdin = strings.NewReader(payload)
+			opts.force = tt.force
+			opts.PackVersion = oras.PackManifestVersion1_1
+			opts.artifactType = "application/example"
+			opts.Concurrency.Concurrency = 1
+
+			recorder := &displaytest.CallRecorder{}
+			err = doPushCommand(
+				context.Background(),
+				opts,
+				oras.PackManifestOptions{},
+				store,
+				memoryStore,
+				union,
+				status.NewTTYPushHandler(console.NewFileTerminal(device), union),
+				&displaytest.RecordingPushMetadataHandler{Recorder: recorder},
+				func() (oras.GraphTarget, error) {
+					return dst, nil
+				},
+			)
+			if err != nil {
+				t.Fatalf("doPushCommand() error = %v", err)
+			}
+
+			var buf bytes.Buffer
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = io.Copy(&buf, reader)
+			}()
+			_ = device.Close()
+			<-done
+
+			out := buf.String()
+			if err := testutils.OrderedMatch(out, tt.wantPrompt, "m.json", "100.00%", mDesc.Digest.String()); err != nil {
+				t.Fatalf("TTY output mismatch: %v\noutput:\n%s", err, out)
+			}
+			if tt.prepush && strings.Contains(out, status.PushPromptSkipped) {
+				t.Fatalf("unexpected %q in TTY output:\n%s", status.PushPromptSkipped, out)
+			}
+			if tt.avoid == status.PushPromptUploaded {
+				for _, line := range strings.Split(out, "\n") {
+					if strings.Contains(line, "m.json") && strings.Contains(line, status.PushPromptUploaded) {
+						t.Fatalf("unexpected %q for m.json in TTY output:\n%s", status.PushPromptUploaded, out)
+					}
+				}
+			}
+		})
+	}
+}
+
+func Test_pushCmd_stdin_manifestValidation(t *testing.T) {
+	t.Run("invalid JSON fails before creating layout", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		err := runPushCmdWithStdin(t, strings.NewReader("not-json"),
+			"--oci-layout",
+			"--stdin-name", "m.json",
+			"--stdin-media-type", ocispec.MediaTypeImageManifest,
+			layoutDir+":v1",
+			"-",
+		)
+		if err == nil || !strings.Contains(err.Error(), "failed to read manifest from stdin") {
+			t.Fatalf("got error %v, want manifest read error", err)
+		}
+		if _, err := os.Stat(layoutDir); !stderrors.Is(err, os.ErrNotExist) {
+			t.Errorf("os.Stat(%q) error = %v, want layout not to be created", layoutDir, err)
+		}
+	})
+
+	t.Run("oversized manifest returns ErrSizeExceedsLimit", func(t *testing.T) {
+		layoutDir := filepath.Join(t.TempDir(), "layout")
+		oversized := strings.Repeat(" ", 4*1024*1024+1)
+		err := runPushCmdWithStdin(t, strings.NewReader(oversized),
+			"--oci-layout",
+			"--stdin-name", "m.json",
+			"--stdin-media-type", ocispec.MediaTypeImageManifest,
+			layoutDir+":v1",
+			"-",
+		)
+		if !stderrors.Is(err, errdef.ErrSizeExceedsLimit) {
+			t.Fatalf("got error %v, want ErrSizeExceedsLimit", err)
+		}
+		var oerr *oraserrors.Error
+		if !stderrors.As(err, &oerr) || !strings.Contains(oerr.Recommendation, "4 MiB") {
+			t.Fatalf("got recommendation %v, want 4 MiB recommendation", err)
+		}
+		if _, err := os.Stat(layoutDir); !stderrors.Is(err, os.ErrNotExist) {
+			t.Errorf("os.Stat(%q) error = %v, want layout not to be created", layoutDir, err)
+		}
+	})
+
+	t.Run("nil stdin fails before opening target", func(t *testing.T) {
+		store, err := file.New("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		memoryStore := memory.New()
+		union := contentutil.MultiReadOnlyTarget(memoryStore, store)
+		opts := &pushOptions{}
+		opts.FileRefs = []string{"-"}
+		opts.stdinName = "m.json"
+		opts.stdinMediaType = ocispec.MediaTypeImageManifest
+		opts.PackVersion = oras.PackManifestVersion1_1
+		opts.artifactType = "application/example"
+		targetCalled := false
+		err = doPushCommand(
+			context.Background(),
+			opts,
+			oras.PackManifestOptions{},
+			store,
+			memoryStore,
+			union,
+			status.NewTextPushHandler(output.NewPrinter(io.Discard, io.Discard), union),
+			&displaytest.RecordingPushMetadataHandler{Recorder: &displaytest.CallRecorder{}},
+			func() (oras.GraphTarget, error) {
+				targetCalled = true
+				return memory.New(), nil
+			},
+		)
+		if err == nil || !strings.Contains(err.Error(), "stdin reader is nil") {
+			t.Fatalf("got error %v, want stdin reader is nil", err)
+		}
+		if targetCalled {
+			t.Error("newTarget should not be called when stdin is nil")
+		}
+	})
+
+	t.Run("OnFileLoading error propagates", func(t *testing.T) {
+		wantErr := stderrors.New("prepare failed")
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		if err := reader.CloseWithError(wantErr); err != nil {
+			t.Fatal(err)
+		}
+		memoryStore := memory.New()
+		expected := ocispec.Descriptor{
+			MediaType:   ocispec.MediaTypeImageManifest,
+			Size:        -1,
+			Annotations: map[string]string{ocispec.AnnotationTitle: "m.json"},
+		}
+		printer := output.NewPrinter(writer, io.Discard)
+		printer.Verbose = true
+		_, err := stageManifestStdin(context.Background(), strings.NewReader("{}"), expected, memoryStore, status.NewTextPushHandler(printer, memoryStore))
+		if !stderrors.Is(err, wantErr) {
+			t.Fatalf("stageManifestStdin() error = %v, want %v", err, wantErr)
+		}
+	})
 }
 
 func Test_doPushCommand_stdin_force_tty_unsupportedTarget(t *testing.T) {
